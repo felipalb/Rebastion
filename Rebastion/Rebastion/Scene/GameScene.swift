@@ -10,6 +10,7 @@ final class GameScene: SKScene {
 
     private let cameraNode = SKCameraNode()
     private let background = SKSpriteNode()
+    private let groundLayer = SKNode()
     private let enemyLayer = SKNode()
     private let ballLayer = SKNode()
     private let bulletLayer = SKNode()
@@ -17,6 +18,19 @@ final class GameScene: SKScene {
     private let textLayer = SKNode()
     private let heroLayer = SKNode()
     private let overlay = SKSpriteNode(color: .white, size: .zero)
+
+    private enum GroundSegmentState {
+        case intact
+        case cracked
+        case broken
+    }
+    /// The part of the 256 px ground art kept on screen (texture space, y-up): the deck from its
+    /// hazard-striped rim down to the panel seam (rows 80…192). The base below is cut off so the
+    /// HUD reads cleanly right under the floor.
+    private static let groundCrop = CGRect(x: 0, y: 0.25, width: 1, height: 0.4375)
+    private var groundFrameCache: [String: [SKTexture]] = [:]
+    private var groundSegments: [SKSpriteNode] = []
+    private var groundStates: [GroundSegmentState] = []
 
     private let hero = SKSpriteNode(color: .clear, size: CGSize(width: 88, height: 88))
     private let heroGlow = SKSpriteNode(texture: SceneTextures.glow)
@@ -36,6 +50,8 @@ final class GameScene: SKScene {
     private var touchStart: (point: CGPoint, time: TimeInterval)?
     /// Breathing ring around the hero while the ultimate is charged.
     private let pulseAura = SKShapeNode(circleOfRadius: 40)
+    /// Swirling marks over the hero's head while the evolved Seraph has the controls inverted.
+    private let confusionRig = SKNode()
     /// Soft glows on the side walls during a boss fight, where a shot would bank straight back
     /// into the boss. Teaches wall aiming without a word.
     private let bankHints = [SKSpriteNode(texture: SceneTextures.glow), SKSpriteNode(texture: SceneTextures.glow)]
@@ -44,6 +60,10 @@ final class GameScene: SKScene {
     /// time from the bottom up: the upward swipe that fires it.
     private let ultimateArrows = SKNode()
     private var ultimateArrowAmount: CGFloat = 0
+    /// Seconds since the ultimate became ready; past the attention window the chevrons calm down.
+    private var ultimateReadyTime = 0.0
+    private var ultimateArrowPhase = 0.0
+    private var ultimateArrowCalm: CGFloat = 0
     private static let ultimateArrowCycle = 0.9
     /// Slow neon motes drifting up the empty arena while it doubles as the home screen.
     private let menuMotes = SKEmitterNode()
@@ -77,6 +97,7 @@ final class GameScene: SKScene {
     // Frame animation: movement uses the dash frames, launches drive the shoot cycle, damage plays the hit frames.
     private enum HeroPose {
         case idle
+        case surprised
         case dashIn
         case dash
         case dashOut
@@ -90,6 +111,12 @@ final class GameScene: SKScene {
     private var heroSlowTime = 0.0
     private var heroLastShot = -10.0
     private var heroAfterimageTimer = 0.0
+    private var heroMoveDustTimer = 0.0
+    private var heroMoveDustToggle = false
+    /// How long the hero has been on the move, and the way it went, to puff dust when it settles.
+    private var heroMoveTime = 0.0
+    private var heroMoveSign: CGFloat = 1
+    private var heroLastStopDust = -10.0
 
     init(engine: GameEngine, feedback: FeedbackHub) {
         self.engine = engine
@@ -114,6 +141,10 @@ final class GameScene: SKScene {
         background.anchorPoint = .zero
         addChild(background)
 
+        groundLayer.zPosition = -2
+        addChild(groundLayer)
+        buildGroundSegments()
+
         for (layer, z) in [(enemyLayer, 1), (ballLayer, 3), (bulletLayer, 4), (fxLayer, 5), (heroLayer, 6), (textLayer, 8)] as [(SKNode, CGFloat)] {
             layer.zPosition = z
             addChild(layer)
@@ -134,6 +165,7 @@ final class GameScene: SKScene {
         pulseAura.zPosition = -0.5
         pulseAura.isHidden = true
         heroLayer.addChild(pulseAura)
+        buildConfusionRig()
 
         for hint in bankHints {
             hint.size = CGSize(width: 40, height: 120)
@@ -180,11 +212,12 @@ final class GameScene: SKScene {
         heroAnimator.play("idle", frames: SpriteAnimations.frames("SpriteHero", "Idle"), fps: 6, playback: .loop)
 
         SpriteAnimations.enqueue("SpriteHero", actions: SpriteAnimations.heroActions)
+        SpriteAnimations.enqueue("SpriteGround", actions: SpriteAnimations.groundActions)
         for kind in EnemyKind.allCases {
             SpriteAnimations.enqueue(kind.animationBase)
         }
-        let shotArt = [BallNode.shotArt] + EnemyKind.allCases.map(\.shotArt)
-            + BossVariant.allCases.map(\.shotArt) + BulletKind.allCases.map(\.art)
+        let shotArt = BallType.allCases.map(\.shotArt) + EnemyKind.allCases.map(\.shotArt)
+            + BossVariant.allCases.map(\.shotArt) + BulletKind.allCases.filter { !$0.isBossOnly }.map(\.art)
         for art in shotArt {
             SpriteAnimations.enqueueProjectile(art)
         }
@@ -281,9 +314,10 @@ final class GameScene: SKScene {
     private func layoutForSize() {
         guard size.width > 10, size.height > 10 else { return }
         engine.setArenaSize(size)
-        background.texture = SceneTextures.background(size: size, dangerLineY: engine.heroY)
+        background.texture = SceneTextures.background(size: size, groundTopY: engine.heroY + Self.heroFootDrop)
         background.size = size
         background.position = .zero
+        layoutGroundSegments()
         overlay.size = CGSize(width: size.width + 80, height: size.height + 80)
         overlay.position = CGPoint(x: -40, y: -40)
         cameraNode.position = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -312,6 +346,9 @@ final class GameScene: SKScene {
         sceneTime += raw
         // Leaving the home screen stops new motes; the ones in flight drift away on their own.
         menuMotes.particleBirthRate = engine.phase == .menu ? Self.menuMoteRate : 0
+        if engine.phase == .menu, groundStates.contains(where: { $0 != .intact }) {
+            resetGround(animated: false)
+        }
 
         if hitStop > 0 {
             hitStop -= raw
@@ -349,6 +386,9 @@ final class GameScene: SKScene {
             }
             node.position = point(enemy.position)
             node.sync(enemy, dt: dt, lineY: engine.heroY)
+            if enemy.kind != .boss, enemy.position.y + enemy.radius >= engine.heroY - 6 {
+                crackGroundIfNeeded(at: enemy.position.x)
+            }
         }
         for (id, node) in enemyNodes where !alive.contains(id) {
             node.die()
@@ -400,6 +440,9 @@ final class GameScene: SKScene {
             if let shot = node.childNode(withName: Self.aimedShotName) {
                 // Shooter art points up; turn its nose along the flight path (engine space is y-down).
                 shot.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
+            } else if let sword = node.childNode(withName: Self.swordShotName) {
+                // The sword art stands tip-up; point the tip along the flight path.
+                sword.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
             }
             // A cracked heavy shot shrinks so the player sees it is one hit from breaking.
             if bullet.health < bullet.kind.health { node.setScale(0.75) }
@@ -418,17 +461,62 @@ final class GameScene: SKScene {
     }
 
     private static let aimedShotName = "aimedShot"
+    private static let swordShotName = "swordShot"
+
+    /// The evolved Seraph's thrown sword: its own art, big, under a hot pink glow.
+    private func makeSwordNode() -> SKSpriteNode {
+        let node = SKSpriteNode(color: .clear, size: CGSize(width: 40, height: 40))
+        let halo = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 70, height: 70))
+        halo.color = Neon.magenta
+        halo.colorBlendFactor = 1
+        halo.blendMode = .add
+        halo.alpha = 0.6
+        halo.run(.repeatForever(.sequence([
+            .group([.scale(to: 1.25, duration: 0.1), .fadeAlpha(to: 0.85, duration: 0.1)]),
+            .group([.scale(to: 0.9, duration: 0.1), .fadeAlpha(to: 0.4, duration: 0.1)]),
+        ])))
+        node.addChild(halo)
+        let frames = SpriteAnimations.projectileFrames(BulletKind.sword.art)
+        let sword = SKSpriteNode(texture: frames[0], size: CGSize(width: 96, height: 96))
+        sword.zPosition = 1
+        sword.name = Self.swordShotName
+        sword.run(.repeatForever(.animate(with: frames, timePerFrame: 1.0 / 12)))
+        node.addChild(sword)
+        return node
+    }
+
+    /// The evolved Mecha's cannonball: a real iron ball, tumbling, wrapped in a faint fiery haze.
+    private func makeCannonballNode() -> SKSpriteNode {
+        let node = SKSpriteNode(color: .clear, size: CGSize(width: 28, height: 28))
+        let haze = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 44, height: 44))
+        haze.color = UIColor(red: 1, green: 0.42, blue: 0.08, alpha: 1)
+        haze.colorBlendFactor = 1
+        haze.blendMode = .add
+        haze.alpha = 0.55
+        haze.run(.repeatForever(.sequence([
+            .group([.scale(to: 1.15, duration: 0.12), .fadeAlpha(to: 0.7, duration: 0.12)]),
+            .group([.scale(to: 0.9, duration: 0.12), .fadeAlpha(to: 0.4, duration: 0.12)]),
+        ])))
+        node.addChild(haze)
+        let ball = SKSpriteNode(texture: SceneTextures.cannonball, size: CGSize(width: 24, height: 24))
+        ball.zPosition = 1
+        ball.run(.repeatForever(.rotate(byAngle: .pi * 2, duration: 0.6)))
+        node.addChild(ball)
+        return node
+    }
 
     /// Enemy shots: animated projectile art over a flashing halo, sized well above the player's
     /// balls so the eye can single them out in a crowded screen. Standard shots wear the
     /// shooter's own art and fly nose-first; the tougher kinds keep a shared, spinning look and
     /// halo color so unbreakable and dangerous shots read at a glance.
     private func makeBulletNode(_ kind: BulletKind, art: String) -> SKSpriteNode {
+        if kind == .sword { return makeSwordNode() }
+        if kind == .cannonball { return makeCannonballNode() }
         let (haloColor, side, spin, beat): (UIColor, CGFloat, Double, Double) = switch kind {
         case .standard: (UIColor(red: 1, green: 0.1, blue: 0.1, alpha: 1), art.contains("Boss") ? 42 : 36, 0, 0.14)
         case .armored: (UIColor(red: 0.6, green: 0.2, blue: 1, alpha: 1), 40, 1.6, 0.2)
         case .heavy: (UIColor(red: 1, green: 0.5, blue: 0, alpha: 1), 50, 1.1, 0.18)
-        case .lethal: (UIColor(red: 1, green: 0, blue: 0.25, alpha: 1), 55, 0.5, 0.09)
+        case .lethal, .sword, .cannonball: (UIColor(red: 1, green: 0, blue: 0.25, alpha: 1), 55, 0.5, 0.09)
         }
         let node = SKSpriteNode(color: .clear, size: CGSize(width: side + 2, height: side + 2))
         let halo = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side * 1.6, height: side * 1.6))
@@ -477,6 +565,7 @@ final class GameScene: SKScene {
         runPhase += dt * 14 * Double(moving)
 
         updateHeroPose(dt)
+        updateHeroMovementDust(hitStop > 0 ? 0 : dt)
 
         // Idle art faces left: flip when aiming (or moving) right. Dash and shoot frames are already directional.
         let aimX = cos(engine.aimAngle)
@@ -485,9 +574,14 @@ final class GameScene: SKScene {
         } else if abs(heroVelocity) > 40 {
             heroTargetFacing = heroVelocity > 0 ? -1 : 1
         }
-        heroFacing += (heroTargetFacing - heroFacing) * CGFloat(min(1, dt * 22))
-        // Keep some width mid-turn so the flip reads as a quick turn, not a paper-thin sprite.
-        let facingScale = heroPose == .idle ? (heroFacing >= 0 ? 1 : -1) * max(0.45, abs(heroFacing)) : 1
+        let previousFacing = heroFacing
+        heroFacing += (heroTargetFacing - heroFacing) * CGFloat(min(1, dt * 16))
+        // Turning in place: dissolve the old side into the mirrored one at the midpoint, with a
+        // slight squash, instead of popping the art inside out.
+        if heroPose == .idle, (previousFacing >= 0) != (heroFacing >= 0) {
+            heroAnimator.crossfade(0.12)
+        }
+        let facingScale = heroPose == .idle ? (heroFacing >= 0 ? 1 : -1) * (0.82 + 0.18 * abs(heroFacing)) : 1
 
         let recoilDecay = CGFloat(exp(-dt * 14))
         heroRecoil.dx *= recoilDecay
@@ -506,6 +600,7 @@ final class GameScene: SKScene {
         hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + heroRecoilSquash * 0.75)
         hero.yScale = 1 + breath * breathAmount - heroRecoilSquash
         hero.zRotation = max(-0.18, min(0.18, -heroVelocity / 220 * lean)) + hurtWobble
+        heroAnimator.syncGhost()
 
         let stretch = heroPose == .dash ? min(0.35, abs(heroVelocity) / 900) : 0
         heroShadow.position = CGPoint(x: position.x + heroRecoil.dx * 0.5 - heroVelocity * 0.02, y: position.y - 19)
@@ -517,6 +612,9 @@ final class GameScene: SKScene {
         hero.alpha = engine.heroInvulnerability > 0 ? (sin(sceneTime * 32) > 0 ? 0.35 : 1) : 1
         heroGlow.alpha = 0.18 + 0.04 * breath + 0.1 * CGFloat(engine.specialEnergy) + (engine.canPulse ? 0.15 * CGFloat(sin(sceneTime * 6) + 1) : 0)
         heroGlow.setScale(1 + breath * 0.04)
+        if !confusionRig.isHidden {
+            confusionRig.position = CGPoint(x: position.x, y: position.y + 44 + bob)
+        }
         pulseAura.isHidden = !engine.canPulse
         if engine.canPulse {
             let beat = CGFloat(sin(sceneTime * 7))
@@ -610,15 +708,27 @@ final class GameScene: SKScene {
 
     private func syncUltimateArrows(_ dt: Double) {
         ultimateArrowAmount += ((engine.canPulse ? 1 : 0) - ultimateArrowAmount) * CGFloat(min(1, dt * 6))
+        if engine.canPulse {
+            ultimateReadyTime += dt
+        } else {
+            ultimateReadyTime = 0
+            ultimateArrowCalm = 0
+        }
         let visible = ultimateArrowAmount > 0.01
         ultimateArrows.isHidden = !visible
         guard visible else { return }
-        let phase = sceneTime.truncatingRemainder(dividingBy: Self.ultimateArrowCycle) / Self.ultimateArrowCycle
+        // Full strength while the edges announce it, then a slow, dim breathing until it's used.
+        let calmTarget: CGFloat = ultimateReadyTime > UltimateReadyEdges.attention ? 1 : 0
+        ultimateArrowCalm += (calmTarget - ultimateArrowCalm) * CGFloat(min(1, dt * 2.5))
+        let cycle = Self.ultimateArrowCycle * Double(1 + 0.9 * ultimateArrowCalm)
+        ultimateArrowPhase = (ultimateArrowPhase + dt / cycle).truncatingRemainder(dividingBy: 1)
+        let base = 0.12 - 0.05 * ultimateArrowCalm
+        let flare = 0.48 - 0.32 * ultimateArrowCalm
         // Children run bottom to top; each flares on its third of the cycle and fades over the next.
         for (i, arrow) in ultimateArrows.children.enumerated() {
-            let since = (phase - Double(i) / 3 + 1).truncatingRemainder(dividingBy: 1)
+            let since = (ultimateArrowPhase - Double(i) / 3 + 1).truncatingRemainder(dividingBy: 1)
             let lit = CGFloat(max(0, 1 - since * 3))
-            arrow.alpha = (0.12 + 0.48 * lit) * ultimateArrowAmount
+            arrow.alpha = (base + flare * lit) * ultimateArrowAmount
         }
     }
 
@@ -633,10 +743,29 @@ final class GameScene: SKScene {
     /// Movement → dash (anticipation, blur loop, brake); launches → shoot cycle; otherwise idle.
     private func updateHeroPose(_ dt: Double) {
         let speed = abs(heroVelocity)
-        let direction: CGFloat = heroVelocity >= 0 ? 1 : -1
+        // While dashing, only a clear push the other way turns the hero around; the smoothed
+        // velocity wobbling through zero as it brakes must not flicker between left and right art.
+        let direction: CGFloat = heroIsDashing && heroVelocity * heroDashDirection > -120
+            ? heroDashDirection
+            : (heroVelocity >= 0 ? 1 : -1)
         let shooting = sceneTime - heroLastShot < 0.32
 
-        // Taking damage holds the hit frames to the end before anything else takes over.
+        // During the opening beat, hold the surprised "!!" pose unless the player dashes.
+        if heroPose == .surprised {
+            if speed > 75 {
+                startHeroDash(direction: direction, reversing: false)
+                heroAnimator.update(hitStop > 0 ? 0 : dt)
+                return
+            }
+            if engine.runIntroElapsed != nil {
+                heroAnimator.update(hitStop > 0 ? 0 : dt)
+                return
+            } else if shooting {
+                enterHeroShoot(fade: 0.06)
+            } else {
+                enterHeroIdle(fade: 0.1)
+            }
+        }
         if heroPose == .hurt {
             guard heroAnimator.isFinished else {
                 heroAnimator.update(hitStop > 0 ? 0 : dt)
@@ -659,7 +788,7 @@ final class GameScene: SKScene {
                 startHeroDash(direction: direction, reversing: heroIsDashing)
             } else if heroPose == .dashIn, heroAnimator.isFinished {
                 heroPose = .dash
-                heroAnimator.play("dash", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [1, 2], fps: 16, playback: .loop)
+                heroAnimator.play("dash", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [1, 2], fps: 16, playback: .loop, fade: 0.04)
             }
             heroAfterimageTimer -= dt
             if heroAfterimageTimer <= 0 {
@@ -669,8 +798,9 @@ final class GameScene: SKScene {
         } else if heroIsDashing {
             // Brake on the landing frame and kick up dust ahead of the feet.
             heroPose = .dashOut
-            heroAnimator.play("dashOut", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [3], fps: 9, playback: .once)
+            heroAnimator.play("dashOut", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [3], fps: 9, playback: .once, fade: 0.05)
             heroDust(direction: heroDashDirection, count: 8)
+            heroStopDust(direction: heroDashDirection, strength: 1)
             // Come out of the dash facing the way it went (idle art faces left).
             heroFacing = heroDashDirection > 0 ? -1 : 1
             heroTargetFacing = heroFacing
@@ -680,13 +810,13 @@ final class GameScene: SKScene {
                 if shooting {
                     enterHeroShoot(fade: 0.05)
                 } else {
-                    enterHeroIdle(fade: heroFacing >= 0 ? 0.1 : 0)
+                    enterHeroIdle(fade: 0.12)
                 }
             case .shoot where !shooting:
                 heroPose = .shootOut
                 heroAnimator.play("shootOut", frames: heroFrames("Shoot"), sequence: [0], fps: 9, playback: .once, fade: 0.06)
             case .shootOut where heroAnimator.isFinished:
-                enterHeroIdle(fade: heroFacing >= 0 ? 0.12 : 0)
+                enterHeroIdle(fade: 0.12)
             default:
                 break
             }
@@ -699,7 +829,7 @@ final class GameScene: SKScene {
         heroDashDirection = direction
         heroSlowTime = 0
         heroAfterimageTimer = 0
-        heroAnimator.play("dashIn", frames: heroFrames(direction > 0 ? "DashRight" : "DashLeft"), sequence: [0], fps: 20, playback: .once, fade: reversing ? 0 : 0.05)
+        heroAnimator.play("dashIn", frames: heroFrames(direction > 0 ? "DashRight" : "DashLeft"), sequence: [0], fps: 20, playback: .once, fade: reversing ? 0.07 : 0.06)
         heroDust(direction: -direction, count: reversing ? 12 : 8)
         if reversing {
             // Hard cut back: a squash and a flare at the feet.
@@ -718,6 +848,47 @@ final class GameScene: SKScene {
         heroAnimator.play("hurt", frames: heroFrames("Hit"), fps: 14, playback: .once, fade: 0.03)
     }
 
+    private func enterHeroSurprised() {
+        heroPose = .surprised
+        heroAnimator.play("surprised", frames: heroFrames("Surprised"), sequence: [0, 1, 2, 1, 2, 1, 2, 3], fps: 7, playback: .once, fade: 0.04)
+    }
+
+    /// Pops animated pixel-art "!!" exclamation marks above the hero at the start of a run.
+    private func spawnHeroSurprisedAlert() {
+        let frames = (1...4).map { index -> SKTexture in
+            let name = String(format: "SpriteAlertExclamation_%02d", index)
+            return SKTexture(imageNamed: name)
+        }
+        let badge = SKSpriteNode(texture: frames.first, size: CGSize(width: 64, height: 64))
+        badge.position = CGPoint(x: hero.position.x, y: hero.position.y + 68)
+        badge.zPosition = 4
+        badge.setScale(0.2)
+        heroLayer.addChild(badge)
+
+        let anim = SKAction.repeatForever(.animate(with: frames, timePerFrame: 0.11))
+        badge.run(anim, withKey: "exclAnim")
+
+        let popIn = SKAction.sequence([
+            .scale(to: 1.28, duration: 0.12),
+            .scale(to: 0.96, duration: 0.08),
+            .scale(to: 1.08, duration: 0.08),
+            .scale(to: 1.0, duration: 0.08)
+        ])
+        let follow = SKAction.customAction(withDuration: 1.45) { [weak self] node, _ in
+            guard let self else { return }
+            node.position.x = self.hero.position.x
+        }
+        let fadeOut = SKAction.group([
+            .fadeOut(withDuration: 0.22),
+            .scale(to: 0.4, duration: 0.22)
+        ])
+        badge.run(.sequence([
+            .group([popIn, follow]),
+            fadeOut,
+            .removeFromParent()
+        ]))
+    }
+
     private func enterHeroShoot(fade: Double) {
         heroPose = .shoot
         // Fire → recoil → charge, then hold the charge until the next launch restarts it.
@@ -733,6 +904,56 @@ final class GameScene: SKScene {
         for side: CGFloat in [-1, 1] {
             let tip = CGPoint(x: hero.position.x + side * 20, y: hero.position.y + 38)
             flare(at: tip, color: color, size: 22, duration: 0.08, rotation: .pi / 2)
+        }
+    }
+
+    // MARK: Confusion (evolved Seraph)
+
+    /// Two magenta arrows chasing each other in a circle over the hero's head: left and right
+    /// are swapped while it spins.
+    private func buildConfusionRig() {
+        confusionRig.zPosition = 6
+        confusionRig.isHidden = true
+        let spinner = SKNode()
+        spinner.name = "spinner"
+        for i in 0..<2 {
+            let arrow = SKLabelNode(text: i == 0 ? "⇄" : "?")
+            arrow.fontName = "AvenirNext-Heavy"
+            arrow.fontSize = i == 0 ? 22 : 16
+            arrow.fontColor = Neon.magenta
+            arrow.verticalAlignmentMode = .center
+            arrow.horizontalAlignmentMode = .center
+            arrow.position = CGPoint(x: i == 0 ? -14 : 14, y: 0)
+            spinner.addChild(arrow)
+        }
+        let halo = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 70, height: 40))
+        halo.color = Neon.magenta
+        halo.colorBlendFactor = 1
+        halo.blendMode = .add
+        halo.alpha = 0.35
+        halo.zPosition = -1
+        confusionRig.addChild(halo)
+        confusionRig.addChild(spinner)
+        heroLayer.addChild(confusionRig)
+    }
+
+    private func setConfused(_ on: Bool) {
+        let spinner = confusionRig.childNode(withName: "spinner")
+        if on {
+            confusionRig.isHidden = false
+            confusionRig.removeAllActions()
+            confusionRig.setScale(0.2)
+            confusionRig.alpha = 0
+            confusionRig.run(.group([.scale(to: 1, duration: 0.2), .fadeIn(withDuration: 0.2)]))
+            spinner?.removeAllActions()
+            spinner?.run(.repeatForever(.sequence([
+                .scaleX(to: -1, duration: 0.45),
+                .scaleX(to: 1, duration: 0.45),
+            ])), withKey: "swap")
+            hero.run(.sequence([.colorize(with: Neon.magenta, colorBlendFactor: 0.6, duration: 0.1),
+                                .colorize(withColorBlendFactor: 0, duration: 0.4)]))
+        } else {
+            confusionRig.run(.sequence([.group([.scale(to: 0.2, duration: 0.2), .fadeOut(withDuration: 0.2)]), .hide()]))
         }
     }
 
@@ -770,8 +991,293 @@ final class GameScene: SKScene {
 
     /// Dust kicked from the hero's feet; `direction` is where it flies (±1 horizontally).
     private func heroDust(direction: CGFloat, count: Int) {
-        let feet = CGPoint(x: hero.position.x, y: point(engine.heroPosition).y - 17)
-        burst(at: feet, color: UIColor(white: 0.85, alpha: 1), count: count, speed: 110, lifetime: 0.3, scale: 0.35, angle: direction > 0 ? 0.25 : .pi - 0.25, spread: 0.9)
+        let feetY = point(engine.heroPosition).y - 18
+        let feet = CGPoint(x: hero.position.x, y: feetY)
+        let dirSign: CGFloat = direction >= 0 ? 1 : -1
+
+        // Animated pixel-art directional dash dust wave (SpriteHero_Dust_01..04).
+        let frames = SpriteAnimations.frames("SpriteHero", "Dust")
+        if let first = frames.first {
+            let dust = SKSpriteNode(texture: first, size: CGSize(width: 66, height: 66))
+            // Anchor aligns the bottom sole contact line (y_grid = 49 in 64x64) with the hero's feet.
+            dust.anchorPoint = CGPoint(x: 0.30, y: 0.23)
+            dust.position = CGPoint(x: feet.x + dirSign * 4, y: feet.y)
+            dust.xScale = dirSign
+            dust.zPosition = -0.3
+            heroLayer.addChild(dust)
+            let frameDuration = 1.0 / 16.0
+            let totalDuration = frameDuration * Double(frames.count)
+            let drift = SKAction.moveBy(x: dirSign * 18, y: 2, duration: totalDuration)
+            drift.timingMode = .easeOut
+            dust.run(.sequence([
+                .group([
+                    .animate(with: frames, timePerFrame: frameDuration),
+                    drift,
+                    .sequence([.wait(forDuration: totalDuration * 0.65), .fadeOut(withDuration: totalDuration * 0.35)])
+                ]),
+                .removeFromParent()
+            ]))
+        }
+
+        burst(at: feet, color: UIColor(white: 0.85, alpha: 1), count: max(4, count / 2), speed: 110, lifetime: 0.28, scale: 0.3, angle: direction > 0 ? 0.25 : .pi - 0.25, spread: 0.85)
+    }
+
+    /// The settling cloud (SpriteHeroDust) at the hero's feet when a dash, dodge or walk ends:
+    /// it billows up slightly ahead of the hero (momentum carries it), swells and fades.
+    private func heroStopDust(direction: CGFloat, strength: CGFloat) {
+        guard sceneTime - heroLastStopDust > 0.18 else { return }
+        heroLastStopDust = sceneTime
+        let dirSign: CGFloat = direction >= 0 ? 1 : -1
+        let feetY = point(engine.heroPosition).y - 18
+        let side = 44 + 22 * strength
+        let cloud = SKSpriteNode(imageNamed: "SpriteHeroDust")
+        cloud.texture?.filteringMode = .nearest
+        cloud.size = CGSize(width: side, height: side)
+        // The cloud's base sits ~18% up the art; the streak trails toward the motion.
+        cloud.anchorPoint = CGPoint(x: 0.5, y: 0.18)
+        cloud.position = CGPoint(x: hero.position.x + dirSign * 10, y: feetY)
+        cloud.xScale = dirSign * 0.55
+        cloud.yScale = 0.45
+        cloud.alpha = 0.95
+        cloud.zPosition = -0.25
+        heroLayer.addChild(cloud)
+        let life = 0.36 + 0.12 * Double(strength)
+        let swell = SKAction.group([
+            .scaleX(to: dirSign * 1.05, duration: life * 0.55),
+            .scaleY(to: 1, duration: life * 0.55),
+        ])
+        swell.timingMode = .easeOut
+        let drift = SKAction.moveBy(x: dirSign * 12 * strength, y: 4, duration: life)
+        drift.timingMode = .easeOut
+        cloud.run(.sequence([
+            .group([
+                swell,
+                drift,
+                .sequence([.wait(forDuration: life * 0.45), .fadeOut(withDuration: life * 0.55)]),
+            ]),
+            .removeFromParent(),
+        ]))
+        // A couple of footstep puffs kicked out behind for weight.
+        let frames = SpriteAnimations.frames("SpriteHero", "MoveDust")
+        guard let first = frames.first else { return }
+        for side in [-1.0, 1.0] as [CGFloat] where strength > 0.7 || side == -dirSign {
+            let puff = SKSpriteNode(texture: first, size: CGSize(width: 36, height: 36))
+            puff.anchorPoint = CGPoint(x: 0.5, y: 0.24)
+            puff.position = CGPoint(x: hero.position.x + side * 12, y: feetY)
+            puff.xScale = side
+            puff.alpha = 0.8
+            puff.zPosition = -0.35
+            heroLayer.addChild(puff)
+            puff.run(.sequence([
+                .group([
+                    .animate(with: frames, timePerFrame: 1.0 / 16.0),
+                    .moveBy(x: side * 10, y: 2, duration: 0.25),
+                    .sequence([.wait(forDuration: 0.15), .fadeOut(withDuration: 0.1)]),
+                ]),
+                .removeFromParent(),
+            ]))
+        }
+    }
+
+    /// Spawns pixel-art footstep & dash-glide dust puffs near the hero's feet while moving across the ground.
+    private func updateHeroMovementDust(_ dt: Double) {
+        guard dt > 0 else { return }
+        let speed = abs(heroVelocity)
+        guard speed > 28 else {
+            heroMoveDustTimer = 0
+            // Walked somewhere and stopped: a small cloud settles at the feet (dashes brake on their own).
+            if heroMoveTime > 0.12, !heroIsDashing, heroPose != .dashOut {
+                heroStopDust(direction: heroMoveSign, strength: min(1, 0.55 + heroMoveTime))
+            }
+            heroMoveTime = 0
+            return
+        }
+        heroMoveTime += dt
+        heroMoveSign = heroVelocity >= 0 ? 1 : -1
+        heroMoveDustTimer -= dt
+        guard heroMoveDustTimer <= 0 else { return }
+
+        let dashing = heroIsDashing || speed > 175
+        heroMoveDustTimer = dashing ? 0.065 : 0.115
+        heroMoveDustToggle.toggle()
+
+        let moveSign: CGFloat = heroVelocity >= 0 ? 1 : -1
+        let kickSign: CGFloat = -moveSign
+        let feetY = point(engine.heroPosition).y - 18
+
+        // During high-speed dashes, alternate compact directional dash plumes and footstep puffs.
+        let useDashPlume = dashing && heroMoveDustToggle
+        let frames = SpriteAnimations.frames("SpriteHero", useDashPlume ? "Dust" : "MoveDust")
+        guard let first = frames.first else { return }
+
+        let sideSize: CGFloat = useDashPlume ? 50 : 42
+        let puff = SKSpriteNode(texture: first, size: CGSize(width: sideSize, height: sideSize))
+        puff.anchorPoint = useDashPlume ? CGPoint(x: 0.30, y: 0.23) : CGPoint(x: 0.5, y: 0.24)
+        puff.position = CGPoint(x: hero.position.x + kickSign * (dashing ? 10 : 6), y: feetY + (heroMoveDustToggle ? 1 : -1))
+        puff.xScale = kickSign
+        puff.alpha = dashing ? 0.92 : 0.82
+        puff.zPosition = -0.35
+        heroLayer.addChild(puff)
+
+        let frameDuration = dashing ? (1.0 / 18.0) : (1.0 / 15.0)
+        let totalDuration = frameDuration * Double(frames.count)
+        let drift = SKAction.moveBy(x: kickSign * (dashing ? 14 : 7), y: 3, duration: totalDuration)
+        drift.timingMode = .easeOut
+        puff.run(.sequence([
+            .group([
+                .animate(with: frames, timePerFrame: frameDuration),
+                drift,
+                .sequence([.wait(forDuration: totalDuration * 0.6), .fadeOut(withDuration: totalDuration * 0.4)])
+            ]),
+            .removeFromParent()
+        ]))
+    }
+
+    // MARK: Ground platform & breach breaking
+
+    private func buildGroundSegments() {
+        groundLayer.removeAllChildren()
+        groundSegments.removeAll()
+        groundStates = Array(repeating: .intact, count: GameEngine.groundSegmentCount)
+        let idleFrames = groundFrames("Idle")
+        for i in 0..<GameEngine.groundSegmentCount {
+            let segment = SKSpriteNode(texture: idleFrames.first)
+            // Hangs from its top edge, which sits right under the hero's feet.
+            segment.anchorPoint = CGPoint(x: 0.5, y: 1)
+            groundLayer.addChild(segment)
+            groundSegments.append(segment)
+            startGroundIdleLoop(on: segment, phaseOffset: i)
+        }
+    }
+
+    /// How far the hero's soles sit below its center: the art's lowest opaque row is 14.3% up its
+    /// 88 pt frame, anchored at 0.36.
+    private static let heroFootDrop: CGFloat = 19
+
+    /// Scene y of the floor's top edge: right under the hero's soles.
+    private var groundTopY: CGFloat { size.height - engine.heroY - Self.heroFootDrop }
+
+    /// Ground frames cropped to the deck strip, crisp pixels.
+    private func groundFrames(_ action: String) -> [SKTexture] {
+        if let cached = groundFrameCache[action] { return cached }
+        let frames = SpriteAnimations.frames("SpriteGround", action).map { full -> SKTexture in
+            let cropped = SKTexture(rect: Self.groundCrop, in: full)
+            cropped.filteringMode = .nearest
+            return cropped
+        }
+        if !frames.isEmpty { groundFrameCache[action] = frames }
+        return frames
+    }
+
+    private func layoutGroundSegments() {
+        guard !groundSegments.isEmpty, size.width > 10 else { return }
+        let count = CGFloat(groundSegments.count)
+        let segW = ceil(size.width / count) + 1
+        // Keep the art's pixel aspect, but always reach the bottom of the arena.
+        let natural = segW * Self.groundCrop.height
+        let height = max(natural, groundTopY + 1)
+        for (i, segment) in groundSegments.enumerated() {
+            segment.size = CGSize(width: segW, height: height)
+            segment.position = CGPoint(x: (CGFloat(i) + 0.5) * (size.width / count), y: groundTopY)
+        }
+    }
+
+    private func startGroundIdleLoop(on segment: SKSpriteNode, phaseOffset: Int) {
+        let frames = groundFrames("Idle")
+        guard !frames.isEmpty else { return }
+        let shifted = (0..<frames.count).map { frames[($0 + phaseOffset) % frames.count] }
+        segment.removeAction(forKey: "groundAnim")
+        segment.texture = shifted.first
+        segment.run(.repeatForever(.animate(with: shifted, timePerFrame: 0.24)), withKey: "groundAnim")
+    }
+
+    private func groundIndex(forX x: CGFloat) -> Int {
+        guard size.width > 1, !groundSegments.isEmpty else { return 0 }
+        let raw = Int((x / size.width) * CGFloat(groundSegments.count))
+        return min(max(raw, 0), groundSegments.count - 1)
+    }
+
+    /// Early stress fracture right as an enemy touches the defense line (the ground's top edge).
+    private func crackGroundIfNeeded(at x: CGFloat) {
+        let index = groundIndex(forX: x)
+        guard groundStates.indices.contains(index), groundStates[index] == .intact else { return }
+        groundStates[index] = .cracked
+        let segment = groundSegments[index]
+        segment.removeAction(forKey: "groundAnim")
+        let breakFrames = groundFrames("Break")
+        if let first = breakFrames.first {
+            segment.texture = first
+        }
+        segment.run(.sequence([
+            .moveBy(x: 0, y: -2, duration: 0.04),
+            .moveTo(y: groundTopY, duration: 0.08)
+        ]))
+    }
+
+    /// Full 4-frame ground-breaking animation + flying floor chunks when an enemy crosses past the defense line.
+    private func breakGround(at enginePos: CGPoint) {
+        let index = groundIndex(forX: enginePos.x)
+        if groundStates.indices.contains(index) {
+            groundStates[index] = .broken
+            let segment = groundSegments[index]
+            segment.removeAction(forKey: "groundAnim")
+            let breakFrames = groundFrames("Break")
+            if !breakFrames.isEmpty {
+                // Play all 4 breaking frames and hold on frame 04 (the broken cratered bastion deck).
+                segment.run(.animate(with: breakFrames, timePerFrame: 0.075, resize: false, restore: false), withKey: "groundAnim")
+            }
+            segment.color = Neon.coral
+            segment.colorBlendFactor = 0.45
+            segment.run(.sequence([
+                .group([
+                    .moveBy(x: 0, y: -5, duration: 0.05),
+                    .customAction(withDuration: 0.14) { node, elapsed in
+                        (node as? SKSpriteNode)?.colorBlendFactor = max(0, 0.45 * (1 - elapsed / 0.14))
+                    }
+                ]),
+                .moveTo(y: groundTopY, duration: 0.12)
+            ]))
+        }
+
+        // Also spawn the animated flying floor-parts & dust burst overlay at the exact breach X!
+        let debrisFrames = SpriteAnimations.frames("SpriteGround", "Debris")
+        if let first = debrisFrames.first {
+            let impactPoint = CGPoint(x: enginePos.x, y: groundTopY - 2)
+            let debris = SKSpriteNode(texture: first, size: CGSize(width: 96, height: 96))
+            debris.anchorPoint = CGPoint(x: 0.5, y: 0.28)
+            debris.position = impactPoint
+            debris.zPosition = 2
+            fxLayer.addChild(debris)
+            let frameDuration = 0.075
+            let total = frameDuration * Double(debrisFrames.count)
+            debris.run(.sequence([
+                .group([
+                    .animate(with: debrisFrames, timePerFrame: frameDuration),
+                    .scale(to: 1.16, duration: total),
+                    .sequence([.wait(forDuration: total * 0.72), .fadeOut(withDuration: total * 0.28)])
+                ]),
+                .removeFromParent()
+            ]))
+        }
+    }
+
+    /// Restores broken or cracked ground segments back to intact.
+    private func resetGround(animated: Bool) {
+        for i in groundSegments.indices where groundStates[i] != .intact {
+            groundStates[i] = .intact
+            let segment = groundSegments[i]
+            segment.position.y = groundTopY
+            startGroundIdleLoop(on: segment, phaseOffset: i)
+            if animated {
+                segment.color = Neon.cyan
+                segment.colorBlendFactor = 0.55
+                segment.run(.customAction(withDuration: 0.28) { node, elapsed in
+                    (node as? SKSpriteNode)?.colorBlendFactor = max(0, 0.55 * (1 - elapsed / 0.28))
+                })
+            } else {
+                segment.colorBlendFactor = 0
+            }
+        }
     }
 
     private func enemyCue(_ cue: EnemyNode.Cue, node: EnemyNode) {
@@ -795,6 +1301,7 @@ final class GameScene: SKScene {
         }
         let pose: HeroGearRig.Pose = switch heroPose {
         case .idle: .idle
+        case .surprised: .surprised
         case .dashIn, .dash, .dashOut: heroDashDirection > 0 ? .dashRight : .dashLeft
         case .shoot, .shootOut: .shoot
         case .hurt: .hit
@@ -1002,6 +1509,7 @@ final class GameScene: SKScene {
                     haptics.impact(.medium, intensity: 0.5, minInterval: 0.06)
                 }
             case let .enemyEscaped(position):
+                breakGround(at: position)
                 screenFlash(color: Neon.coral, alpha: 0.35)
                 burst(at: point(position), color: Neon.coral, count: 20, speed: 200, lifetime: 0.5, scale: 0.6)
                 sound.play(.hurt)
@@ -1079,6 +1587,8 @@ final class GameScene: SKScene {
                     let base = engine.bossVariant.animationBase
                     SpriteAnimations.evictBosses(except: base)
                     SpriteAnimations.enqueue(base)
+                    if engine.bossVariant == .hydra { SpriteAnimations.enqueueHydra() }
+                    SpriteAnimations.enqueueFinale(engine.bossVariant)
                     sound.play(.bossAlarm)
                     haptics.notify(.warning)
                 } else {
@@ -1086,6 +1596,7 @@ final class GameScene: SKScene {
                     if (wave + 1) % 5 == 0 { BossIntroArt.prepare(BossVariant.forWave(wave + 1)) }
                 }
             case .waveCleared:
+                // Broken slabs stay broken for the rest of the run.
                 sound.play(.waveClear)
                 haptics.notify(.success)
             case .bossSpawned:
@@ -1098,6 +1609,82 @@ final class GameScene: SKScene {
                 screenFlash(color: Neon.coral, alpha: 0.25)
                 sound.play(.bossAlarm, volume: 0.8)
                 haptics.impact(.heavy)
+            case let .hydraForm(form, position):
+                hydraForm(form, at: point(position))
+            case let .hydraLunge(position):
+                let p = point(position)
+                ring(at: p, color: Neon.lime, from: 6, to: 46, duration: 0.2, width: 3)
+                burst(at: p, color: Neon.lime, count: 10, speed: 170, lifetime: 0.25, scale: 0.35, angle: -.pi / 2, spread: 1.6)
+                addTrauma(0.18)
+                haptics.impact(.light, intensity: 0.6)
+            case let .hydraWall(gapX):
+                hydraGapMarker(at: gapX)
+            case let .bossCharge(position):
+                let p = point(position)
+                ring(at: p, color: Neon.coral, from: 60, to: 14, duration: 0.3, width: 3)
+                sound.play(.bossAlarm, volume: 0.45)
+                haptics.impact(.medium, intensity: 0.6)
+            case let .bossSlam(position):
+                let p = point(position)
+                ring(at: p, color: Neon.coral, from: 20, to: 150, duration: 0.32, width: 5)
+                burst(at: p, color: UIColor(white: 0.85, alpha: 1), count: 20, speed: 230, lifetime: 0.4, scale: 0.5)
+                addTrauma(0.38)
+                haptics.impact(.heavy)
+            case let .bossTransform(position):
+                let p = point(position)
+                let color = engine.bossVariant.color
+                ring(at: p, color: color, from: 170, to: 30, duration: 0.6, width: 4)
+                ring(at: p, color: .white, from: 120, to: 20, duration: 0.45, width: 2)
+                screenFlash(color: color, alpha: 0.3)
+                addTrauma(0.3)
+                sound.play(.bossAlarm)
+                haptics.notify(.warning)
+            case let .bossEvolved(position):
+                let p = point(position)
+                let color = engine.bossVariant.color
+                flare(at: p, color: .white, size: 260, duration: 0.3)
+                ring(at: p, color: color, from: 30, to: 260, duration: 0.5, width: 6)
+                burst(at: p, color: color, count: 40, speed: 320, lifetime: 0.7, scale: 0.7)
+                screenFlash(color: .white, alpha: 0.45)
+                addTrauma(0.55)
+                sound.play(.explosion)
+                haptics.impact(.heavy)
+            case let .turretSpin(position):
+                let p = point(position)
+                ring(at: p, color: .orange, from: 110, to: 24, duration: 0.6, width: 3)
+                sound.play(.bossAlarm, volume: 0.5)
+                haptics.impact(.medium, intensity: 0.7)
+            case let .cannonShot(position):
+                let p = point(position)
+                flare(at: p, color: UIColor(red: 1, green: 0.6, blue: 0.15, alpha: 1), size: 34, duration: 0.07)
+                burst(at: p, color: UIColor(white: 0.55, alpha: 1), count: 2, speed: 60, lifetime: 0.3, scale: 0.4, angle: -.pi / 2, spread: 1.2)
+                addTrauma(0.035)
+                sound.play(.enemyShot, volume: 0.35)
+            case let .swordThrown(position):
+                let p = point(position)
+                flare(at: p, color: Neon.magenta, size: 60, duration: 0.12)
+                burst(at: p, color: Neon.magenta, count: 8, speed: 110, lifetime: 0.3, scale: 0.35)
+                sound.play(.zap, volume: 0.5)
+                haptics.impact(.light, intensity: 0.6)
+            case let .swordDart(position):
+                let p = point(position)
+                ring(at: p, color: Neon.magenta, from: 8, to: 50, duration: 0.18, width: 3)
+                sound.play(.enemyShot, volume: 0.55)
+                haptics.impact(.medium, intensity: 0.5)
+            case let .controlsInverted(on):
+                setConfused(on)
+                if on {
+                    screenFlash(color: Neon.magenta, alpha: 0.22)
+                    sound.play(.freeze, volume: 0.7)
+                    haptics.notify(.warning)
+                }
+            case let .ultimateJammed(on):
+                if on {
+                    let p = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+                    burst(at: p, color: .orange, count: 14, speed: 140, lifetime: 0.4, scale: 0.35)
+                    sound.play(.shield, volume: 0.7)
+                    haptics.notify(.error)
+                }
             case let .bossDefeated(position):
                 bossDeath(at: point(position))
                 sound.play(.bossDown)
@@ -1124,18 +1711,26 @@ final class GameScene: SKScene {
                 haptics.notify(.error)
                 addTrauma(0.6)
             case .runStarted:
-                // The hero powers up where the home screen left them and the arena goes live.
+                resetGround(animated: false)
+                // The hero jumps in a startled "!!" reaction before Wave 1 enemies drop in.
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
                 let tint = engine.config.character.tint
+                enterHeroSurprised()
                 heroRecoilSquash = 0.16
-                flare(at: center, color: .white, size: 120, duration: 0.28)
-                ring(at: center, color: tint, from: 12, to: 200, duration: 0.5, width: 5)
-                ring(at: center, color: Neon.primary, from: 12, to: 340, duration: 0.85, width: 2)
-                burst(at: center, color: tint, count: 28, speed: 280, lifetime: 0.55, scale: 0.45, angle: .pi / 2, spread: 1.3)
+                flare(at: center, color: .white, size: 110, duration: 0.25)
+                ring(at: center, color: tint, from: 12, to: 180, duration: 0.45, width: 4)
                 heroDust(direction: -1, count: 8)
                 heroDust(direction: 1, count: 8)
-                haptics.impact(.heavy)
-                addTrauma(0.18)
+                haptics.impact(.medium)
+                run(.wait(forDuration: 0.26)) { [weak self] in
+                    guard let self, self.engine.phase == .playing else { return }
+                    self.heroRecoil = CGVector(dx: 0, dy: 8)
+                    self.heroRecoilSquash = -0.14
+                    self.spawnHeroSurprisedAlert()
+                    self.feedback.sound.play(.bossAlarm, volume: 0.45)
+                    self.feedback.haptics.notify(.warning)
+                    self.addTrauma(0.22)
+                }
             }
         }
     }
@@ -1164,6 +1759,68 @@ final class GameScene: SKScene {
         burst(at: tip, color: color, count: 6, speed: 160, lifetime: 0.16, scale: 0.28, angle: angle, spread: 0.55)
     }
 
+    /// The Hydra tearing apart, its snakes heading home, and the shockwave when it knots back up.
+    private func hydraForm(_ form: HydraState.Form, at p: CGPoint) {
+        let sound = feedback.sound
+        let haptics = feedback.haptics
+        switch form {
+        case .splitting:
+            addTrauma(0.3)
+            haptics.impact(.medium)
+            sound.play(.bossAlarm, volume: 0.6)
+        case .split:
+            ring(at: p, color: Neon.lime, from: 20, to: 200, duration: 0.45, width: 6)
+            burst(at: p, color: Neon.lime, count: 36, speed: 260, lifetime: 0.6, scale: 0.55)
+            screenFlash(color: Neon.lime, alpha: 0.22)
+            addTrauma(0.5)
+            haptics.impact(.heavy)
+            sound.play(.eliteKill, volume: 0.7)
+        case .merging:
+            ring(at: p, color: Neon.magenta, from: 220, to: 30, duration: 0.5, width: 3)
+            haptics.impact(.medium)
+        case .joined:
+            ring(at: p, color: Neon.lime, from: 20, to: 240, duration: 0.5, width: 7)
+            ring(at: p, color: .white, from: 10, to: 150, duration: 0.35, width: 3)
+            burst(at: p, color: Neon.magenta, count: 28, speed: 240, lifetime: 0.5, scale: 0.5)
+            addTrauma(0.45)
+            haptics.impact(.heavy)
+            sound.play(.bossAlarm, volume: 0.5)
+        }
+    }
+
+    /// Lights the safe gap of the Hydra's curtain on the floor, so the dodge reads at a glance.
+    private func hydraGapMarker(at gapX: CGFloat) {
+        let y = groundTopY + 3
+        let glow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 120, height: 34))
+        glow.color = Neon.lime
+        glow.colorBlendFactor = 1
+        glow.blendMode = .add
+        glow.position = CGPoint(x: gapX, y: y)
+        glow.alpha = 0
+        fxLayer.addChild(glow)
+        glow.run(.sequence([
+            .fadeAlpha(to: 0.75, duration: 0.08),
+            .fadeAlpha(to: 0.35, duration: 0.25),
+            .fadeAlpha(to: 0.6, duration: 0.2),
+            .fadeOut(withDuration: 0.35),
+            .removeFromParent(),
+        ]))
+        for side: CGFloat in [-1, 1] {
+            let edge = SKSpriteNode(color: Neon.lime, size: CGSize(width: 2, height: 16))
+            edge.blendMode = .add
+            edge.anchorPoint = CGPoint(x: 0.5, y: 0)
+            edge.position = CGPoint(x: gapX + side * 46, y: y - 2)
+            edge.yScale = 0.1
+            fxLayer.addChild(edge)
+            edge.run(.sequence([
+                .scaleY(to: 1, duration: 0.1),
+                .wait(forDuration: 0.4),
+                .group([.fadeOut(withDuration: 0.3), .scaleY(to: 0.2, duration: 0.3)]),
+                .removeFromParent(),
+            ]))
+        }
+    }
+
     /// Directional sparks, a spinning flare, a small ring, ball squash and the enemy's own hit reaction.
     private func hitImpact(at p: CGPoint, enemy: EnemyNode?, color: UIColor, critical: Bool) {
         // Direction from the impact into the enemy (balls mostly come from below).
@@ -1173,7 +1830,7 @@ final class GameScene: SKScene {
             let dy = enemy.position.y - p.y
             let length = hypot(dx, dy)
             if length > 2 { into = CGVector(dx: dx / length, dy: dy / length) }
-            enemy.takeHit(direction: into, critical: critical)
+            enemy.takeHit(direction: into, critical: critical, at: p)
         }
         let outward = atan2(-into.dy, -into.dx)
         burst(at: p, color: color, count: critical ? 14 : 6, speed: critical ? 220 : 140, lifetime: critical ? 0.3 : 0.22, scale: critical ? 0.45 : 0.32, angle: outward, spread: critical ? 2.2 : 1.3)

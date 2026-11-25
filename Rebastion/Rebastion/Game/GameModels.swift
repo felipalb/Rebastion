@@ -203,6 +203,18 @@ enum BossVariant: CaseIterable, Equatable {
         }
     }
 
+    /// The Mecha and the Seraph transform at full fury and switch to a special attack.
+    var hasFinale: Bool { self == .mecha || self == .seraph }
+
+    /// Spells out the evolved form's rules on the "FÚRIA TOTAL" banner.
+    var finaleSubtitle: String? {
+        switch self {
+        case .mecha: "CANHÕES ATIVOS · ULT BLOQUEADA"
+        case .seraph: "ESPADAS −2 ♥ · CONTROLES INVERTIDOS"
+        case .void, .hydra: nil
+        }
+    }
+
     var color: UIColor {
         switch self {
         case .void: Neon.magenta
@@ -275,6 +287,13 @@ enum BulletKind: CaseIterable, Equatable {
     case heavy
     /// Black star seen only past `GameEngine.lethalScoreThreshold`. Unbreakable and ends the run.
     case lethal
+    /// The evolved Seraph's thrown swords. Unbreakable and cost two lives.
+    case sword
+    /// The evolved Mecha's arm-cannon rounds. Iron balls: one ball hit breaks them.
+    case cannonball
+
+    /// Kinds that only bosses fire; never rolled into regular volleys.
+    var isBossOnly: Bool { self == .sword || self == .cannonball }
 
     /// Threat level (see `GameEngine.threat`) where each kind starts creeping into volleys; its
     /// share then grows a little with every level. Lethal is gated by score instead.
@@ -287,11 +306,11 @@ enum BulletKind: CaseIterable, Equatable {
         case .standard: nil
         case .armored: "ROXOS: INQUEBRÁVEIS, DESVIE!"
         case .heavy: "LARANJA: 2 GOLPES · −2 ♥"
-        case .lethal: nil
+        case .lethal, .sword, .cannonball: nil
         }
     }
 
-    var isBreakable: Bool { self == .standard || self == .heavy }
+    var isBreakable: Bool { self == .standard || self == .heavy || self == .cannonball }
 
     /// Art for the tougher kinds (`Projectiles/Bullets`). Standard shots use the shooter's own
     /// art instead; the others keep a shared look so their rules read at a glance.
@@ -301,13 +320,16 @@ enum BulletKind: CaseIterable, Equatable {
         case .armored: "SpriteBullet_Armored"
         case .heavy: "SpriteBullet_Heavy"
         case .lethal: "SpriteBullet_Lethal"
+        case .sword: "SpriteBossSeraphSword_Attack"
+        // Drawn procedurally by the scene (no asset frames).
+        case .cannonball: "Procedural_Cannonball"
         }
     }
 
     var damage: Int {
         switch self {
-        case .standard, .armored: 1
-        case .heavy: 2
+        case .standard, .armored, .cannonball: 1
+        case .heavy, .sword: 2
         case .lethal: 0
         }
     }
@@ -320,6 +342,8 @@ enum BulletKind: CaseIterable, Equatable {
         case .armored: 8
         case .heavy: 10
         case .lethal: 11
+        case .sword: 13
+        case .cannonball: 9
         }
     }
 
@@ -329,6 +353,7 @@ enum BulletKind: CaseIterable, Equatable {
         case .armored: 0.9
         case .heavy: 0.75
         case .lethal: 0.6
+        case .sword, .cannonball: 1
         }
     }
 }
@@ -466,27 +491,72 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// Asset catalog prefix for this ball's 4-frame animated projectile (`Projectiles/Hero/<Type>`).
+    var shotArt: String {
+        switch self {
+        case .basic: "SpriteShot_Hero_Basic"
+        case .fire: "SpriteShot_Hero_Fire"
+        case .ice: "SpriteShot_Hero_Ice"
+        case .lightning: "SpriteShot_Hero_Lightning"
+        case .poison: "SpriteShot_Hero_Poison"
+        case .explosive: "SpriteShot_Hero_Explosive"
+        case .ghost: "SpriteShot_Hero_Ghost"
+        case .vampire: "SpriteShot_Hero_Vampire"
+        case .steam: "SpriteShot_Hero_Steam"
+        case .plasma: "SpriteShot_Hero_Plasma"
+        case .glacier: "SpriteShot_Hero_Glacier"
+        case .toxicBomb: "SpriteShot_Hero_ToxicBomb"
+        case .specter: "SpriteShot_Hero_Specter"
+        case .napalm: "SpriteShot_Hero_Napalm"
+        case .plague: "SpriteShot_Hero_Plague"
+        }
+    }
+
+    /// Non-red elemental & fusion palette (pure red is reserved exclusively for enemy shots and heated danger ricochets).
     var uiColor: UIColor {
         switch self {
         case .basic: Neon.cyan
-        case .fire: UIColor(red: 1, green: 0.48, blue: 0.12, alpha: 1)
-        case .ice: UIColor(red: 0.55, green: 0.88, blue: 1, alpha: 1)
-        case .lightning: UIColor(red: 1, green: 0.93, blue: 0.25, alpha: 1)
-        case .poison: UIColor(red: 0.45, green: 1, blue: 0.3, alpha: 1)
-        case .explosive: UIColor(red: 1, green: 0.28, blue: 0.3, alpha: 1)
-        case .ghost: UIColor(red: 0.85, green: 0.85, blue: 1, alpha: 1)
-        case .vampire: UIColor(red: 0.85, green: 0.1, blue: 0.45, alpha: 1)
-        case .steam: UIColor(red: 1, green: 0.75, blue: 0.85, alpha: 1)
-        case .plasma: UIColor(red: 1, green: 0.35, blue: 1, alpha: 1)
-        case .glacier: UIColor(red: 0.3, green: 0.75, blue: 1, alpha: 1)
-        case .toxicBomb: UIColor(red: 0.75, green: 1, blue: 0.1, alpha: 1)
-        case .specter: UIColor(red: 0.7, green: 0.45, blue: 1, alpha: 1)
-        case .napalm: UIColor(red: 1, green: 0.6, blue: 0, alpha: 1)
-        case .plague: UIColor(red: 0.2, green: 0.9, blue: 0.6, alpha: 1)
+        case .fire: UIColor(red: 1, green: 0.62, blue: 0.08, alpha: 1)
+        case .ice: UIColor(red: 0.45, green: 0.88, blue: 1, alpha: 1)
+        case .lightning: UIColor(red: 1, green: 0.94, blue: 0.22, alpha: 1)
+        case .poison: UIColor(red: 0.42, green: 0.98, blue: 0.28, alpha: 1)
+        case .explosive: UIColor(red: 1, green: 0.76, blue: 0.18, alpha: 1)
+        case .ghost: UIColor(red: 0.78, green: 0.86, blue: 1, alpha: 1)
+        case .vampire: UIColor(red: 0.78, green: 0.28, blue: 0.98, alpha: 1)
+        case .steam: UIColor(red: 0.68, green: 0.96, blue: 0.94, alpha: 1)
+        case .plasma: UIColor(red: 0.92, green: 0.42, blue: 1, alpha: 1)
+        case .glacier: UIColor(red: 0.28, green: 0.78, blue: 1, alpha: 1)
+        case .toxicBomb: UIColor(red: 0.72, green: 1, blue: 0.14, alpha: 1)
+        case .specter: UIColor(red: 0.64, green: 0.48, blue: 1, alpha: 1)
+        case .napalm: UIColor(red: 1, green: 0.68, blue: 0.05, alpha: 1)
+        case .plague: UIColor(red: 0.18, green: 0.94, blue: 0.64, alpha: 1)
         }
     }
 
     var color: Color { Color(uiColor: uiColor) }
+
+    /// Trail left behind the shot. Always a cool hue (cyan, blue, violet, green): the warm reds,
+    /// oranges and yellows stay reserved for enemy fire and heated ricochets, so a glance at the
+    /// sky tells friend from foe even when fire, lightning or napalm shots are flying.
+    var trailColor: UIColor {
+        switch self {
+        case .basic: Neon.cyan
+        case .fire: UIColor(red: 0.42, green: 0.52, blue: 1, alpha: 1)
+        case .ice: UIColor(red: 0.6, green: 0.92, blue: 1, alpha: 1)
+        case .lightning: UIColor(red: 0.62, green: 0.86, blue: 1, alpha: 1)
+        case .poison: UIColor(red: 0.42, green: 0.98, blue: 0.28, alpha: 1)
+        case .explosive: UIColor(red: 0.16, green: 0.98, blue: 0.82, alpha: 1)
+        case .ghost: UIColor(red: 0.8, green: 0.84, blue: 1, alpha: 1)
+        case .vampire: UIColor(red: 0.6, green: 0.3, blue: 1, alpha: 1)
+        case .steam: UIColor(red: 0.62, green: 1, blue: 0.92, alpha: 1)
+        case .plasma: UIColor(red: 0.72, green: 0.42, blue: 1, alpha: 1)
+        case .glacier: UIColor(red: 0.28, green: 0.7, blue: 1, alpha: 1)
+        case .toxicBomb: UIColor(red: 0.6, green: 1, blue: 0.2, alpha: 1)
+        case .specter: UIColor(red: 0.54, green: 0.58, blue: 1, alpha: 1)
+        case .napalm: UIColor(red: 0.22, green: 0.92, blue: 0.62, alpha: 1)
+        case .plague: UIColor(red: 0.16, green: 0.82, blue: 0.42, alpha: 1)
+        }
+    }
 
     func traits(level: Int) -> BallTraits {
         let lvl = max(1, level)

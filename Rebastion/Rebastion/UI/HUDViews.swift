@@ -241,28 +241,14 @@ struct BannerView: View {
 struct HUDFooter: View {
     let engine: GameEngine
 
-    private var progress: Double {
-        min(1, Double(engine.experience) / Double(max(1, engine.experienceNeeded)))
-    }
-
     var body: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text("NV \(engine.level)")
-                    .font(.caption.weight(.black).monospacedDigit())
-                    .foregroundStyle(GamePalette.primary)
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.1))
-                        Capsule()
-                            .fill(LinearGradient(colors: [GamePalette.primary, GamePalette.heroBlue.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: proxy.size.width * progress)
-                            .shadow(color: GamePalette.primary.opacity(0.8), radius: 4)
-                    }
-                }
-                .frame(height: 6)
-                .animation(.easeOut(duration: 0.2), value: progress)
-            }
+            UltimateChargeBar(
+                charge: engine.specialEnergy,
+                kind: engine.config.ultimate,
+                cooldown: engine.pulseCooldownSeconds,
+                jammed: engine.ultimateJammed
+            )
 
             // No ultimate button: a one-handed thumb covers this corner. The ultimate fires with
             // an upward swipe, and the hero's aura and the glowing edges show when it's ready.
@@ -284,6 +270,82 @@ struct HUDFooter: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 4)
+    }
+}
+
+/// The ultimate's charge, above the ball chips: fills in the ultimate's own color, shows the
+/// percentage, and lights up when it's ready to fire. During the post-ultimate cooldown it
+/// counts the seconds instead.
+struct UltimateChargeBar: View {
+    let charge: Double
+    let kind: UltimateKind
+    let cooldown: Int
+    /// The evolved Mecha jams the reactor: the bar greys out and stops charging.
+    var jammed = false
+    /// Two seconds after it fills, the icon stops pulsing so the HUD settles down.
+    @State private var settled = false
+
+    private var ratio: Double { min(1, max(0, charge)) }
+    private var ready: Bool { ratio >= 1 }
+    private var percent: Int { Int((ratio * 100).rounded(.down)) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: jammed && !ready ? "lock.fill" : kind.symbol)
+                .font(.system(size: 11, weight: .black))
+                .foregroundStyle(jammed && !ready ? Color.red : ready ? .white : kind.color)
+                .frame(width: 38, alignment: .leading)
+                .symbolEffect(.pulse, isActive: ready && !settled)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.1))
+                    Capsule()
+                        .fill(LinearGradient(colors: jammed && !ready ? [.gray.opacity(0.5), .gray.opacity(0.7)] : [kind.color.opacity(0.7), kind.color],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: proxy.size.width * ratio)
+                        .shadow(color: (jammed && !ready ? Color.clear : kind.color).opacity(ready ? 1 : 0.6), radius: ready ? 6 : 3)
+                    ForEach([0.25, 0.5, 0.75], id: \.self) { mark in
+                        Rectangle()
+                            .fill(GamePalette.ink.opacity(0.7))
+                            .frame(width: 1.5)
+                            .offset(x: proxy.size.width * mark)
+                    }
+                }
+            }
+            .frame(height: 6)
+            .phaseAnimator([1.0, 0.55], trigger: ready) { content, glow in
+                content.opacity(ready ? glow : 1)
+            } animation: { _ in .easeInOut(duration: 0.5) }
+            .animation(.easeOut(duration: 0.2), value: ratio)
+            Group {
+                if jammed && !ready {
+                    Text("TRAVADA")
+                        .foregroundStyle(.red)
+                } else if cooldown > 0 {
+                    Text("\(cooldown)s")
+                        .foregroundStyle(.white.opacity(0.5))
+                } else if ready {
+                    Text("PRONTA")
+                        .foregroundStyle(kind.color)
+                } else {
+                    Text("\(percent)%")
+                        .foregroundStyle(kind.color)
+                        .contentTransition(.numericText(value: Double(percent)))
+                }
+            }
+            .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
+            .frame(width: 50, alignment: .trailing)
+            .animation(.snappy(duration: 0.2), value: percent)
+        }
+        .task(id: ready) {
+            settled = false
+            guard ready else { return }
+            try? await Task.sleep(for: .seconds(UltimateReadyEdges.attention))
+            settled = true
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Carga da ultimate")
+        .accessibilityValue(ready ? "Pronta" : "\(percent)%")
     }
 }
 
@@ -356,10 +418,19 @@ struct LastLifeVignette: View {
     }
 }
 
-/// The screen edges glow in the hero's orange while the ultimate is charged, with a band of
+/// The screen edges glow in the hero's orange when the ultimate becomes ready, with a band of
 /// light sweeping from the bottom edge up the sides to the top: the same upward swipe that
-/// fires it. Hard to forget even with eyes on the fight.
+/// fires it. It only shouts for `attention` seconds, then fades away; the dimmed chevrons
+/// behind the fight keep the quiet reminder until the ultimate is used.
 struct UltimateReadyEdges: View {
+    /// Seconds of full-strength announcement once the ultimate is ready.
+    static let attention = 2.0
+    private static let fadeOut = 0.6
+
+    /// Set fresh each time the overlay is inserted (the ultimate just became ready).
+    @State private var shownAt = Date.now
+    @State private var finished = false
+
     private let color = GamePalette.heroOrange
     private let depth: CGFloat = 28
     /// Seconds for the band to climb the screen.
@@ -370,11 +441,23 @@ struct UltimateReadyEdges: View {
     private let rest = 0.3
 
     var body: some View {
-        TimelineView(.animation) { context in
-            let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: sweep) / sweep
-            // 0 is the top of the screen, 1 the bottom; the band starts below the screen and exits above it.
-            let center = 1 + band - progress * (1 + 2 * band)
-            edges.mask(sweepMask(center: center))
+        Group {
+            if !finished {
+                TimelineView(.animation) { context in
+                    let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: sweep) / sweep
+                    // 0 is the top of the screen, 1 the bottom; the band starts below the screen and exits above it.
+                    let center = 1 + band - progress * (1 + 2 * band)
+                    let elapsed = context.date.timeIntervalSince(shownAt)
+                    let fade = elapsed < Self.attention ? 1 : max(0, 1 - (elapsed - Self.attention) / Self.fadeOut)
+                    edges.mask(sweepMask(center: center))
+                        .opacity(fade * fade * (3 - 2 * fade))
+                }
+            }
+        }
+        // Stop redrawing every frame once the edges are gone.
+        .task {
+            try? await Task.sleep(for: .seconds(Self.attention + Self.fadeOut))
+            finished = true
         }
     }
 

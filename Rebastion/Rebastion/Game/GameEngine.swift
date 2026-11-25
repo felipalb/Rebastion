@@ -20,6 +20,150 @@ struct StatusEffects {
     var isSlowed: Bool { slowTime > 0 }
 }
 
+/// The Neon Hydra fights in a cycle. Joined, it is one big boss that strafes and spits like the
+/// others. Then it tears itself into three snakes (left, center, right) that hunt in coordinated
+/// patterns and leave its glowing core exposed between them; then they knot back together with
+/// a shockwave. Health stays shared: every head and the core hit the same bar.
+struct HydraState {
+    enum Form: Equatable {
+        case joined
+        /// The body pulls apart (Split frames forward).
+        case splitting
+        /// Three snakes on the loose, core exposed.
+        case split
+        /// Heads gather back (`gatherDuration`), then the body knots up (Split frames reversed).
+        case merging
+    }
+
+    enum Pattern: CaseIterable {
+        /// The side snakes trade aimed volleys across the arena; the center one answers with rings.
+        case crossfire
+        /// One by one the snakes coil, lock onto the hero's column and strike down, spitting a fan.
+        case lunges
+        /// All three spit a curtain together, with one gap that slides along the floor.
+        case gapWall
+        /// The snakes circle the core, each spitting outward in turn: a three-armed spiral.
+        case orbit
+    }
+
+    enum HeadPose: Equatable {
+        case idle
+        case move
+        /// Drawing back before a strike.
+        case coil
+        case dash
+        case strike
+    }
+
+    static let splitDuration = 0.6
+    static let gatherDuration = 0.55
+    static let knotDuration = 0.5
+    static let headRadius: CGFloat = 24
+    static let coreRadius: CGFloat = 28
+    /// Damage multiplier on the exposed core.
+    static let coreBonus = 1.6
+
+    var form: Form = .joined
+    var formTime = 0.0
+    var cycle = 0
+    var pattern: Pattern = .crossfire
+    var lastPattern: Pattern?
+    var patternTime = 0.0
+    var step = 0
+    var stepTimer = 0.0
+    /// Left, center, right head positions (engine space). Meaningful outside `.joined`.
+    var heads: [CGPoint] = [.zero, .zero, .zero]
+    var poses: [HeadPose] = [.idle, .idle, .idle]
+    var poseTimers: [Double] = [0, 0, 0]
+    /// Per-head lunge: stage (-1 = home, 0 coil, 1 strike, 2 hold, 3 return), its clock, aim and start.
+    var lungeStage: [Int] = [-1, -1, -1]
+    var lungeTime: [Double] = [0, 0, 0]
+    var lungeTarget: [CGPoint] = [.zero, .zero, .zero]
+    var lungeFrom: [CGPoint] = [.zero, .zero, .zero]
+    var gapX: CGFloat = 0
+    var gapDirection: CGFloat = 1
+    var orbitAngle = 0.0
+
+    /// True while the three snakes (and the core) are the targets instead of the joined body.
+    var exposesHeads: Bool {
+        switch form {
+        case .split: true
+        case .merging: formTime < Self.gatherDuration
+        default: false
+        }
+    }
+
+    /// Where each head sits in the last Split frame, relative to the boss center, so the snakes
+    /// take over seamlessly from the joined art (drawn at `radius * 2.9 * 1.15`).
+    static func gatherOffsets(radius: CGFloat) -> [CGPoint] {
+        let side = radius * 2.9 * 1.15
+        return [
+            CGPoint(x: -0.32 * side, y: 0),
+            CGPoint(x: 0.02 * side, y: 0.065 * side),
+            CGPoint(x: 0.3 * side, y: 0),
+        ]
+    }
+}
+
+/// The first boss's final-phase rampage: four all-out charges straight at the hero, each from a
+/// different side of the arena, before it floats back to its post.
+struct BossCharge {
+    enum Stage { case windup, dash, rebound, home }
+    static let count = 4
+    static let windup = 0.55
+    static let dash = 0.34
+    static let rebound = 0.42
+    static let home = 0.8
+
+    var stage: Stage = .windup
+    var time = 0.0
+    var done = 0
+    var from: CGPoint
+    var target: CGPoint
+    /// One hit per charge at most.
+    var connected = false
+}
+
+/// The Mecha's and the Seraph's full-fury form: a one-off transformation, then a looping
+/// special attack, stepped by the engine so the scene can play the matching clip.
+struct BossFinale {
+    enum Action: Equatable {
+        case transform
+        case idle
+        /// Mecha: the arm cannons spin up (telegraph).
+        case turretSpin
+        /// Mecha: the cannon barrage.
+        case turretFire
+        /// Seraph: throws one of its four swords (0 outer left, 1 outer right, 2 inner left, 3 inner right).
+        case throwSword(Int)
+        /// Seraph: empty-handed for a beat after the fourth throw.
+        case noSwords
+        /// Seraph: the swords re-form around it.
+        case summonSwords
+    }
+    static let transformDuration = 1.6
+    static let throwDuration = 0.58
+    /// When the sword leaves in a throw clip (the art lets go on its third frame).
+    static let swordRelease = 0.3
+
+    var action: Action = .transform
+    var time = 0.0
+    var shotTimer = 0.0
+    var shots = 0
+    /// The sword of the current throw is already in the air.
+    var released = false
+
+    /// Past the transformation: the evolved powers are on.
+    var isEvolved: Bool { action != .transform }
+
+    mutating func begin(_ next: Action) {
+        action = next
+        time = 0
+        shotTimer = 0
+        released = false
+    }
+}
+
 struct Enemy: Identifiable {
     let id: Int
     let kind: EnemyKind
@@ -43,6 +187,11 @@ struct Enemy: Identifiable {
     var dotTick = 0.0
     var dotType: BallType = .fire
     var wobbleSeed: Double = 0
+    var hydra: HydraState?
+    var charge: BossCharge?
+    var finale: BossFinale?
+    /// Countdown to the next rampage (first boss, final phase).
+    var rampageTimer = 0.0
 
     var isAlive: Bool { health > 0 }
 }
@@ -126,6 +275,8 @@ final class GameEngine {
     private(set) var upgradeContext: UpgradeContext = .levelUp
     private(set) var upgradeLockRemaining = 0.0
     private(set) var banner: Banner?
+    /// Seconds into the opening hero surprise beat at the start of a run, nil once finished.
+    private(set) var runIntroElapsed: Double?
     /// Seconds into the boss intro card, nil when none is showing. Only advances while playing.
     private(set) var bossIntroElapsed: Double?
     private(set) var bossHealthRatio: Double?
@@ -141,6 +292,10 @@ final class GameEngine {
     private(set) var config = RunConfig()
     /// Times the player free-aimed this run. The boss aim tip watches it to know it was learned.
     private(set) var manualAimCount = 0
+    /// The evolved Seraph swaps the hero's left and right while it lives.
+    private(set) var controlsInverted = false
+    /// The evolved Mecha jams the reactor: the ultimate gains no charge while it lives.
+    private(set) var ultimateJammed = false
 
     // Not observed: per-frame simulation state, read directly by the SpriteKit scene.
     @ObservationIgnored private(set) var enemies: [Enemy] = []
@@ -168,6 +323,8 @@ final class GameEngine {
     @ObservationIgnored private var mods = Modifiers()
     @ObservationIgnored private var heroTargetX: CGFloat = 200
     @ObservationIgnored private var dragAnchor: (touch: CGFloat, hero: CGFloat)?
+    /// Where the finger was last seen, to re-anchor the drag when the controls flip mid-swipe.
+    @ObservationIgnored private var lastTouchX: CGFloat?
     @ObservationIgnored private var launchTimer = 0.0
     @ObservationIgnored private var spawnTimer = 0.0
     @ObservationIgnored private var spawnRemaining = 0
@@ -204,8 +361,26 @@ final class GameEngine {
     static let pulseCooldownDuration = 12.0
     /// Fits inside the lead-in before a boss wave's first spawn.
     static let bossIntroDuration = 2.1
+    /// Opening beat: the hero's surprised "!" reaction before the first enemies drop in.
+    static let runIntroDuration = 2.15
 
     var heroY: CGFloat { arenaSize.height - 64 }
+
+    /// The ground platform under the hero is split into this many slabs across the arena.
+    static let groundSegmentCount = 4
+    /// How sluggishly the hero follows the finger while crossing a hole in the ground (1 = normal).
+    static let holeSpeedFactor: CGFloat = 0.35
+    /// Ground slabs smashed by enemies that got through. They stay broken until the run ends.
+    @ObservationIgnored private(set) var brokenGround: Set<Int> = []
+
+    func groundSegment(forX x: CGFloat) -> Int {
+        guard arenaSize.width > 1 else { return 0 }
+        let raw = Int((x / arenaSize.width) * CGFloat(Self.groundSegmentCount))
+        return min(max(raw, 0), Self.groundSegmentCount - 1)
+    }
+
+    /// True while the hero is walking over a broken slab.
+    var heroInHole: Bool { brokenGround.contains(groundSegment(forX: heroX)) }
     var heroPosition: CGPoint { CGPoint(x: heroX, y: heroY) }
     var experienceNeeded: Int { Int(18 + Double(level - 1) * 12 + pow(Double(level), 1.6)) }
     var comboMultiplier: Double { min(10, 1 + Double(combo) / 5) }
@@ -230,26 +405,15 @@ final class GameEngine {
 
     /// The opening waves run behind the clock: a lag that fades out by wave 13, so the first
     /// waves and the first boss leave room to learn before the curve proper takes over.
-    /// An upgraded hero has nothing left to learn: the lag shrinks with the loadout and is gone
-    /// at 3 waves' worth of it.
     private var warmUp: Double {
-        2.5 * max(0, 1 - Double(wave - 1) / 12) * max(0, 1 - config.loadoutThreat / 3)
+        2.5 * max(0, 1 - Double(wave - 1) / 12)
     }
 
-    /// Upgraded players come for a real fight, so the loadout raises the bar by half again its
-    /// raw worth, in full from wave 1.
-    private var loadoutBar: Double { Self.loadoutWeight * config.loadoutThreat }
-    static let loadoutWeight = 1.5
-
-    /// The adaptive edge can sink below its usual floor by the loadout's raw worth, so a player
-    /// who struggles with a strong loadout is eased down, but never all the way to the bare
-    /// baseline: the extra weight stays.
-    private var edgeFloor: Double { Self.edgeRange.lowerBound - config.loadoutThreat }
-
-    /// The wave the enemies are tuned for: the real wave, minus the warm-up, plus the
-    /// loadout's bar (lab, hero, ultimate), shifted by the player's `edge`. Drives enemy
-    /// toughness, speed, spawn rate, mix, shot types and bosses.
-    private var threat: Double { max(1, Double(wave) - warmUp + loadoutBar + edge) }
+    /// The wave the enemies are tuned for: the real wave, minus the warm-up, shifted by the
+    /// player's `edge`. Purchased upgrades, heroes and ultimates don't change it: difficulty
+    /// only grows as the run advances. Drives enemy toughness, speed, spawn rate, mix, shot
+    /// types and bosses.
+    private var threat: Double { max(1, Double(wave) - warmUp + edge) }
 
     /// Share of the horde's shot attempts that actually fire: none early on, then creeping up
     /// with the threat so grunts and tanks harass the hero instead of only walking down.
@@ -311,6 +475,7 @@ final class GameEngine {
         gearSetRarity = nil
         finalStats = nil
         banner = nil
+        runIntroElapsed = 0
         bossIntroElapsed = nil
         bossHealthRatio = nil
         upgradeChoices = []
@@ -321,6 +486,8 @@ final class GameEngine {
         time = 0
         pulseCooldown = 0
         pulseCooldownSeconds = 0
+        controlsInverted = false
+        ultimateJammed = false
         lethalWarned = false
         edge = 0
         hurtThisWave = false
@@ -329,6 +496,7 @@ final class GameEngine {
         announcedTier = 1
         hotBallsAnnounced = false
         stats = RunStats()
+        brokenGround = []
 
         lives = 3 + config.labLevel(.vitality)
         basicBallCount = 2
@@ -399,12 +567,15 @@ final class GameEngine {
         balls = []
         bullets = []
         banner = nil
+        runIntroElapsed = nil
         bossIntroElapsed = nil
         bossHealthRatio = nil
         heroGear = [:]
         gearSetRarity = nil
         heroInvulnerability = 0
         specialEnergy = 0
+        controlsInverted = false
+        ultimateJammed = false
         manualTargetID = nil
         manualAimPoint = nil
         levelUpBeat = nil
@@ -429,15 +600,20 @@ final class GameEngine {
     func beginDrag(at x: CGFloat) {
         guard phase == .playing || phase == .menu else { return }
         dragAnchor = (x, heroTargetX)
+        lastTouchX = x
     }
 
     func drag(to x: CGFloat) {
         guard phase == .playing || phase == .menu, let anchor = dragAnchor else { return }
-        heroTargetX = min(max(anchor.hero + (x - anchor.touch) * 1.25, 24), arenaSize.width - 24)
+        lastTouchX = x
+        // The evolved Seraph's curse: swiping right walks the hero left, and vice versa.
+        let direction: CGFloat = controlsInverted ? -1 : 1
+        heroTargetX = min(max(anchor.hero + (x - anchor.touch) * 1.25 * direction, 24), arenaSize.width - 24)
     }
 
     func endDrag() {
         dragAnchor = nil
+        lastTouchX = nil
     }
 
     /// Locks the aim on the enemy under a tap (generous hit area). Tapping the locked enemy
@@ -615,10 +791,13 @@ final class GameEngine {
         guard phase == .playing else { return }
         time += dt
 
-        heroX += (heroTargetX - heroX) * CGFloat(min(1, dt * 18))
+        // Crossing a hole in the ground drags the hero down until they reach solid floor again.
+        let followRate = 18 * (heroInHole ? Self.holeSpeedFactor : 1)
+        heroX += (heroTargetX - heroX) * CGFloat(min(1, dt * Double(followRate)))
         heroInvulnerability = max(0, heroInvulnerability - dt)
 
         updateBanner(dt)
+        updateRunIntro(dt)
         updateBossIntro(dt)
         updateCombo(dt)
         updatePulseCooldown(dt)
@@ -628,6 +807,7 @@ final class GameEngine {
         updateBalls(dt)
         updateBullets(dt)
         processDeaths()
+        updateBossPowers()
         updateBossBar()
         checkWaveClear(dt)
         warnLethalShots()
@@ -680,7 +860,7 @@ final class GameEngine {
             bossPending = false
             let base = 6 + 2.8 * Double(number)
             spawnRemaining = Int(base * (waveModifier == .swarm ? 1.45 : 1))
-            spawnTimer = 0.6
+            spawnTimer = number == 1 ? 1.65 : 0.6
             showBanner(title: "ONDA \(number)", subtitle: waveModifier == .standard ? nil : waveModifier.title, style: .wave, duration: 1.6)
         }
         events.append(.waveStarted(wave: number, isBoss: isBossWave))
@@ -767,6 +947,7 @@ final class GameEngine {
             enemy.attackTimer = 2
             enemy.summonTimer = 7
             enemy.bossVariant = bossVariant
+            if bossVariant == .hydra { enemy.hydra = HydraState() }
         default:
             enemy.attackTimer = rng.range(1.5...3.5)
         }
@@ -842,7 +1023,8 @@ final class GameEngine {
             }
             enemy.position.x = min(max(enemy.position.x, enemy.radius), arenaSize.width - enemy.radius)
 
-            if enemy.position.y - enemy.radius * 0.3 > lineY {
+            // The boss never escapes, even when its rampage carries it down onto the line.
+            if enemy.kind != .boss, enemy.position.y - enemy.radius * 0.3 > lineY {
                 escaped.append(enemy.id)
             }
             enemies[index] = enemy
@@ -851,6 +1033,7 @@ final class GameEngine {
             for id in escaped {
                 if let enemy = enemies.first(where: { $0.id == id }) {
                     events.append(.enemyEscaped(enemy.position))
+                    brokenGround.insert(groundSegment(forX: enemy.position.x))
                 }
             }
             enemies.removeAll { escaped.contains($0.id) }
@@ -887,6 +1070,10 @@ final class GameEngine {
     }
 
     private func updateBoss(_ boss: inout Enemy, dt: Double, speed: CGFloat, slowFactor: CGFloat) {
+        if boss.charge != nil {
+            updateBossCharge(&boss, dt: dt * Double(max(0.5, slowFactor)))
+            return
+        }
         if boss.position.y < boss.holdY {
             boss.position.y += max(speed, 40) * CGFloat(dt)
             return
@@ -896,9 +1083,19 @@ final class GameEngine {
         if newPhase != boss.bossPhase {
             boss.bossPhase = newPhase
             boss.attackTimer = 1
+            if newPhase == 3 { boss.rampageTimer = 1.3 }
             events.append(.bossPhase(newPhase))
-            showBanner(title: newPhase == 2 ? "O CHEFE SE ENFURECE" : "FÚRIA TOTAL", subtitle: nil, style: .boss, duration: 1.4)
+            let finale = newPhase == 3 && boss.bossVariant.hasFinale
+            showBanner(title: newPhase == 2 ? "O CHEFE SE ENFURECE" : "FÚRIA TOTAL",
+                       subtitle: finale ? boss.bossVariant.finaleSubtitle : nil,
+                       style: .boss, duration: finale ? 2.4 : 1.4)
+            if finale {
+                boss.finale = BossFinale()
+                events.append(.bossTransform(boss.position))
+            }
         }
+        if boss.finale != nil, updateFinale(&boss, dt: dt, slowFactor: slowFactor) { return }
+        if boss.hydra != nil, updateHydra(&boss, dt: dt, slowFactor: slowFactor, phase: newPhase) { return }
         let strafe: CGFloat = (40 + 25 * CGFloat(newPhase) + 6 * CGFloat(bossTier - 1)) * slowFactor
         let tempo = bossTempo
         let shotSpeed = bulletSpeedScale
@@ -952,6 +1149,14 @@ final class GameEngine {
                 }
             }
         default:
+            if boss.bossVariant == .void {
+                boss.rampageTimer -= dt
+                if boss.rampageTimer <= 0 {
+                    boss.charge = BossCharge(from: boss.position, target: chargeTarget(for: boss))
+                    events.append(.bossCharge(boss.position))
+                    return
+                }
+            }
             boss.summonTimer -= dt
             if boss.summonTimer <= 0 {
                 // The spiral tightens with the threat: sparse on the first boss, a wall later on.
@@ -964,6 +1169,528 @@ final class GameEngine {
                 boss.attackTimer = 2 * tempo
                 fireAimed(from: boss.position, speed: 220 * shotSpeed, spread: 0.18, count: min(5, 2 + Int(threat / 3)), art: art)
                 events.append(.enemyShot(boss.position))
+            }
+        }
+    }
+
+    // MARK: Finale (evolved Mecha / Seraph)
+
+    /// The Mecha's arm-cannon muzzles and the Seraph's four sword slots, measured on the art as
+    /// fractions of the boss sprite's side, from its anchor (y grows downward).
+    private static let cannonMuzzles = [CGPoint(x: -0.165, y: 0.07), CGPoint(x: 0.165, y: 0.07)]
+    private static let swordSlots = [
+        CGPoint(x: -0.31, y: 0.17), CGPoint(x: 0.31, y: 0.17),
+        CGPoint(x: -0.24, y: 0.24), CGPoint(x: 0.25, y: 0.24),
+    ]
+    /// How long a thrown sword hangs in the air turning toward the hero before it darts.
+    private static let swordHover = 0.42
+
+    /// Matches the scene's boss sprite size.
+    private func bossSpriteSide(_ boss: Enemy) -> CGFloat { boss.radius * 2.9 * 1.15 }
+
+    /// Steps the evolved form. Returns true when it owns the whole frame (movement and attacks);
+    /// the Seraph returns false once transformed so its full-fury spiral keeps going.
+    private func updateFinale(_ boss: inout Enemy, dt: Double, slowFactor: CGFloat) -> Bool {
+        guard var finale = boss.finale else { return false }
+        defer { boss.finale = finale }
+        let clock = dt * Double(max(0.35, slowFactor))
+        finale.time += clock
+        let side = bossSpriteSide(boss)
+
+        if finale.action == .transform {
+            // Hangs in place while it changes; nothing fires.
+            if finale.time >= BossFinale.transformDuration {
+                finale.begin(.idle)
+                events.append(.bossEvolved(boss.position))
+            }
+            return true
+        }
+
+        switch boss.bossVariant {
+        case .mecha:
+            // Plants itself while the cannons fire; drifts between barrages.
+            let pace: CGFloat = finale.action == .idle ? 1 : 0.3
+            boss.position.x += boss.strafeDirection * (75 + 6 * CGFloat(bossTier - 1)) * slowFactor * pace * CGFloat(dt)
+            if boss.position.x < boss.radius + 10 || boss.position.x > arenaSize.width - boss.radius - 10 {
+                boss.strafeDirection *= -1
+            }
+            switch finale.action {
+            case .idle:
+                if finale.time >= 1.5 * bossTempo {
+                    finale.begin(.turretSpin)
+                    events.append(.turretSpin(boss.position))
+                }
+            case .turretSpin:
+                if finale.time >= 0.75 { finale.begin(.turretFire) }
+            case .turretFire:
+                finale.shotTimer -= clock
+                while finale.shotTimer <= 0 {
+                    finale.shotTimer += max(0.055, 0.085 * bossTempo)
+                    fireCannon(from: boss, finale: &finale, side: side)
+                }
+                if finale.time >= 3 { finale.begin(.idle) }
+            default:
+                finale.begin(.idle)
+            }
+            return true
+
+        case .seraph:
+            switch finale.action {
+            case .idle:
+                if finale.time >= 1.8 * bossTempo { finale.begin(.throwSword(0)) }
+            case let .throwSword(slot):
+                if !finale.released, finale.time >= BossFinale.swordRelease {
+                    finale.released = true
+                    throwSword(from: boss, slot: slot, side: side)
+                }
+                if finale.time >= BossFinale.throwDuration {
+                    finale.begin(slot < 3 ? .throwSword(slot + 1) : .noSwords)
+                }
+            case .noSwords:
+                if finale.time >= 1.1 { finale.begin(.summonSwords) }
+            case .summonSwords:
+                if finale.time >= 0.8 { finale.begin(.idle) }
+            default:
+                finale.begin(.idle)
+            }
+            return false
+
+        case .void, .hydra:
+            return false
+        }
+    }
+
+    /// One iron ball from the arm cannons, alternating sides. The barrage sweeps across the
+    /// hero's spot so standing still gets punished, but there are always lanes to slip through.
+    private func fireCannon(from boss: Enemy, finale: inout BossFinale, side: CGFloat) {
+        let muzzle = Self.cannonMuzzles[finale.shots % 2]
+        finale.shots += 1
+        let origin = CGPoint(x: boss.position.x + muzzle.x * side, y: boss.position.y + muzzle.y * side)
+        let aim = atan2(heroY - origin.y, heroX - origin.x)
+        let sweep = CGFloat(sin(finale.time * 4.2)) * 0.38
+        let angle = aim + sweep + rng.range(CGFloat(-0.1)...CGFloat(0.1))
+        let speed = rng.range(CGFloat(205)...CGFloat(265)) * bulletSpeedScale
+        fireBullet(from: origin, angle: angle, speed: speed, kind: .cannonball, art: BulletKind.cannonball.art)
+        events.append(.cannonShot(origin))
+    }
+
+    /// Lets go of one sword. It ignores the bullet cap: it is the attack the whole cycle builds to.
+    private func throwSword(from boss: Enemy, slot: Int, side: CGFloat) {
+        let offset = Self.swordSlots[slot]
+        let origin = CGPoint(x: boss.position.x + offset.x * side, y: boss.position.y + offset.y * side)
+        bullets.append(Bullet(
+            id: makeID(),
+            kind: .sword,
+            position: origin,
+            velocity: CGVector(dx: 0, dy: 20),
+            radius: BulletKind.sword.radius,
+            health: BulletKind.sword.health,
+            art: BulletKind.sword.art,
+            cruise: 480 * bulletSpeedScale
+        ))
+        events.append(.swordThrown(origin))
+    }
+
+    /// A thrown sword hangs a beat turning to face the hero, then darts straight at them.
+    private func steerSword(_ sword: inout Bullet, dt: Double, hero: CGPoint) {
+        let before = sword.age
+        sword.age += dt
+        let aim = atan2(hero.y - sword.position.y, hero.x - sword.position.x)
+        if sword.age < Self.swordHover {
+            sword.velocity = CGVector(dx: cos(aim) * 22, dy: sin(aim) * 22)
+        } else if before < Self.swordHover {
+            sword.velocity = CGVector(dx: cos(aim) * sword.cruise, dy: sin(aim) * sword.cruise)
+            events.append(.swordDart(sword.position))
+        }
+    }
+
+    /// The evolved Seraph inverts the controls and the evolved Mecha jams the ultimate, for as
+    /// long as they stand.
+    private func updateBossPowers() {
+        let evolved = enemies.first { $0.kind == .boss && $0.isAlive && $0.finale?.isEvolved == true }
+        let inverted = evolved?.bossVariant == .seraph
+        let jammed = evolved?.bossVariant == .mecha
+        if inverted != controlsInverted {
+            controlsInverted = inverted
+            // Re-anchor a swipe in progress so the hero doesn't jump when the rules flip.
+            if dragAnchor != nil, let x = lastTouchX { dragAnchor = (x, heroTargetX) }
+            events.append(.controlsInverted(inverted))
+        }
+        if jammed != ultimateJammed {
+            ultimateJammed = jammed
+            events.append(.ultimateJammed(jammed))
+        }
+    }
+
+    // MARK: Hydra
+
+    /// Runs the Hydra's split/merge cycle. Returns true while the snakes are loose, so the
+    /// ordinary joined-boss strafe and attacks are skipped.
+    private func updateHydra(_ boss: inout Enemy, dt: Double, slowFactor: CGFloat, phase: Int) -> Bool {
+        guard var hydra = boss.hydra else { return false }
+        defer { boss.hydra = hydra }
+        let clock = dt * Double(slowFactor)
+        hydra.formTime += clock
+        let gather = HydraState.gatherOffsets(radius: boss.radius)
+
+        switch hydra.form {
+        case .joined:
+            // Shorter spells joined as it gets angrier; the very first one comes a little early.
+            let hold = [7.0, 6.0, 5.0][min(2, phase - 1)] * (hydra.cycle == 0 ? 0.8 : 1)
+            guard hydra.formTime >= hold else { return false }
+            hydra.form = .splitting
+            hydra.formTime = 0
+            for i in 0..<3 {
+                hydra.heads[i] = CGPoint(x: boss.position.x + gather[i].x, y: boss.position.y + gather[i].y)
+                hydra.poses[i] = .idle
+                hydra.poseTimers[i] = 0
+                hydra.lungeStage[i] = -1
+            }
+            events.append(.hydraForm(.splitting, boss.position))
+            return true
+
+        case .splitting:
+            for i in 0..<3 {
+                hydra.heads[i] = CGPoint(x: boss.position.x + gather[i].x, y: boss.position.y + gather[i].y)
+            }
+            guard hydra.formTime >= HydraState.splitDuration else { return true }
+            hydra.form = .split
+            hydra.formTime = 0
+            hydra.pattern = nextHydraPattern(after: hydra.lastPattern, phase: phase)
+            hydra.lastPattern = hydra.pattern
+            hydra.patternTime = 0
+            hydra.step = 0
+            hydra.stepTimer = 0.7
+            hydra.orbitAngle = -Double.pi / 2
+            events.append(.hydraForm(.split, boss.position))
+            if hydra.cycle == 0 {
+                showBanner(title: "A HIDRA SE DIVIDE", subtitle: "Núcleo exposto: acerte o centro", style: .boss, duration: 2.2)
+            }
+            return true
+
+        case .split:
+            // The core eases back to the middle so the snakes have room on both sides.
+            boss.position.x += (arenaSize.width / 2 - boss.position.x) * CGFloat(min(1, clock * 1.2))
+            runHydraPattern(&hydra, core: boss.position, clock: clock, phase: phase)
+            tickHeadPoses(&hydra, clock: clock)
+            let hold = 8 + 0.5 * Double(phase - 1)
+            if hydra.formTime >= hold {
+                hydra.form = .merging
+                hydra.formTime = 0
+                for i in 0..<3 {
+                    hydra.lungeStage[i] = -1
+                    hydra.poses[i] = .dash
+                    hydra.poseTimers[i] = 0
+                }
+                events.append(.hydraForm(.merging, boss.position))
+            }
+            return true
+
+        case .merging:
+            let targets = (0..<3).map { CGPoint(x: boss.position.x + gather[$0].x, y: boss.position.y + gather[$0].y) }
+            steerHeads(&hydra, toward: targets, rate: 11, clock: clock, posing: false)
+            guard hydra.formTime >= HydraState.gatherDuration + HydraState.knotDuration else { return true }
+            hydra.form = .joined
+            hydra.formTime = 0
+            hydra.cycle += 1
+            boss.attackTimer = 1.4
+            // Knotting back up throws off a shockwave ring.
+            let shot = bulletSpeedScale
+            fireRing(from: boss.position, count: min(20, 10 + Int(threat * 0.5)), speed: 135 * shot,
+                     offset: Double(hydra.cycle) * 0.37, art: boss.bossVariant.shotArt)
+            events.append(.hydraForm(.joined, boss.position))
+            return true
+        }
+    }
+
+    private func nextHydraPattern(after last: HydraState.Pattern?, phase: Int) -> HydraState.Pattern {
+        // The orbit spiral is held back until the Hydra is angry.
+        let pool: [HydraState.Pattern] = phase >= 2 ? HydraState.Pattern.allCases : [.crossfire, .lunges, .gapWall]
+        let candidates = pool.filter { $0 != last }
+        let pick = min(candidates.count - 1, Int(rng.range(0...0.999) * Double(candidates.count)))
+        return candidates[pick]
+    }
+
+    /// Heads glide toward their targets (exponential approach). Poses follow the motion unless
+    /// an attack pose is still playing.
+    private func steerHeads(_ hydra: inout HydraState, toward targets: [CGPoint], rate: Double, clock: Double, posing: Bool = true, skip: Set<Int> = []) {
+        let blend = CGFloat(1 - exp(-rate * clock))
+        for i in 0..<3 where !skip.contains(i) {
+            let from = hydra.heads[i]
+            let to = targets[i]
+            hydra.heads[i] = CGPoint(x: from.x + (to.x - from.x) * blend, y: from.y + (to.y - from.y) * blend)
+            guard posing, hydra.poseTimers[i] <= 0 else { continue }
+            let travel = hypot(to.x - from.x, to.y - from.y)
+            hydra.poses[i] = travel > 70 ? .dash : (travel > 14 ? .move : .idle)
+        }
+    }
+
+    private func tickHeadPoses(_ hydra: inout HydraState, clock: Double) {
+        for i in 0..<3 where hydra.poseTimers[i] > 0 {
+            hydra.poseTimers[i] -= clock
+            if hydra.poseTimers[i] <= 0 { hydra.poses[i] = .idle }
+        }
+    }
+
+    private func strike(_ hydra: inout HydraState, head: Int, hold: Double = 0.32) {
+        hydra.poses[head] = .strike
+        hydra.poseTimers[head] = hold
+    }
+
+    private func hydraMouth(_ hydra: HydraState, _ head: Int) -> CGPoint {
+        CGPoint(x: hydra.heads[head].x, y: hydra.heads[head].y + 16)
+    }
+
+    private func runHydraPattern(_ hydra: inout HydraState, core: CGPoint, clock: Double, phase: Int) {
+        hydra.patternTime += clock
+        hydra.stepTimer -= clock
+        let width = arenaSize.width
+        let row = core.y + 46
+        let tempo = bossTempo
+        let shot = bulletSpeedScale
+        let art = BossVariant.hydra.shotArt
+        let t = hydra.patternTime
+
+        switch hydra.pattern {
+        case .crossfire:
+            let sway = CGFloat(sin(t * 2.2)) * 16
+            let targets = [
+                CGPoint(x: width * 0.13, y: row + 34 + sway),
+                CGPoint(x: core.x + CGFloat(sin(t * 1.3)) * 30, y: core.y + 70 - sway * 0.5),
+                CGPoint(x: width * 0.87, y: row + 34 - sway),
+            ]
+            steerHeads(&hydra, toward: targets, rate: 5, clock: clock)
+            guard hydra.stepTimer <= 0 else { return }
+            hydra.stepTimer = (phase >= 3 ? 0.48 : 0.62) * tempo
+            // Left, right, left…: the hero gets squeezed from alternating sides.
+            let side = hydra.step % 2 == 0 ? 0 : 2
+            let mouth = hydraMouth(hydra, side)
+            fireAimed(from: mouth, speed: 215 * shot, spread: 0.13, count: phase >= 2 ? 3 : 2, art: art)
+            strike(&hydra, head: side)
+            events.append(.enemyShot(mouth))
+            if hydra.step % 3 == 2 {
+                fireRing(from: hydraMouth(hydra, 1), count: min(16, 8 + Int(threat * 0.4)), speed: 125 * shot,
+                         offset: hydra.orbitAngle, art: art)
+                hydra.orbitAngle += 0.33
+                strike(&hydra, head: 1, hold: 0.4)
+            }
+            hydra.step += 1
+
+        case .lunges:
+            let home = [
+                CGPoint(x: width * 0.2, y: row),
+                CGPoint(x: width * 0.5, y: row + 14),
+                CGPoint(x: width * 0.8, y: row),
+            ]
+            var busy = Set<Int>()
+            for i in 0..<3 where hydra.lungeStage[i] >= 0 {
+                busy.insert(i)
+                advanceLunge(&hydra, head: i, home: home[i], clock: clock, phase: phase)
+            }
+            steerHeads(&hydra, toward: home, rate: 4, clock: clock, skip: busy)
+            // Next strike: the head nearest the hero goes last, so the first two herd the player.
+            guard hydra.stepTimer <= 0 else { return }
+            let order = heroX < width / 2 ? [2, 1, 0] : [0, 1, 2]
+            let head = order[hydra.step % 3]
+            guard hydra.lungeStage[head] < 0 else { hydra.stepTimer = 0.1; return }
+            hydra.stepTimer = (phase >= 3 ? 0.7 : (phase == 2 ? 0.95 : 1.2)) * tempo
+            hydra.lungeStage[head] = 0
+            hydra.lungeTime[head] = 0
+            hydra.lungeFrom[head] = hydra.heads[head]
+            hydra.poses[head] = .coil
+            hydra.poseTimers[head] = 0
+            hydra.step += 1
+
+        case .gapWall:
+            let sway = CGFloat(sin(t * 1.7)) * 8
+            let targets = [
+                CGPoint(x: width * 0.18, y: row + 22 + sway),
+                CGPoint(x: width * 0.5, y: row + 34 - sway),
+                CGPoint(x: width * 0.82, y: row + 22 + sway),
+            ]
+            steerHeads(&hydra, toward: targets, rate: 5, clock: clock)
+            guard hydra.stepTimer <= 0 else { return }
+            hydra.stepTimer = (phase >= 3 ? 0.85 : 1.05) * tempo
+            let margin: CGFloat = 60
+            if hydra.step == 0 {
+                // The first gap opens right where the hero stands; then it starts to slide.
+                hydra.gapX = min(max(heroX, margin), width - margin)
+                hydra.gapDirection = heroX < width / 2 ? 1 : -1
+            } else {
+                hydra.gapX += hydra.gapDirection * rng.range(CGFloat(80)...CGFloat(125))
+                if hydra.gapX > width - margin || hydra.gapX < margin {
+                    hydra.gapDirection *= -1
+                    hydra.gapX = min(max(hydra.gapX, margin), width - margin)
+                }
+            }
+            let gap: CGFloat = 96
+            let spacing: CGFloat = 34
+            var x = spacing / 2
+            while x < width {
+                if abs(x - hydra.gapX) > gap / 2 {
+                    let head = x < width / 3 ? 0 : (x < width * 2 / 3 ? 1 : 2)
+                    let mouth = hydraMouth(hydra, head)
+                    fireBullet(from: mouth, angle: atan2(heroY - mouth.y, x - mouth.x), speed: 150 * shot, kind: .standard, art: art)
+                }
+                x += spacing
+            }
+            for i in 0..<3 { strike(&hydra, head: i, hold: 0.36) }
+            events.append(.hydraWall(gapX: hydra.gapX))
+            events.append(.enemyShot(core))
+            hydra.step += 1
+
+        case .orbit:
+            hydra.orbitAngle += clock * (1.4 + 0.35 * Double(phase))
+            let rx = min(width * 0.36, 135)
+            let ry: CGFloat = 58
+            let targets = (0..<3).map { i -> CGPoint in
+                let a = hydra.orbitAngle + Double(i) * 2 * .pi / 3
+                return CGPoint(x: core.x + CGFloat(cos(a)) * rx, y: core.y + 44 + CGFloat(sin(a)) * ry)
+            }
+            steerHeads(&hydra, toward: targets, rate: 9, clock: clock)
+            guard hydra.stepTimer <= 0 else { return }
+            hydra.stepTimer = max(0.14, 0.32 * tempo - 0.03 * Double(phase))
+            let head = hydra.step % 3
+            let mouth = hydraMouth(hydra, head)
+            let outward = atan2(hydra.heads[head].y - (core.y + 44), hydra.heads[head].x - core.x)
+            fireBullet(from: mouth, angle: outward, speed: 150 * shot, kind: rollBulletKind(allowLethal: false), art: art)
+            strike(&hydra, head: head, hold: 0.22)
+            if hydra.step % 9 == 8 {
+                fireAimed(from: core, speed: 220 * shot, spread: 0.16, count: 3, art: art)
+                events.append(.enemyShot(core))
+            }
+            hydra.step += 1
+        }
+    }
+
+    /// Coil (rise and lock onto the hero's column), strike down, spit a fan at the bottom, hang
+    /// there a beat, then slither home.
+    /// Where a charge ends: right through the hero, all the way down at their feet.
+    private func chargeTarget(for boss: Enemy) -> CGPoint {
+        CGPoint(x: min(max(heroX, boss.radius), arenaSize.width - boss.radius), y: heroY)
+    }
+
+    private func updateBossCharge(_ boss: inout Enemy, dt: Double) {
+        guard var charge = boss.charge else { return }
+        charge.time += dt
+        let tempo = bossTempo
+        switch charge.stage {
+        case .windup:
+            // Rears back while tracking the hero; the aim locks in for the last moment.
+            let duration = BossCharge.windup * tempo
+            let p = CGFloat(min(1, charge.time / duration))
+            boss.position = CGPoint(x: charge.from.x, y: charge.from.y - 16 * p)
+            if charge.time < duration * 0.8 { charge.target = chargeTarget(for: boss) }
+            if charge.time >= duration {
+                charge.stage = .dash
+                charge.time = 0
+                charge.from = boss.position
+                charge.connected = false
+            }
+        case .dash:
+            let p = CGFloat(min(1, charge.time / BossCharge.dash))
+            let eased = p * p
+            boss.position = CGPoint(x: charge.from.x + (charge.target.x - charge.from.x) * eased,
+                                    y: charge.from.y + (charge.target.y - charge.from.y) * eased)
+            if !charge.connected, heroInvulnerability <= 0,
+               distance(boss.position, heroPosition) < Self.heroRadius + boss.radius * 0.75 {
+                charge.connected = true
+                heroInvulnerability = 1.5
+                events.append(.heroHurt(damage: 1, lethal: false))
+                loseLife(count: 1)
+            }
+            if p >= 1 {
+                charge.done += 1
+                charge.time = 0
+                charge.from = boss.position
+                events.append(.bossSlam(boss.position))
+                if charge.done >= BossCharge.count {
+                    charge.stage = .home
+                    charge.target = CGPoint(x: arenaSize.width / 2, y: boss.holdY)
+                } else {
+                    // Bounces off to the other side, so the next charge comes in from a new angle.
+                    charge.stage = .rebound
+                    let fromLeft = boss.position.x > arenaSize.width / 2
+                    let side = fromLeft ? rng.range(0.12...0.3) : rng.range(0.7...0.88)
+                    charge.target = CGPoint(x: arenaSize.width * CGFloat(side),
+                                            y: arenaSize.height * CGFloat(rng.range(0.16...0.42)))
+                }
+            }
+        case .rebound, .home:
+            let duration = charge.stage == .home ? BossCharge.home : BossCharge.rebound
+            let p = CGFloat(min(1, charge.time / duration))
+            let eased = 1 - (1 - p) * (1 - p)
+            boss.position = CGPoint(x: charge.from.x + (charge.target.x - charge.from.x) * eased,
+                                    y: charge.from.y + (charge.target.y - charge.from.y) * eased)
+            if p >= 1 {
+                if charge.stage == .home {
+                    boss.charge = nil
+                    boss.rampageTimer = 7 * tempo
+                    boss.attackTimer = 1.2
+                    boss.summonTimer = 0.6
+                    return
+                }
+                charge.stage = .windup
+                charge.time = 0
+                charge.from = boss.position
+                charge.target = chargeTarget(for: boss)
+                events.append(.bossCharge(boss.position))
+            }
+        }
+        boss.charge = charge
+    }
+
+    private func advanceLunge(_ hydra: inout HydraState, head i: Int, home: CGPoint, clock: Double, phase: Int) {
+        hydra.lungeTime[i] += clock
+        let time = hydra.lungeTime[i]
+        let coil = (phase >= 3 ? 0.36 : 0.46) * bossTempo
+        let dive = 0.22
+        let hang = 0.2
+        switch hydra.lungeStage[i] {
+        case 0:
+            // Draws back and up, tracking the hero until the very end of the coil.
+            let p = min(1, time / coil)
+            let from = hydra.lungeFrom[i]
+            hydra.heads[i] = CGPoint(x: from.x + CGFloat(sin(time * 60)) * 2 * CGFloat(p), y: from.y - 22 * CGFloat(p))
+            hydra.lungeTarget[i] = CGPoint(x: min(max(heroX, 30), arenaSize.width - 30), y: heroY * 0.58)
+            hydra.poses[i] = .coil
+            if time >= coil {
+                hydra.lungeStage[i] = 1
+                hydra.lungeTime[i] = 0
+                hydra.lungeFrom[i] = hydra.heads[i]
+                hydra.poses[i] = .dash
+            }
+        case 1:
+            let p = CGFloat(min(1, time / dive))
+            let eased = p * p
+            let from = hydra.lungeFrom[i]
+            let to = hydra.lungeTarget[i]
+            hydra.heads[i] = CGPoint(x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased)
+            hydra.poses[i] = .dash
+            if time >= dive {
+                hydra.lungeStage[i] = 2
+                hydra.lungeTime[i] = 0
+                let mouth = hydraMouth(hydra, i)
+                fireAimed(from: mouth, speed: 235 * bulletSpeedScale, spread: 0.2, count: phase >= 3 ? 7 : 5, art: BossVariant.hydra.shotArt)
+                events.append(.hydraLunge(mouth))
+                events.append(.enemyShot(mouth))
+                strike(&hydra, head: i, hold: hang + 0.1)
+            }
+        case 2:
+            if time >= hang {
+                hydra.lungeStage[i] = 3
+                hydra.lungeTime[i] = 0
+                hydra.poses[i] = .move
+                hydra.poseTimers[i] = 0
+            }
+        default:
+            let blend = CGFloat(1 - exp(-6 * clock))
+            let from = hydra.heads[i]
+            hydra.heads[i] = CGPoint(x: from.x + (home.x - from.x) * blend, y: from.y + (home.y - from.y) * blend)
+            hydra.poses[i] = .move
+            if hypot(home.x - hydra.heads[i].x, home.y - hydra.heads[i].y) < 8 || time > 1.2 {
+                hydra.lungeStage[i] = -1
+                hydra.poses[i] = .idle
             }
         }
     }
@@ -1177,6 +1904,7 @@ final class GameEngine {
                 spawned += pieces
                 continue
             }
+            if bullets[index].kind == .sword { steerSword(&bullets[index], dt: dt, hero: hero) }
             bullets[index].position.x += bullets[index].velocity.dx * CGFloat(dt)
             bullets[index].position.y += bullets[index].velocity.dy * CGFloat(dt)
             let bullet = bullets[index]
@@ -1209,7 +1937,7 @@ final class GameEngine {
         if count > 0 {
             // Getting hurt eases the next spawns off right away.
             hurtThisWave = true
-            edge = max(edgeFloor, edge - 0.6 * Double(min(count, 3)))
+            edge = max(Self.edgeRange.lowerBound, edge - 0.6 * Double(min(count, 3)))
         }
     }
 
@@ -1387,20 +2115,41 @@ final class GameEngine {
         for index in enemies.indices {
             let enemy = enemies[index]
             guard enemy.isAlive else { continue }
-            let reach = ball.radius + enemy.radius
-            let dx = ball.position.x - enemy.position.x
-            let dy = ball.position.y - enemy.position.y
-            guard abs(dx) < reach, abs(dy) < reach else { continue }
-            let dist = sqrt(dx * dx + dy * dy)
-            guard dist < reach else { continue }
-            if ball.immunities.contains(where: { $0.id == enemy.id }) { continue }
+            // A split Hydra is hit on its three heads and its exposed core instead of one body.
+            let hydra = enemy.hydra.flatMap { $0.exposesHeads ? $0 : nil }
+            let parts = hydra == nil ? 1 : 4
+            for part in 0..<parts {
+                let center: CGPoint
+                let radius: CGFloat
+                var bonus = 1.0
+                if let hydra {
+                    if part < 3 {
+                        center = hydra.heads[part]
+                        radius = HydraState.headRadius
+                    } else {
+                        center = enemy.position
+                        radius = HydraState.coreRadius
+                        bonus = HydraState.coreBonus
+                    }
+                } else {
+                    center = enemy.position
+                    radius = enemy.radius
+                }
+                let reach = ball.radius + radius
+                let dx = ball.position.x - center.x
+                let dy = ball.position.y - center.y
+                guard abs(dx) < reach, abs(dy) < reach else { continue }
+                let dist = sqrt(dx * dx + dy * dy)
+                guard dist < reach else { continue }
+                if ball.immunities.contains(where: { $0.id == enemy.id }) { break }
 
-            ball.immunities.append((enemy.id, time + 0.2))
-            hit(enemyIndex: index, with: ball)
+                ball.immunities.append((enemy.id, time + 0.2))
+                hit(enemyIndex: index, with: ball, bonus: bonus)
 
-            if ball.pierceLeft > 0 {
-                ball.pierceLeft -= 1
-            } else {
+                if ball.pierceLeft > 0 {
+                    ball.pierceLeft -= 1
+                    break
+                }
                 let normal = dist > 0.001
                     ? CGVector(dx: dx / dist, dy: dy / dist)
                     : CGVector(dx: 0, dy: 1)
@@ -1410,8 +2159,8 @@ final class GameEngine {
                     ball.velocity.dy -= 2 * dot * normal.dy
                 }
                 ball.position = CGPoint(
-                    x: enemy.position.x + normal.dx * (reach + 0.5),
-                    y: enemy.position.y + normal.dy * (reach + 0.5)
+                    x: center.x + normal.dx * (reach + 0.5),
+                    y: center.y + normal.dy * (reach + 0.5)
                 )
                 return
             }
@@ -1420,9 +2169,9 @@ final class GameEngine {
 
     // MARK: Damage
 
-    private func hit(enemyIndex index: Int, with ball: Ball) {
+    private func hit(enemyIndex index: Int, with ball: Ball, bonus: Double = 1) {
         let traits = ball.type.traits(level: ballLevels[ball.type] ?? 1)
-        var damage = baseDamage * mods.damage * traits.damage
+        var damage = baseDamage * mods.damage * traits.damage * bonus
         damage *= 1 + mods.bankShot * Double(min(5, ball.wallBounces))
         if lives == 1 { damage *= 1 + mods.lastStand }
         if ball.isTemporary { damage *= 0.6 }
@@ -1588,7 +2337,8 @@ final class GameEngine {
     }
 
     private func gainPulseEnergy(_ base: Double) {
-        guard pulseCooldown <= 0, specialEnergy < 1 else { return }
+        // The evolved Mecha jams the reactor while it stands.
+        guard !ultimateJammed, pulseCooldown <= 0, specialEnergy < 1 else { return }
         specialEnergy = min(1, specialEnergy + base * pulseChargeScale * mods.pulseGain)
         if specialEnergy >= 1 {
             events.append(.pulseReady)
@@ -1661,6 +2411,11 @@ final class GameEngine {
         guard banner != nil else { return }
         bannerTimer -= dt
         if bannerTimer <= 0 { banner = nil }
+    }
+
+    private func updateRunIntro(_ dt: Double) {
+        guard let elapsed = runIntroElapsed else { return }
+        runIntroElapsed = elapsed + dt < Self.runIntroDuration ? elapsed + dt : nil
     }
 
     private func updateBossIntro(_ dt: Double) {
@@ -1896,6 +2651,7 @@ final class GameEngine {
         finalStats = stats
         bossHealthRatio = nil
         banner = nil
+        runIntroElapsed = nil
         bossIntroElapsed = nil
         upgradeChoices = []
         phase = .gameOver

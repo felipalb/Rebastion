@@ -12,7 +12,8 @@ enum SpriteAnimations {
     private static var warmUpQueue: [(base: String, action: String)] = []
 
     nonisolated static let enemyActions = ["Idle", "Move", "Dash", "Dodge", "Attack", "Hit"]
-    nonisolated static let heroActions = ["Idle", "DashLeft", "DashRight", "Shoot", "Hit"]
+    nonisolated static let heroActions = ["Idle", "DashLeft", "DashRight", "Shoot", "Hit", "Surprised", "Dust", "MoveDust"]
+    nonisolated static let groundActions = ["Idle", "Break", "Debris"]
 
     static func frames(_ base: String, _ action: String) -> [SKTexture] {
         let key = "\(base)_\(action)"
@@ -34,7 +35,8 @@ enum SpriteAnimations {
         let textures = (1...frameCount).map { index -> SKTexture in
             let name = "\(art)_0\(index)"
             guard let image = UIImage(named: name) else { return SKTexture(imageNamed: name) }
-            return SKTexture(image: downsample(image, to: 128))
+            // Boss props (the Seraph's swords) are drawn much bigger than ordinary shots.
+            return SKTexture(image: downsample(image, to: art.hasPrefix("SpriteBoss") ? 256 : 128))
         }
         cache[art] = textures
         return textures
@@ -56,6 +58,29 @@ enum SpriteAnimations {
         }
     }
 
+    /// The Hydra's split form: its core, the split frames and the three snakes.
+    static func enqueueHydra() {
+        enqueue("SpriteBossHydra", actions: ["Split", "Core"])
+        for side in ["Left", "Center", "Right"] {
+            enqueue("SpriteBossHydraSnake\(side)", actions: ["Idle", "Move", "Dash", "Attack", "Hit"])
+        }
+    }
+
+    /// The full-fury transformation and the evolved form's clips (and the Seraph's sword).
+    static func enqueueFinale(_ variant: BossVariant) {
+        let base = variant.animationBase
+        switch variant {
+        case .mecha:
+            enqueue(base, actions: ["Transform", "EvolvedIdle", "EvolvedMove", "EvolvedDash", "EvolvedHit", "TurretSpin", "TurretAttack"])
+        case .seraph:
+            enqueue(base, actions: ["Transform", "EvolvedIdle", "EvolvedMove", "NoSwordsIdle", "SummonSwords",
+                                    "ThrowSword1", "ThrowSword2", "ThrowSword3", "ThrowSword4"])
+            enqueueProjectile(BulletKind.sword.art)
+        case .void, .hydra:
+            break
+        }
+    }
+
     /// Decodes one queued action. Call once per frame.
     static func warmUp() {
         guard !warmUpQueue.isEmpty else { return }
@@ -65,12 +90,16 @@ enum SpriteAnimations {
 
     /// Bosses are big; only the one currently in play is kept around.
     static func evictBosses(except base: String) {
-        for key in cache.keys where key.hasPrefix("SpriteBoss") && !key.hasPrefix(base + "_") {
+        // A boss may own extra bases (the Hydra's snakes are "SpriteBossHydraSnake…"); the void
+        // boss's bare "SpriteBoss" would match every boss, so it only keeps its own keys.
+        for key in cache.keys where key.hasPrefix("SpriteBoss") && !key.hasPrefix(base + "_")
+            && (base == "SpriteBoss" || !key.hasPrefix(base)) {
             cache[key] = nil
         }
     }
 
     private static func pixelSize(for base: String) -> Int {
+        if base.hasPrefix("SpriteBossHydraSnake") { return 320 }
         if base.hasPrefix("SpriteBoss") { return 400 }
         if base == "SpriteHero" { return 288 }
         if base == "SpriteTank" { return 320 }
@@ -89,6 +118,11 @@ enum SpriteAnimations {
 
 /// Plays frame sequences on a sprite. Time is pushed in from outside so hit-stop, freeze and
 /// slow effects can scale or stop it. Switching clips can cross-fade through a ghost of the old frame.
+///
+/// The ghost is a child of the sprite, so it would inherit any mirroring applied after the switch
+/// (a left-facing frame flipping into a right-facing one would show its ghost mirrored too). It
+/// remembers the sprite's horizontal scale at the moment of the switch and cancels later changes,
+/// so the old frame keeps its orientation while it dissolves into the new one.
 @MainActor
 final class FrameAnimator {
     enum Playback {
@@ -111,6 +145,8 @@ final class FrameAnimator {
     private var time = 0.0
     private var shownFrame = -1
     private let ghost = SKSpriteNode()
+    /// The sprite's `xScale` when the ghost was captured.
+    private var ghostXScale: CGFloat = 1
 
     init(sprite: SKSpriteNode) {
         self.sprite = sprite
@@ -133,15 +169,7 @@ final class FrameAnimator {
             self.fps = fps
             return
         }
-        if fade > 0, let texture = sprite.texture {
-            ghost.texture = texture
-            ghost.size = sprite.size
-            ghost.color = sprite.color
-            ghost.colorBlendFactor = sprite.colorBlendFactor
-            ghost.removeAllActions()
-            ghost.alpha = 1
-            ghost.run(.fadeOut(withDuration: fade))
-        }
+        if fade > 0 { crossfade(fade) }
         self.clip = clip
         self.frames = frames
         self.sequence = sequence ?? Array(frames.indices)
@@ -151,6 +179,33 @@ final class FrameAnimator {
         isFinished = false
         shownFrame = -1
         apply()
+    }
+
+    /// Leaves a ghost of the frame on screen right now and dissolves it over `duration`. Call it
+    /// before mirroring the sprite (or swapping its frames) so the change blends instead of popping.
+    func crossfade(_ duration: Double) {
+        guard duration > 0, let texture = sprite.texture else { return }
+        // A ghost still fading out is a better "before" image than the half-formed new frame.
+        if ghost.alpha > 0.5, ghost.hasActions() { return }
+        ghost.texture = texture
+        ghost.size = sprite.size
+        ghost.color = sprite.color
+        ghost.colorBlendFactor = sprite.colorBlendFactor
+        ghostXScale = sprite.xScale
+        ghost.xScale = 1
+        ghost.removeAllActions()
+        ghost.alpha = 1
+        let fade = SKAction.fadeOut(withDuration: duration)
+        fade.timingMode = .easeIn
+        ghost.run(fade)
+    }
+
+    /// Keeps the ghost facing the way the old frame did; call after the sprite's scale is set.
+    func syncGhost() {
+        guard ghost.alpha > 0 else { return }
+        let current = sprite.xScale
+        guard abs(current) > 0.01 else { return }
+        ghost.xScale = ghostXScale / current
     }
 
     func setRate(fps: Double) {
@@ -174,6 +229,7 @@ final class FrameAnimator {
             }
         }
         apply()
+        syncGhost()
     }
 
     private func apply() {

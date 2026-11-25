@@ -80,6 +80,7 @@ final class HeroGearRig {
         case dashRight = "DashRight"
         case shoot = "Shoot"
         case hit = "Hit"
+        case surprised = "Surprised"
     }
 
     private final class Piece {

@@ -56,7 +56,50 @@ enum SceneTextures {
         return SKTexture(image: image)
     }()
 
-    static func background(size: CGSize, dangerLineY: CGFloat) -> SKTexture {
+    /// The evolved Mecha's cannonball: a dark iron sphere with an ink outline, a cold specular
+    /// glint up top and the forge's heat still glowing on its underside.
+    static let cannonball: SKTexture = {
+        let size = CGSize(width: 64, height: 64)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let ball = CGRect(x: 5, y: 5, width: 54, height: 54)
+            UIColor(red: 0.05, green: 0.03, blue: 0.06, alpha: 1).setFill()
+            cg.fillEllipse(in: ball.insetBy(dx: -3, dy: -3))
+            cg.saveGState()
+            cg.addEllipse(in: ball)
+            cg.clip()
+            let iron = [
+                UIColor(red: 0.5, green: 0.5, blue: 0.56, alpha: 1).cgColor,
+                UIColor(red: 0.24, green: 0.24, blue: 0.29, alpha: 1).cgColor,
+                UIColor(red: 0.09, green: 0.08, blue: 0.11, alpha: 1).cgColor,
+            ] as CFArray
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: iron, locations: [0, 0.5, 1])!
+            cg.drawRadialGradient(gradient, startCenter: CGPoint(x: 24, y: 22), startRadius: 0,
+                                  endCenter: CGPoint(x: 32, y: 32), endRadius: 30, options: [.drawsAfterEndLocation])
+            // Heat on the underside.
+            let heat = [
+                UIColor(red: 1, green: 0.45, blue: 0.1, alpha: 0.75).cgColor,
+                UIColor(red: 1, green: 0.2, blue: 0.05, alpha: 0).cgColor,
+            ] as CFArray
+            let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: heat, locations: [0, 1])!
+            cg.drawRadialGradient(glow, startCenter: CGPoint(x: 40, y: 50), startRadius: 0,
+                                  endCenter: CGPoint(x: 40, y: 50), endRadius: 24, options: [])
+            cg.restoreGState()
+            // Riveted band.
+            UIColor(red: 0.04, green: 0.03, blue: 0.05, alpha: 0.6).setStroke()
+            cg.setLineWidth(2.5)
+            cg.strokeEllipse(in: CGRect(x: 6, y: 25, width: 52, height: 14))
+            // Specular glint.
+            UIColor.white.withAlphaComponent(0.9).setFill()
+            cg.fillEllipse(in: CGRect(x: 17, y: 14, width: 10, height: 7))
+            UIColor.white.withAlphaComponent(0.5).setFill()
+            cg.fillEllipse(in: CGRect(x: 29, y: 13, width: 4, height: 3))
+        }
+        return SKTexture(image: image)
+    }()
+
+    /// `groundTopY` is the ground platform's top edge, measured from the top of the screen.
+    static func background(size: CGSize, groundTopY: CGFloat) -> SKTexture {
         let image = UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
             let colors = [Neon.arenaTop.cgColor, Neon.arenaBottom.cgColor] as CFArray
@@ -80,17 +123,10 @@ enum SceneTextures {
             }
             cg.strokePath()
 
-            // Glow below the defense line.
-            let dangerColors = [Neon.coral.withAlphaComponent(0).cgColor, Neon.coral.withAlphaComponent(0.16).cgColor] as CFArray
-            let danger = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: dangerColors, locations: [0, 1])!
-            cg.drawLinearGradient(danger, start: CGPoint(x: 0, y: dangerLineY - 60), end: CGPoint(x: 0, y: dangerLineY), options: [])
-
-            cg.setStrokeColor(Neon.coral.withAlphaComponent(0.55).cgColor)
-            cg.setLineWidth(2)
-            cg.setLineDash(phase: 0, lengths: [10, 8])
-            cg.move(to: CGPoint(x: 0, y: dangerLineY))
-            cg.addLine(to: CGPoint(x: size.width, y: dangerLineY))
-            cg.strokePath()
+            // Soft blue glow rising from the ground platform's top edge.
+            let glowColors = [Neon.heroBlue.withAlphaComponent(0).cgColor, Neon.heroBlue.withAlphaComponent(0.13).cgColor] as CFArray
+            let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0, 1])!
+            cg.drawLinearGradient(glow, start: CGPoint(x: 0, y: groundTopY - 56), end: CGPoint(x: 0, y: groundTopY), options: [])
         }
         return SKTexture(image: image)
     }

@@ -22,6 +22,12 @@ final class EnemyNode: SKNode {
         case dodge
         case hurt
         case enrage
+        /// The Hydra is out of its joined form: the split rig drives the visuals.
+        case hydra
+        /// The first boss's final-phase rampage: the engine's charge drives the visuals.
+        case charge
+        /// The Mecha's / Seraph's full-fury form: transform, cannons, sword throws.
+        case finale
     }
 
     let enemyID: Int
@@ -36,6 +42,15 @@ final class EnemyNode: SKNode {
     private let radius: CGFloat
     private var aura: SKSpriteNode?
     private var shield: SKShapeNode?
+    private var hydraRig: HydraRig?
+    private var hydraForm: HydraState.Form = .joined
+    private var chargeStage: BossCharge.Stage?
+    private var chargeTelegraph: SKShapeNode?
+    private var finaleAction: BossFinale.Action?
+    /// Past the transformation: every clip comes from the evolved art.
+    private var evolved = false
+    /// The evolved Seraph has thrown all four swords.
+    private var swordless = false
     private let baseTint: UIColor?
 
     private var state: State = .entrance
@@ -130,6 +145,12 @@ final class EnemyNode: SKNode {
             run(.group([.sequence([grow, settle]), .fadeIn(withDuration: 0.1)]), withKey: "spawn")
         }
         lastStrafe = enemy.strafeDirection
+        if enemy.hydra != nil {
+            let rig = HydraRig(side: side, accent: accent)
+            rig.zPosition = 0.5
+            addChild(rig)
+            hydraRig = rig
+        }
         applyTint()
     }
 
@@ -140,6 +161,9 @@ final class EnemyNode: SKNode {
     func sync(_ enemy: Enemy, dt: Double, lineY: CGFloat) {
         guard !isDying else { return }
         isFrozen = enemy.status.isFrozen && enemy.kind != .boss
+        if let hydra = enemy.hydra { syncHydra(hydra, enemy: enemy, dt: dt) }
+        syncCharge(enemy)
+        syncFinale(enemy)
         updateMotion(enemy, dt: dt)
         updateState(enemy, dt: dt, lineY: lineY)
         updateBody(enemy, dt: dt)
@@ -147,8 +171,14 @@ final class EnemyNode: SKNode {
     }
 
     /// Called for every hit. `direction` points from the impact towards the enemy (scene space, normalized).
-    func takeHit(direction: CGVector, critical: Bool) {
+    func takeHit(direction: CGVector, critical: Bool, at point: CGPoint? = nil) {
         guard !isDying else { return }
+        if state == .hydra, let rig = hydraRig, !rig.isHidden {
+            // Split: the snake (or core) that took the shot reacts on its own.
+            let local = point.flatMap { p in scene.map { convert(p, from: $0) } }
+            rig.takeHit(at: local, critical: critical)
+            return
+        }
         let strength: CGFloat = kind == .boss ? 2.5 : (critical ? 9 : 5)
         knock.dx += direction.dx * strength
         knock.dy += direction.dy * strength
@@ -180,10 +210,10 @@ final class EnemyNode: SKNode {
 
     /// The engine fired: snap to the strike frame (after the wind-up, if it had time to play).
     func attack() {
-        guard !isDying else { return }
+        guard !isDying, state != .hydra, state != .charge, state != .finale else { return }
         attackTime = 0
         enter(.attack)
-        animator.play("attack", frames: frames("Attack"), sequence: [2, 3], fps: 8, playback: .once)
+        animator.play("attack", frames: frames("Attack"), sequence: [2, 3], fps: 8, playback: .once, fade: 0.04)
         let muzzle = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: radius * 1.6, height: radius * 1.6))
         muzzle.color = accent
         muzzle.colorBlendFactor = 0.7
@@ -202,6 +232,12 @@ final class EnemyNode: SKNode {
     /// Boss phase change: a full dash in place, trailing afterimages.
     func enrage() {
         guard !isDying else { return }
+        if state == .hydra {
+            hydraRig?.flashAll()
+            return
+        }
+        // The transformation clip is the phase change.
+        guard state != .finale else { return }
         enter(.enrage)
         animator.play("enrage", frames: frames("Dash"), fps: 9, playback: .once, fade: 0.08)
         flashSprite.removeAllActions()
@@ -219,13 +255,208 @@ final class EnemyNode: SKNode {
         let swell = SKAction.scale(to: 1.35, duration: 0.14)
         swell.timingMode = .easeOut
         body.run(.group([swell, .fadeOut(withDuration: 0.14)]))
+        hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
         run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
+    }
+
+    // MARK: Hydra
+
+    /// Follows the engine's split/merge cycle: Split frames forward, then the core and the three
+    /// snakes take over; on the way back the heads gather and the Split frames play in reverse.
+    private func syncHydra(_ hydra: HydraState, enemy: Enemy, dt: Double) {
+        guard let rig = hydraRig else { return }
+        let previous = hydraForm
+        hydraForm = hydra.form
+        let changed = previous != hydra.form
+
+        switch hydra.form {
+        case .joined:
+            if changed {
+                rig.hide()
+                sprite.isHidden = false
+                if state == .hydra {
+                    enter(.landing)
+                    animator.play("knot", frames: frames("Dash"), sequence: [3, 0], fps: 8, playback: .once, fade: 0.05)
+                    squashTime = 0
+                    squashAmount = 0.3
+                }
+            }
+        case .splitting:
+            if changed {
+                enter(.hydra)
+                sprite.isHidden = false
+                rig.hide()
+                animator.play("split", frames: frames("Split"), fps: 4 / HydraState.splitDuration, playback: .once, fade: 0.05)
+                squashTime = 0
+                squashAmount = 0.2
+            }
+        case .split:
+            if changed || state != .hydra {
+                enter(.hydra)
+                sprite.isHidden = true
+                rig.show(burst: true)
+            }
+        case .merging:
+            if state != .hydra { enter(.hydra) }
+            if hydra.formTime >= HydraState.gatherDuration, !rig.isHidden {
+                // The heads are home: the joined body knots back up.
+                rig.hide()
+                sprite.isHidden = false
+                animator.play("merge", frames: frames("Split"), sequence: [3, 2, 1, 0], fps: 4 / HydraState.knotDuration, playback: .once)
+                rig.burst(at: .zero, scale: 1.6)
+            } else if hydra.formTime < HydraState.gatherDuration, rig.isHidden {
+                sprite.isHidden = true
+                rig.show(burst: false)
+            }
+        }
+
+        guard !rig.isHidden else { return }
+        let offsets = hydra.heads.map { CGPoint(x: $0.x - enemy.position.x, y: -($0.y - enemy.position.y)) }
+        rig.update(offsets: offsets, poses: hydra.poses, dt: dt)
+    }
+
+    // MARK: Boss charge
+
+    /// Mirrors the engine's rampage: rears back over a dashed aim line, dives with afterimages,
+    /// then strides off to the next launch point.
+    private func syncCharge(_ enemy: Enemy) {
+        guard let charge = enemy.charge else {
+            if chargeStage != nil {
+                chargeStage = nil
+                chargeTelegraph?.removeFromParent()
+                chargeTelegraph = nil
+                settle(enemy, fade: 0.1)
+            }
+            return
+        }
+        if charge.stage != chargeStage {
+            chargeStage = charge.stage
+            enter(.charge)
+            switch charge.stage {
+            case .windup:
+                animator.play("chargeWindup", frames: frames("Attack"), sequence: [0, 1], fps: 4, playback: .once, fade: 0.05)
+                flashSprite.removeAllActions()
+                flashSprite.alpha = 0
+                flashSprite.run(.repeatForever(.sequence([.fadeAlpha(to: 0.55, duration: 0.09), .fadeAlpha(to: 0, duration: 0.09)])), withKey: "chargeBlink")
+            case .dash:
+                flashSprite.removeAction(forKey: "chargeBlink")
+                flashSprite.alpha = 1
+                flashSprite.run(.fadeOut(withDuration: 0.2))
+                afterimageTimer = 0
+                animator.play("chargeDash", frames: frames("Dash"), sequence: [1, 2], fps: 14, playback: .loop, fade: 0.03)
+                squashTime = 0
+                squashAmount = 0.2
+            case .rebound, .home:
+                animator.play("move", frames: frames("Move"), fps: 11, playback: .loop, fade: 0.08)
+            }
+        }
+
+        guard charge.stage == .windup else {
+            chargeTelegraph?.removeFromParent()
+            chargeTelegraph = nil
+            return
+        }
+        // Aim line from the boss to where it's about to land (engine is y-down, the scene y-up).
+        let line = chargeTelegraph ?? {
+            let node = SKShapeNode()
+            node.strokeColor = Neon.coral
+            node.lineWidth = 3
+            node.lineCap = .round
+            node.glowWidth = 2
+            node.zPosition = -1
+            addChild(node)
+            chargeTelegraph = node
+            return node
+        }()
+        let end = CGPoint(x: charge.target.x - enemy.position.x, y: enemy.position.y - charge.target.y)
+        let path = CGMutablePath()
+        path.move(to: .zero)
+        path.addLine(to: end)
+        let dashed = path.copy(dashingWithPhase: CGFloat(stateTime * 60), lengths: [14, 10])
+        let reticle = CGMutablePath()
+        reticle.addPath(dashed)
+        reticle.addEllipse(in: CGRect(x: end.x - 22, y: end.y - 22, width: 44, height: 44))
+        line.path = reticle
+        let progress = min(1, stateTime / BossCharge.windup)
+        line.alpha = 0.35 + 0.55 * CGFloat(progress)
+    }
+
+    // MARK: Boss finale
+
+    /// Mirrors the evolved boss's script: the transformation, the Mecha's cannon spin-up and
+    /// barrage, and the Seraph's four throws and re-summon. Idle stretches fall back to normal
+    /// locomotion, drawn with the evolved frames.
+    private func syncFinale(_ enemy: Enemy) {
+        guard let finale = enemy.finale, finale.action != finaleAction else { return }
+        let previous = finaleAction
+        finaleAction = finale.action
+        switch finale.action {
+        case .transform:
+            enter(.finale)
+            afterimageTimer = 0
+            animator.play("transform", frames: frames("Transform"), fps: 4 / BossFinale.transformDuration, playback: .once, fade: 0.1)
+            flashSprite.removeAllActions()
+            flashSprite.alpha = 0
+            flashSprite.run(.repeatForever(.sequence([.fadeAlpha(to: 0.6, duration: 0.12), .fadeAlpha(to: 0.05, duration: 0.16)])), withKey: "transformBlink")
+            squashTime = 0
+            squashAmount = 0.25
+        case .idle, .noSwords:
+            if previous == .transform {
+                // The new form bursts out.
+                flashSprite.removeAction(forKey: "transformBlink")
+                flashSprite.alpha = 1
+                flashSprite.run(.fadeOut(withDuration: 0.45))
+                squashTime = 0
+                squashAmount = 0.35
+            }
+            evolved = true
+            swordless = finale.action == .noSwords
+            settle(enemy, fade: 0.1)
+        case .turretSpin:
+            enter(.finale)
+            animator.play("turretSpin", frames: frames("TurretSpin"), fps: 12, playback: .loop, fade: 0.06)
+            flashSprite.removeAllActions()
+            flashSprite.alpha = 0
+            flashSprite.run(.repeatForever(.sequence([.fadeAlpha(to: 0.4, duration: 0.08), .fadeAlpha(to: 0, duration: 0.08)])), withKey: "spinBlink")
+        case .turretFire:
+            flashSprite.removeAction(forKey: "spinBlink")
+            flashSprite.alpha = 0
+            enter(.finale)
+            animator.play("turretFire", frames: frames("TurretAttack"), fps: 14, playback: .loop, fade: 0.03)
+        case let .throwSword(slot):
+            enter(.finale)
+            swordless = false
+            // The sword leaves on the clip's third frame, right when the engine releases it.
+            animator.play("throw\(slot)", frames: frames("ThrowSword\(slot + 1)"), fps: 2 / BossFinale.swordRelease, playback: .once, fade: 0.03)
+        case .summonSwords:
+            enter(.finale)
+            animator.play("summonSwords", frames: frames("SummonSwords"), fps: 4 / 0.8, playback: .once, fade: 0.06)
+            flashSprite.removeAllActions()
+            flashSprite.alpha = 0.7
+            flashSprite.run(.fadeOut(withDuration: 0.5))
+        }
     }
 
     // MARK: State machine
 
     private func frames(_ action: String) -> [SKTexture] {
-        SpriteAnimations.frames(base, action)
+        SpriteAnimations.frames(base, evolvedAction(action))
+    }
+
+    /// Once transformed, the ordinary clips map onto the evolved art (the Seraph has no evolved
+    /// dash or hit frames, so it reuses its hover; without swords it uses the empty-handed set).
+    private func evolvedAction(_ action: String) -> String {
+        guard evolved else { return action }
+        let mecha = base == BossVariant.mecha.animationBase
+        let hover = swordless ? "NoSwordsIdle" : "EvolvedIdle"
+        switch action {
+        case "Idle": return hover
+        case "Move": return swordless ? "NoSwordsIdle" : "EvolvedMove"
+        case "Dash", "Dodge": return mecha ? "EvolvedDash" : (swordless ? "NoSwordsIdle" : "EvolvedMove")
+        case "Hit": return mecha ? "EvolvedHit" : hover
+        case "Attack": return mecha ? "TurretAttack" : hover
+        default: return action
+        }
     }
 
     private func enter(_ newState: State) {
@@ -262,8 +493,15 @@ final class EnemyNode: SKNode {
         if abs(velocity.dx) > kind.flight.glide * 0.5 {
             targetFacing = velocity.dx > 0 ? -1 : 1
         }
+        let previous = facing
         facing += (targetFacing - facing) * CGFloat(min(1, dt * 9))
-        sprite.xScale = (facing >= 0 ? 1 : -1) * max(0.08, abs(facing))
+        // Mid-turn the old side dissolves into the mirrored one with a slight squash, instead of
+        // the art thinning to a sliver and popping inside out.
+        if (previous >= 0) != (facing >= 0) {
+            animator.crossfade(0.14)
+        }
+        sprite.xScale = (facing >= 0 ? 1 : -1) * (0.8 + 0.2 * abs(facing))
+        animator.syncGhost()
     }
 
     private func updateState(_ enemy: Enemy, dt: Double, lineY: CGFloat) {
@@ -285,8 +523,11 @@ final class EnemyNode: SKNode {
             if stateTime > Self.windupLead + 0.35 { settle(enemy, fade: 0.08) }
         case .landing, .attack, .lunge, .dodge, .hurt, .enrage:
             if animator.isFinished { settle(enemy, fade: 0.08) }
+        case .hydra, .charge, .finale:
+            break
         case .move, .idle:
-            if atPost, !isFrozen, enemy.attackTimer > 0, enemy.attackTimer < Self.windupLead {
+            // The evolved forms run their own script, so the regular wind-up cue is off.
+            if !evolved, atPost, !isFrozen, enemy.attackTimer > 0, enemy.attackTimer < Self.windupLead {
                 enter(.windup)
                 animator.play("windup", frames: frames("Attack"), sequence: [0, 1], fps: 2 / Self.windupLead, playback: .once, fade: 0.05)
             } else if atPost, enemy.strafeDirection != lastStrafe, !isFrozen {
@@ -305,6 +546,8 @@ final class EnemyNode: SKNode {
         // Afterimages while dashing or dodging.
         let trailing = (state == .entrance && (kind == .boss || animator.step == 1 || animator.step == 2))
             || state == .enrage || (state == .dodge && animator.step == 1)
+            || (state == .charge && chargeStage == .dash)
+            || (state == .finale && finaleAction == .transform)
         if trailing, rate > 0 {
             afterimageTimer -= dt
             if afterimageTimer <= 0 {
@@ -341,7 +584,7 @@ final class EnemyNode: SKNode {
 
     private func land() {
         enter(.landing)
-        animator.play("landing", frames: frames("Dash"), sequence: [3, 3, 0], fps: 7, playback: .once)
+        animator.play("landing", frames: frames("Dash"), sequence: [3, 3, 0], fps: 7, playback: .once, fade: 0.05)
         squashTime = 0
         squashAmount = 0.22
         onCue?(.landed, self)
@@ -461,15 +704,241 @@ final class EnemyNode: SKNode {
     }
 }
 
+/// The split Hydra: its exposed core plus three independent snakes, each with its own animator.
+/// Lives as a child of the boss node, so offsets are relative to the core.
+final class HydraRig: SKNode {
+    private static let bases = ["SpriteBossHydraSnakeLeft", "SpriteBossHydraSnakeCenter", "SpriteBossHydraSnakeRight"]
+
+    private let core: SKSpriteNode
+    private let coreGlow: SKSpriteNode
+    private let coreAnimator: FrameAnimator
+    private var snakes: [SKSpriteNode] = []
+    private var flashes: [SKSpriteNode] = []
+    private var animators: [FrameAnimator] = []
+    private var shownPoses: [HydraState.HeadPose?] = [nil, nil, nil]
+    private var hurtCooldown: [Double] = [0, 0, 0]
+    private var hurtTime: [Double] = [0, 0, 0]
+    private var afterimageTimer: [Double] = [0, 0, 0]
+    private var lastOffsets: [CGPoint] = []
+    private var time = 0.0
+    private let accent: UIColor
+
+    init(side: CGFloat, accent: UIColor) {
+        self.accent = accent
+        core = SKSpriteNode(color: .clear, size: CGSize(width: side * 0.95, height: side * 0.95))
+        core.anchorPoint = CGPoint(x: 0.5, y: 0.45)
+        coreGlow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side * 0.8, height: side * 0.8))
+        coreAnimator = FrameAnimator(sprite: core)
+        super.init()
+        isHidden = true
+
+        coreGlow.color = Neon.lime
+        coreGlow.colorBlendFactor = 1
+        coreGlow.blendMode = .add
+        coreGlow.alpha = 0.5
+        coreGlow.zPosition = -0.2
+        addChild(coreGlow)
+        addChild(core)
+
+        let snakeSide = side * 1.1
+        for (index, base) in Self.bases.enumerated() {
+            let snake = SKSpriteNode(color: .clear, size: CGSize(width: snakeSide, height: snakeSide))
+            // The head sits low in the frame and the neck rises behind it towards the core.
+            snake.anchorPoint = CGPoint(x: 0.45, y: 0.33)
+            snake.zPosition = index == 1 ? 0.3 : 0.2
+            let flash = SKSpriteNode(color: .white, size: snake.size)
+            flash.anchorPoint = snake.anchorPoint
+            flash.colorBlendFactor = 1
+            flash.blendMode = .add
+            flash.alpha = 0
+            flash.zPosition = 0.1
+            snake.addChild(flash)
+            let animator = FrameAnimator(sprite: snake)
+            animator.followers = [flash]
+            animator.play("idle", frames: SpriteAnimations.frames(base, "Idle"), fps: 7, playback: .loop)
+            addChild(snake)
+            snakes.append(snake)
+            flashes.append(flash)
+            animators.append(animator)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) { fatalError() }
+
+    func show(burst: Bool) {
+        guard isHidden else { return }
+        isHidden = false
+        shownPoses = [nil, nil, nil]
+        coreAnimator.play("core", frames: SpriteAnimations.frames("SpriteBossHydra", "Core"), fps: 6, playback: .loop)
+        lastOffsets = []
+        guard burst else { return }
+        // The snakes tear loose with a flash at each neck.
+        for snake in snakes { snake.setScale(0.6) }
+        for snake in snakes { snake.run(.scale(to: 1, duration: 0.18)) }
+        self.burst(at: .zero, scale: 1.8)
+    }
+
+    func hide() {
+        isHidden = true
+    }
+
+    func update(offsets: [CGPoint], poses: [HydraState.HeadPose], dt: Double) {
+        time += dt
+        // The core throbs; brighter when a snake is mid-strike.
+        let striking = poses.contains(.strike) || poses.contains(.dash)
+        let pulse = CGFloat(0.5 + 0.5 * sin(time * (striking ? 9 : 4)))
+        coreGlow.alpha = 0.3 + 0.35 * pulse
+        coreGlow.setScale(1 + 0.12 * pulse)
+        core.position = CGPoint(x: 0, y: CGFloat(sin(time * 1.6)) * 3)
+        coreAnimator.update(dt)
+
+        for i in 0..<min(3, offsets.count) {
+            let snake = snakes[i]
+            let previous = lastOffsets.count == 3 ? lastOffsets[i] : offsets[i]
+            snake.position = offsets[i]
+            // Lean into the direction of travel; whip harder on a dash.
+            let vx = dt > 0 ? (offsets[i].x - previous.x) / CGFloat(dt) : 0
+            let lean = max(-0.35, min(0.35, -vx / 900))
+            snake.zRotation += (lean - snake.zRotation) * CGFloat(min(1, dt * 10))
+
+            hurtCooldown[i] -= dt
+            hurtTime[i] -= dt
+            if hurtTime[i] <= 0 { apply(poses[i], to: i) }
+            animators[i].update(dt)
+
+            if poses[i] == .dash {
+                afterimageTimer[i] -= dt
+                if afterimageTimer[i] <= 0 {
+                    afterimageTimer[i] = 0.045
+                    spawnAfterimage(of: i)
+                }
+            }
+        }
+        lastOffsets = offsets
+    }
+
+    /// `point` is in this rig's space; the nearest snake recoils (or the core, when it is closest).
+    func takeHit(at point: CGPoint?, critical: Bool) {
+        var target = 1
+        var coreHit = false
+        if let point {
+            var best = hypot(point.x - core.position.x, point.y - core.position.y) * 1.2
+            coreHit = true
+            for (i, snake) in snakes.enumerated() {
+                let d = hypot(point.x - snake.position.x, point.y - snake.position.y)
+                if d < best {
+                    best = d
+                    target = i
+                    coreHit = false
+                }
+            }
+        }
+        if coreHit {
+            core.removeAction(forKey: "flinch")
+            core.setScale(1)
+            core.run(.sequence([.scale(to: critical ? 0.86 : 0.92, duration: 0.04), .scale(to: 1, duration: 0.12)]), withKey: "flinch")
+            coreGlow.alpha = 1
+            return
+        }
+        let flash = flashes[target]
+        flash.removeAllActions()
+        flash.alpha = critical ? 1 : 0.8
+        flash.run(.fadeOut(withDuration: critical ? 0.16 : 0.1))
+        guard hurtCooldown[target] <= 0, shownPoses[target] != .strike, shownPoses[target] != .dash else { return }
+        hurtCooldown[target] = 0.5
+        hurtTime[target] = 0.22
+        shownPoses[target] = nil
+        animators[target].play("hurt", frames: SpriteAnimations.frames(Self.bases[target], "Hit"), fps: 18, playback: .once, fade: 0.03)
+    }
+
+    /// Phase change while split: every snake and the core flare at once.
+    func flashAll() {
+        for flash in flashes {
+            flash.removeAllActions()
+            flash.alpha = 1
+            flash.run(.fadeOut(withDuration: 0.35))
+        }
+        for snake in snakes { burst(at: snake.position, scale: 1) }
+        burst(at: .zero, scale: 1.4)
+    }
+
+    func burst(at point: CGPoint, scale: CGFloat) {
+        let host: SKNode = parent ?? self
+        let flare = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: 70 * scale, height: 70 * scale))
+        flare.color = Neon.lime
+        flare.colorBlendFactor = 0.8
+        flare.blendMode = .add
+        flare.position = host === self ? point : CGPoint(x: point.x + position.x, y: point.y + position.y)
+        flare.zPosition = 3
+        flare.setScale(0.3)
+        host.addChild(flare)
+        flare.run(.sequence([
+            .group([.scale(to: 1.2, duration: 0.12), .rotate(byAngle: 0.8, duration: 0.24)]),
+            .group([.scale(to: 0.8, duration: 0.14), .fadeOut(withDuration: 0.14)]),
+            .removeFromParent(),
+        ]))
+    }
+
+    private func apply(_ pose: HydraState.HeadPose, to i: Int) {
+        guard shownPoses[i] != pose else { return }
+        shownPoses[i] = pose
+        let base = Self.bases[i]
+        let animator = animators[i]
+        switch pose {
+        case .idle:
+            animator.play("idle", frames: SpriteAnimations.frames(base, "Idle"), fps: 7, playback: .loop, fade: 0.08)
+        case .move:
+            animator.play("move", frames: SpriteAnimations.frames(base, "Move"), fps: 9, playback: .loop, fade: 0.08)
+        case .coil:
+            animator.play("coil", frames: SpriteAnimations.frames(base, "Attack"), sequence: [0, 1], fps: 5, playback: .once, fade: 0.05)
+        case .dash:
+            animator.play("dash", frames: SpriteAnimations.frames(base, "Dash"), sequence: [1, 2], fps: 12, playback: .loop, fade: 0.03)
+        case .strike:
+            animator.play("strike", frames: SpriteAnimations.frames(base, "Attack"), sequence: [2, 3], fps: 9, playback: .once, fade: 0.04)
+            let muzzle = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: 46, height: 46))
+            muzzle.color = accent
+            muzzle.colorBlendFactor = 0.7
+            muzzle.blendMode = .add
+            muzzle.position = CGPoint(x: 0, y: -14)
+            muzzle.setScale(0.3)
+            muzzle.zPosition = 2
+            snakes[i].addChild(muzzle)
+            muzzle.run(.sequence([
+                .group([.scale(to: 1.1, duration: 0.05), .rotate(byAngle: 0.5, duration: 0.12)]),
+                .group([.scale(to: 0.6, duration: 0.08), .fadeOut(withDuration: 0.08)]),
+                .removeFromParent(),
+            ]))
+        }
+    }
+
+    private func spawnAfterimage(of i: Int) {
+        guard let host = parent?.parent, let owner = parent, let texture = snakes[i].texture else { return }
+        let snake = snakes[i]
+        let ghost = SKSpriteNode(texture: texture, size: snake.size)
+        ghost.anchorPoint = snake.anchorPoint
+        ghost.position = CGPoint(x: owner.position.x + position.x + snake.position.x,
+                                 y: owner.position.y + position.y + snake.position.y)
+        ghost.zRotation = snake.zRotation
+        ghost.color = accent
+        ghost.colorBlendFactor = 1
+        ghost.blendMode = .add
+        ghost.alpha = 0.4
+        ghost.zPosition = owner.zPosition - 0.5
+        host.addChild(ghost)
+        ghost.run(.sequence([
+            .group([.fadeOut(withDuration: 0.22), .scale(by: 1.05, duration: 0.22)]),
+            .removeFromParent(),
+        ]))
+    }
+}
+
 /// Player shot: its type's animated art over a tinted glow, stretched along its velocity, squashing on impacts.
 final class BallNode: SKNode {
     private(set) var ballID = 0
     private(set) var type: BallType = .basic
     /// Soft additive halo in the shot's color, so the player's shots glow and enemy shots don't.
     private let glow = SKSpriteNode(texture: SceneTextures.glow)
-    /// Every type flies with the basic shot's art so the screen stays readable; the glow color
-    /// still tells the types apart. Only basic (or hot) shots leave a trail.
-    static let shotArt = "SpriteShot_Hero_Basic"
 
     /// Animated projectile art, nose along the flight path.
     private let shot = SKSpriteNode()
@@ -521,9 +990,10 @@ final class BallNode: SKNode {
     func setType(_ newType: BallType, radius: CGFloat) {
         type = newType
         self.radius = radius
-        let frames = SpriteAnimations.projectileFrames(Self.shotArt)
+        let frames = SpriteAnimations.projectileFrames(newType.shotArt)
         shot.texture = frames[0]
-        shot.size = CGSize(width: radius * 6, height: radius * 6)
+        let sizeMult: CGFloat = newType.isFusion ? 6.4 : 6.0
+        shot.size = CGSize(width: radius * sizeMult, height: radius * sizeMult)
         shot.run(.repeatForever(.animate(with: frames, timePerFrame: 1.0 / 14)), withKey: "frames")
         applyTint()
     }
@@ -542,9 +1012,14 @@ final class BallNode: SKNode {
         glow.alpha = isHot ? 0.9 : 0.6
         shot.color = Self.hotColor
         shot.colorBlendFactor = isHot ? 0.7 : 0
-        trail.particleColor = color
-        trail.particleBirthRate = (type == .basic || isHot) ? 70 : 0
-        trail.particleScale = radius / 12 * (isHot ? 1.3 : 0.9)
+        // Every shot leaves a trail: the basic one a thin cyan streak, attribute shots a fuller
+        // one in their own cool hue (fusions the richest), and heated ricochets a red warning.
+        trail.particleColor = isHot ? Self.hotColor : type.trailColor
+        trail.particleColorSequence = nil
+        trail.particleBirthRate = isHot ? 70 : (type == .basic ? 60 : (type.isFusion ? 110 : 90))
+        trail.particleLifetime = type == .basic || isHot ? 0.22 : (type.isFusion ? 0.34 : 0.28)
+        trail.particleScale = radius / 12 * (isHot ? 1.3 : (type == .basic ? 0.9 : (type.isFusion ? 1.25 : 1.1)))
+        trail.particleAlpha = type == .basic || isHot ? 0.75 : 0.85
     }
 
     /// Velocity is in engine space (y-down).

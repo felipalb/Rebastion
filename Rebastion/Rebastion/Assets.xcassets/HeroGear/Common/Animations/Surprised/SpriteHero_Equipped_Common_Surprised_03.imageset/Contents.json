@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "SpriteHero_Equipped_Common_Surprised_03.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

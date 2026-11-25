@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "SpriteHero_Dust_03.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

@@ -45,17 +45,6 @@ enum HeroCharacter: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    /// Waves of extra enemy threat this hero's starting kit is worth (see `RunConfig.loadoutThreat`).
-    /// Starting elementals count about as much as Vantagem; a missing life or basic ball takes some back.
-    var threat: Double {
-        switch self {
-        case .vanguard: 0
-        case .ricochet: 0.4
-        case .pyra: 0.6
-        case .glacius: 0.6
-        }
-    }
-
     var tint: UIColor {
         switch self {
         case .vanguard: Neon.heroBlue
@@ -111,16 +100,6 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: 500
         case .storm: 750
         case .swarm: 1000
-        }
-    }
-
-    /// Waves of extra enemy threat this ultimate is worth over the free Pulse.
-    var threat: Double {
-        switch self {
-        case .pulse: 0
-        case .stasis: 0.3
-        case .storm: 0.5
-        case .swarm: 0.4
         }
     }
 
@@ -195,20 +174,6 @@ enum LabUpgrade: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    /// Waves of extra enemy threat each level adds (see `GameEngine.threat`), so a run starts
-    /// as hard as the hero is strong. Fortune only changes the payout, so it adds none.
-    var threatPerLevel: Double {
-        switch self {
-        case .vitality: 0.6
-        case .power: 0.3
-        case .reactor: 0.15
-        case .wisdom: 0.2
-        case .arsenal: 0.5
-        case .fortune: 0
-        case .headStart: 0.5
-        }
-    }
-
     func cost(forLevel level: Int) -> Int {
         let base: Int
         switch self {
@@ -234,12 +199,4 @@ struct RunConfig: Equatable {
     var coachUltimate = false
 
     func labLevel(_ upgrade: LabUpgrade) -> Int { lab[upgrade] ?? 0 }
-
-    /// How much stronger than a bare Vanguard with the Pulse this run starts, in waves of enemy
-    /// threat: the lab, the hero's starting kit and the equipped ultimate. Only what is equipped
-    /// counts; owning a hero or ultimate without using it changes nothing.
-    var loadoutThreat: Double {
-        let lab = LabUpgrade.allCases.reduce(0) { $0 + $1.threatPerLevel * Double(labLevel($1)) }
-        return lab + character.threat + ultimate.threat
-    }
 }

@@ -445,7 +445,7 @@ struct HeroesView: View {
             Section {
                 NavigationLink {
                     CodexView(profile: profile)
-                        .navigationTitle("Codex")
+                        .navigationTitle("Tiros e fusões")
                 } label: {
                     Label("Tiros e fusões", systemImage: "book.closed.fill")
                         .foregroundStyle(GamePalette.accent)

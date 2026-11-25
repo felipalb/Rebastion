@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "SpriteBossHydra_Split_02.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
