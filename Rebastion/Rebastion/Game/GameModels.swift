@@ -206,6 +206,14 @@ enum BossVariant: CaseIterable, Equatable {
     /// The Mecha and the Seraph transform at full fury and switch to a special attack.
     var hasFinale: Bool { self == .mecha || self == .seraph }
 
+    /// Per-boss health tweak on top of the wave scaling.
+    var healthScale: Double {
+        switch self {
+        case .seraph: 0.75
+        case .void, .hydra, .mecha: 1
+        }
+    }
+
     /// Spells out the evolved form's rules on the "FÚRIA TOTAL" banner.
     var finaleSubtitle: String? {
         switch self {
@@ -379,6 +387,23 @@ struct BallTraits {
     var aoeAppliesStatus = false
     var lifestealKills = 0
     var spreadsPoison = false
+    /// Magnético: pulls enemy shots within this radius and breaks even armored ones.
+    var magnetRadius: CGFloat = 0
+    /// Campo Criogênico: pulled shots freeze in the air into a shield instead of breaking.
+    var freezesShots = false
+    /// Prisma: extra copies thrown off on a wall ricochet, and how many generations may split.
+    var splitCount = 0
+    var splitGenerations = 0
+    /// Gravitacional: mini-vortex left on impact.
+    var vortexRadius: CGFloat = 0
+    var vortexDuration = 0.0
+    /// Supernova: the vortex collapses into a blast of this radius (damage × baseDamage).
+    var vortexBlastRadius: CGFloat = 0
+    var vortexBlastDamage = 0.0
+    /// Elástico: per pierced enemy, +damage and +size; a wall bounce resets it.
+    var growthPerPierce = 0.0
+    /// Mina: sticks on first contact and blows up after `mineFuse` seconds.
+    var mineFuse = 0.0
 }
 
 enum BallType: String, CaseIterable, Codable, Identifiable {
@@ -397,19 +422,28 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
     case specter
     case napalm
     case plague
+    case magnetic
+    case prism
+    case gravity
+    case elastic
+    case mine
+    case supernova
+    case rainbowLaser
+    case cryoField
 
     var id: String { rawValue }
 
-    static let elemental: [BallType] = [.fire, .ice, .lightning, .poison, .explosive, .ghost, .vampire]
+    static let elemental: [BallType] = [.fire, .ice, .lightning, .poison, .explosive, .ghost, .vampire,
+                                        .magnetic, .prism, .gravity, .elastic, .mine]
     static let maxLevel = 3
 
     var gearSlot: HeroGearSlot {
         switch self {
-        case .lightning, .glacier: .ionCrown
-        case .fire, .explosive, .napalm: .shoulderPods
-        case .basic, .steam: .starCore
-        case .ghost, .vampire, .specter: .voidCape
-        case .ice, .plasma: .reactorHalo
+        case .lightning, .glacier, .prism, .rainbowLaser: .ionCrown
+        case .fire, .explosive, .napalm, .mine, .supernova: .shoulderPods
+        case .basic, .steam, .elastic: .starCore
+        case .ghost, .vampire, .specter, .gravity: .voidCape
+        case .ice, .plasma, .magnetic, .cryoField: .reactorHalo
         case .poison, .toxicBomb, .plague: .plasmaOrbit
         }
     }
@@ -423,6 +457,9 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         (.ghost, .vampire, .specter),
         (.fire, .explosive, .napalm),
         (.poison, .ghost, .plague),
+        (.gravity, .explosive, .supernova),
+        (.prism, .lightning, .rainbowLaser),
+        (.magnetic, .ice, .cryoField),
     ]
 
     var isFusion: Bool { BallType.recipes.contains { $0.2 == self } }
@@ -448,6 +485,14 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: "Espectro Faminto"
         case .napalm: "Napalm Neon"
         case .plague: "Praga Errante"
+        case .magnetic: "Tiro Magnético"
+        case .prism: "Tiro Prisma"
+        case .gravity: "Tiro Gravitacional"
+        case .elastic: "Tiro Elástico"
+        case .mine: "Tiro Mina"
+        case .supernova: "Supernova"
+        case .rainbowLaser: "Laser Arco-íris"
+        case .cryoField: "Campo Criogênico"
         }
     }
 
@@ -468,6 +513,14 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: "Atravessa quase tudo e drena vida."
         case .napalm: "Explosões enormes que deixam tudo em chamas."
         case .plague: "Veneno que contagia ao matar o hospedeiro."
+        case .magnetic: "Atrai tiros inimigos próximos e rebate até os blindados."
+        case .prism: "Divide-se em 3 no primeiro ricochete na parede."
+        case .gravity: "No impacto, um mini-vórtice agrupa os inimigos por 1s."
+        case .elastic: "Cresce em tamanho e dano a cada inimigo atravessado."
+        case .mine: "Gruda no inimigo ou na parede e explode após 1,5s."
+        case .supernova: "Vórtice enorme que suga a horda e colapsa numa explosão."
+        case .rainbowLaser: "Divide-se a cada ricochete e dispara raios em cadeia."
+        case .cryoField: "Congela tiros inimigos no ar, formando um escudo."
         }
     }
 
@@ -488,6 +541,14 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: "sparkles"
         case .napalm: "flame.circle.fill"
         case .plague: "allergens"
+        case .magnetic: "dot.radiowaves.left.and.right"
+        case .prism: "triangle.fill"
+        case .gravity: "circle.circle.fill"
+        case .elastic: "arrow.up.left.and.arrow.down.right"
+        case .mine: "smallcircle.filled.circle"
+        case .supernova: "sun.max.fill"
+        case .rainbowLaser: "rays"
+        case .cryoField: "snowflake.circle.fill"
         }
     }
 
@@ -509,6 +570,23 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: "SpriteShot_Hero_Specter"
         case .napalm: "SpriteShot_Hero_Napalm"
         case .plague: "SpriteShot_Hero_Plague"
+        // No dedicated art yet: these borrow a close shape and are tinted in their own color.
+        case .magnetic: "SpriteShot_Hero_Lightning"
+        case .prism: "SpriteShot_Hero_Plasma"
+        case .gravity: "SpriteShot_Hero_Specter"
+        case .elastic: "SpriteShot_Hero_Basic"
+        case .mine: "SpriteShot_Hero_Explosive"
+        case .supernova: "SpriteShot_Hero_Napalm"
+        case .rainbowLaser: "SpriteShot_Hero_Plasma"
+        case .cryoField: "SpriteShot_Hero_Glacier"
+        }
+    }
+
+    /// Shots drawn with another ball's art get washed in their own color so they read apart.
+    var tintsArt: Bool {
+        switch self {
+        case .magnetic, .prism, .gravity, .elastic, .mine, .supernova, .rainbowLaser, .cryoField: true
+        default: false
         }
     }
 
@@ -530,6 +608,14 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: UIColor(red: 0.64, green: 0.48, blue: 1, alpha: 1)
         case .napalm: UIColor(red: 1, green: 0.68, blue: 0.05, alpha: 1)
         case .plague: UIColor(red: 0.18, green: 0.94, blue: 0.64, alpha: 1)
+        case .magnetic: UIColor(red: 0.55, green: 0.7, blue: 1, alpha: 1)
+        case .prism: UIColor(red: 0.95, green: 0.95, blue: 1, alpha: 1)
+        case .gravity: UIColor(red: 0.5, green: 0.3, blue: 0.95, alpha: 1)
+        case .elastic: UIColor(red: 0.3, green: 1, blue: 0.75, alpha: 1)
+        case .mine: UIColor(red: 0.95, green: 0.85, blue: 0.3, alpha: 1)
+        case .supernova: UIColor(red: 1, green: 0.85, blue: 0.55, alpha: 1)
+        case .rainbowLaser: UIColor(red: 1, green: 0.55, blue: 0.95, alpha: 1)
+        case .cryoField: UIColor(red: 0.62, green: 0.95, blue: 1, alpha: 1)
         }
     }
 
@@ -555,6 +641,14 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: UIColor(red: 0.54, green: 0.58, blue: 1, alpha: 1)
         case .napalm: UIColor(red: 0.22, green: 0.92, blue: 0.62, alpha: 1)
         case .plague: UIColor(red: 0.16, green: 0.82, blue: 0.42, alpha: 1)
+        case .magnetic: UIColor(red: 0.45, green: 0.6, blue: 1, alpha: 1)
+        case .prism: UIColor(red: 0.85, green: 0.9, blue: 1, alpha: 1)
+        case .gravity: UIColor(red: 0.45, green: 0.32, blue: 1, alpha: 1)
+        case .elastic: UIColor(red: 0.25, green: 0.95, blue: 0.7, alpha: 1)
+        case .mine: UIColor(red: 0.4, green: 0.85, blue: 0.9, alpha: 1)
+        case .supernova: UIColor(red: 0.55, green: 0.45, blue: 1, alpha: 1)
+        case .rainbowLaser: UIColor(red: 0.8, green: 0.5, blue: 1, alpha: 1)
+        case .cryoField: UIColor(red: 0.55, green: 0.92, blue: 1, alpha: 1)
         }
     }
 
@@ -642,6 +736,47 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
             t.poisonStacks = 2
             t.poisonFactor = 0.4
             t.spreadsPoison = true
+        case .magnetic:
+            t.damage = 0.85 * scale
+            t.magnetRadius = 55 + 15 * CGFloat(lvl)
+        case .prism:
+            t.damage = 0.8 * scale
+            t.splitCount = lvl >= 3 ? 4 : 2
+            t.splitGenerations = 1
+        case .gravity:
+            t.damage = 0.85 * scale
+            t.vortexRadius = 70 + 12 * CGFloat(lvl)
+            t.vortexDuration = 1
+        case .elastic:
+            t.damage = 0.8 * scale
+            t.pierce = 2 + lvl
+            t.growthPerPierce = 0.25 + 0.05 * Double(lvl - 1)
+        case .mine:
+            t.damage = 0.7 * scale
+            t.mineFuse = 1.5
+            t.aoeRadius = 62 + 10 * CGFloat(lvl)
+            t.aoeDamage = 1.1 * scale
+        case .supernova:
+            t.damage = 1.4
+            t.vortexRadius = 115
+            t.vortexDuration = 1.2
+            t.vortexBlastRadius = 120
+            t.vortexBlastDamage = 1.8
+        case .rainbowLaser:
+            t.damage = 1.3
+            t.pierce = 2
+            t.chains = 3
+            t.chainDamage = 0.75
+            t.splitCount = 2
+            t.splitGenerations = 2
+        case .cryoField:
+            t.damage = 1.2
+            t.magnetRadius = 115
+            t.freezesShots = true
+            t.slow = 0.5
+            t.slowDuration = 2.5
+            t.freezeChance = 0.3
+            t.freezeDuration = 1.2
         }
         return t
     }
@@ -699,6 +834,10 @@ enum Passive: String, CaseIterable, Identifiable {
     case cryoCore
     case bountyHunter
     case lastStand
+    case counterStrike
+    case engineer
+    case echo
+    case sharpRicochet
 
     var id: String { rawValue }
 
@@ -717,6 +856,10 @@ enum Passive: String, CaseIterable, Identifiable {
         case .cryoCore: "Núcleo Criogênico"
         case .bountyHunter: "Caçador de Recompensa"
         case .lastStand: "Última Resistência"
+        case .counterStrike: "Contra-golpe"
+        case .engineer: "Engenheiro"
+        case .echo: "Eco"
+        case .sharpRicochet: "Ricochete Afiado"
         }
     }
 
@@ -735,6 +878,10 @@ enum Passive: String, CaseIterable, Identifiable {
         case .cryoCore: "Inimigos 15% mais lentos · mas ganham 10% de vida"
         case .bountyHunter: "+50% pontos, +25% núcleos · mais elites"
         case .lastStand: "+80% de dano quando resta apenas 1 vida"
+        case .counterStrike: "Rebater tiro inimigo carrega a Ultimate · Nv 3: o tiro volta como bola"
+        case .engineer: "Conserta 1 placa quebrada do chão a cada onda"
+        case .echo: "A cada 10 lançamentos, dispara um tiro duplo"
+        case .sharpRicochet: "+5% de crítico por ricochete na parede até o próximo acerto"
         }
     }
 
@@ -753,13 +900,18 @@ enum Passive: String, CaseIterable, Identifiable {
         case .cryoCore: "thermometer.snowflake"
         case .bountyHunter: "target"
         case .lastStand: "flame.fill"
+        case .counterStrike: "arrow.uturn.up"
+        case .engineer: "wrench.and.screwdriver.fill"
+        case .echo: "waveform"
+        case .sharpRicochet: "arrow.up.right.and.arrow.down.left"
         }
     }
 
     var rarity: UpgradeRarity {
         switch self {
         case .lastStand, .lifeSteal: .legendary
-        case .criticalMass, .pulseReactor, .cryoCore, .bountyHunter, .bankShot: .rare
+        case .criticalMass, .pulseReactor, .cryoCore, .bountyHunter, .bankShot,
+             .counterStrike, .engineer, .sharpRicochet: .rare
         default: .common
         }
     }
@@ -769,8 +921,9 @@ enum Passive: String, CaseIterable, Identifiable {
         case .extraBall: 6
         case .criticalMass, .piercingRounds: 4
         case .rapidVolley, .heavyCore, .overdrive: 5
-        case .cryoCore, .lifeSteal, .bankShot, .pulseReactor, .bountyHunter: 3
-        case .lastStand: 2
+        case .cryoCore, .lifeSteal, .bankShot, .pulseReactor, .bountyHunter,
+             .counterStrike, .echo, .sharpRicochet: 3
+        case .lastStand, .engineer: 2
         case .fortify: 99
         }
     }
@@ -782,7 +935,10 @@ enum Passive: String, CaseIterable, Identifiable {
         case .overdrive, .bankShot: .starCore
         case .lifeSteal, .lastStand: .voidCape
         case .fortify, .pulseReactor, .cryoCore: .reactorHalo
-        case .extraBall: .plasmaOrbit
+        case .extraBall, .echo: .plasmaOrbit
+        case .counterStrike: .ionCrown
+        case .engineer: .reactorHalo
+        case .sharpRicochet: .starCore
         }
     }
 
@@ -797,6 +953,10 @@ enum Passive: String, CaseIterable, Identifiable {
         case .cryoCore: .blue
         case .bountyHunter: .yellow
         case .lastStand: .red
+        case .counterStrike: GamePalette.coral
+        case .engineer: GamePalette.cyan
+        case .echo: GamePalette.violet
+        case .sharpRicochet: .orange
         }
     }
 }
@@ -807,6 +967,9 @@ enum UpgradeOption: Hashable, Identifiable {
     case newBall(BallType)
     case levelBall(BallType)
     case fuse(BallType)
+    /// Pact altar: take a curse for the rest of the run, get a legendary right away.
+    case pact(PactCurse)
+    case refusePact
 
     var id: String {
         switch self {
@@ -814,6 +977,8 @@ enum UpgradeOption: Hashable, Identifiable {
         case .newBall(let b): "n-\(b.rawValue)"
         case .levelBall(let b): "l-\(b.rawValue)"
         case .fuse(let b): "f-\(b.rawValue)"
+        case .pact(let c): "c-\(c.rawValue)"
+        case .refusePact: "c-refuse"
         }
     }
 
@@ -821,6 +986,8 @@ enum UpgradeOption: Hashable, Identifiable {
         switch self {
         case .passive(let p): p.title
         case .newBall(let b), .levelBall(let b), .fuse(let b): b.title
+        case .pact(let c): c.title
+        case .refusePact: "Recusar o pacto"
         }
     }
 
@@ -828,6 +995,8 @@ enum UpgradeOption: Hashable, Identifiable {
         switch self {
         case .passive(let p): p.symbol
         case .newBall(let b), .levelBall(let b), .fuse(let b): b.symbol
+        case .pact(let c): c.symbol
+        case .refusePact: "xmark.circle"
         }
     }
 
@@ -835,6 +1004,8 @@ enum UpgradeOption: Hashable, Identifiable {
         switch self {
         case .passive(let p): p.color
         case .newBall(let b), .levelBall(let b), .fuse(let b): b.color
+        case .pact: GamePalette.coral
+        case .refusePact: .secondary
         }
     }
 
@@ -844,6 +1015,8 @@ enum UpgradeOption: Hashable, Identifiable {
         case .newBall: .rare
         case .levelBall: .common
         case .fuse: .fusion
+        case .pact: .legendary
+        case .refusePact: .common
         }
     }
 
@@ -853,6 +1026,15 @@ enum UpgradeOption: Hashable, Identifiable {
         case .newBall: "NOVO TIRO"
         case .levelBall: "EVOLUIR TIRO"
         case .fuse: "FUSÃO"
+        case .pact: "MALDIÇÃO"
+        case .refusePact: "SEGUIR EM FRENTE"
+        }
+    }
+
+    var isPact: Bool {
+        switch self {
+        case .pact, .refusePact: true
+        default: false
         }
     }
 
@@ -860,6 +1042,42 @@ enum UpgradeOption: Hashable, Identifiable {
         switch self {
         case .passive(let p): p.gearSlot
         case .newBall(let b), .levelBall(let b), .fuse(let b): b.gearSlot
+        case .pact, .refusePact: .starCore
+        }
+    }
+}
+
+/// Curses offered at the pact altar. Each one stacks for the rest of the run.
+enum PactCurse: String, CaseIterable, Hashable {
+    case swiftHorde
+    case thickHide
+    case trigger
+    case brittle
+
+    var title: String {
+        switch self {
+        case .swiftHorde: "Pacto da Pressa"
+        case .thickHide: "Pacto da Couraça"
+        case .trigger: "Pacto do Gatilho"
+        case .brittle: "Pacto do Sangue"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .swiftHorde: "Inimigos 20% mais rápidos · ganhe 1 melhoria LENDÁRIA"
+        case .thickHide: "Inimigos com +25% de vida · ganhe 1 melhoria LENDÁRIA"
+        case .trigger: "Inimigos atiram 25% mais · ganhe 1 melhoria LENDÁRIA"
+        case .brittle: "Perca 1 vida agora · ganhe 1 melhoria LENDÁRIA"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .swiftHorde: "hare.fill"
+        case .thickHide: "shield.slash.fill"
+        case .trigger: "scope"
+        case .brittle: "drop.triangle.fill"
         }
     }
 }
@@ -867,6 +1085,9 @@ enum UpgradeOption: Hashable, Identifiable {
 enum UpgradeContext: Equatable {
     case levelUp
     case bossChest
+    /// Between waves: the altar offers curses; accepting one opens a legendary-only pick.
+    case pact
+    case pactReward
 }
 
 // MARK: - Hero gear

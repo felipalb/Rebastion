@@ -7,7 +7,8 @@ struct UpgradeView: View {
 
     @State private var appeared = false
 
-    private var isChest: Bool { engine.upgradeContext == .bossChest }
+    private var isChest: Bool { engine.upgradeContext == .bossChest || engine.upgradeContext == .pactReward }
+    private var isPact: Bool { engine.upgradeContext == .pact }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,7 +16,7 @@ struct UpgradeView: View {
             VStack(spacing: 14) {
                 header
                     .overlay {
-                        SparkleBurst(colors: isChest ? [GamePalette.gold, .white] : [GamePalette.primary, GamePalette.accent, .white])
+                        SparkleBurst(colors: isPact ? [GamePalette.coral, GamePalette.magenta] : isChest ? [GamePalette.gold, .white] : [GamePalette.primary, GamePalette.accent, .white])
                     }
                 ForEach(Array(engine.upgradeChoices.enumerated()), id: \.element.id) { index, option in
                     UpgradeCard(option: option, detail: detail(for: option), levelText: levelText(for: option)) {
@@ -57,13 +58,44 @@ struct UpgradeView: View {
         }
     }
 
-    private var accent: Color { isChest ? GamePalette.gold : GamePalette.primary }
+    private var accent: Color { isPact ? GamePalette.coral : isChest ? GamePalette.gold : GamePalette.primary }
+
+    private var badgeSymbol: String {
+        isPact ? "flame.fill" : isChest ? "shippingbox.fill" : "arrow.up.circle.fill"
+    }
+
+    private var badgeText: String {
+        switch engine.upgradeContext {
+        case .pact: "ALTAR"
+        case .pactReward: "PACTO SELADO"
+        case .bossChest: "RECOMPENSA"
+        case .levelUp: "NÍVEL \(engine.level)"
+        }
+    }
+
+    private var headline: String {
+        switch engine.upgradeContext {
+        case .pact: "ALTAR DO PACTO"
+        case .pactReward: "PODER LENDÁRIO"
+        case .bossChest: "BAÚ DO CHEFE"
+        case .levelUp: "SUBIU DE NÍVEL!"
+        }
+    }
+
+    private var subtitle: String {
+        switch engine.upgradeContext {
+        case .pact: "Aceite uma maldição em troca de um lendário garantido"
+        case .pactReward: "O preço foi pago. Escolha seu lendário"
+        case .bossChest: "Recompensa rara garantida"
+        case .levelUp: "Escolha 1 melhoria para fortalecer o herói"
+        }
+    }
 
     private var header: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: isChest ? "shippingbox.fill" : "arrow.up.circle.fill")
-                Text(isChest ? "RECOMPENSA" : "NÍVEL \(engine.level)")
+                Image(systemName: badgeSymbol)
+                Text(badgeText)
                     .contentTransition(.numericText(value: Double(engine.level)))
             }
             .font(.caption.weight(.black))
@@ -72,15 +104,15 @@ struct UpgradeView: View {
             .padding(.vertical, 4)
             .background(accent, in: Capsule())
 
-            Text(isChest ? "BAÚ DO CHEFE" : "SUBIU DE NÍVEL!")
+            Text(headline)
                 .font(.system(size: 28, weight: .black, design: .rounded))
-                .foregroundStyle(isChest
-                    ? AnyShapeStyle(GamePalette.gold)
+                .foregroundStyle(isPact || isChest
+                    ? AnyShapeStyle(accent)
                     : AnyShapeStyle(LinearGradient(colors: [GamePalette.primary, GamePalette.accent], startPoint: .leading, endPoint: .trailing)))
                 .shadow(color: accent.opacity(0.5), radius: 8)
                 .scaleEffect(appeared ? 1 : 0.5)
                 .animation(.spring(duration: 0.5, bounce: 0.55).delay(0.1), value: appeared)
-            Text(isChest ? "Recompensa rara garantida" : "Escolha 1 melhoria para fortalecer o herói")
+            Text(subtitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
@@ -90,6 +122,8 @@ struct UpgradeView: View {
         switch option {
         case .passive(let passive): passive.detail
         case .newBall(let type), .levelBall(let type), .fuse(let type): type.detail
+        case .pact(let curse): curse.detail
+        case .refusePact: "Nenhuma maldição, nenhuma recompensa."
         }
     }
 
@@ -106,6 +140,8 @@ struct UpgradeView: View {
         case .fuse(let type):
             guard let (a, b) = type.recipe else { return nil }
             return "\(a.title) + \(b.title)"
+        case .pact, .refusePact:
+            return nil
         }
     }
 }

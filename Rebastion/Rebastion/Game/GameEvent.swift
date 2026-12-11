@@ -33,10 +33,12 @@ enum GameEvent {
     case bossDefeated(CGPoint)
     /// The Hydra changed form (split apart, snakes loose, gathering, knotted back up).
     case hydraForm(HydraState.Form, CGPoint)
-    /// A Hydra snake hit the bottom of its strike.
+    /// A Hydra snake's lunge caught the hero.
     case hydraLunge(CGPoint)
-    /// The Hydra's curtain volley; `gapX` is where the safe gap reaches the floor.
-    case hydraWall(gapX: CGFloat)
+    /// An alert goes up on the arena edge where a hidden Hydra snake is about to burst in.
+    case hydraWarning(CGPoint)
+    /// The snake bursts in through that edge point.
+    case hydraStrike(CGPoint)
     /// The first boss rears back for one of its final-phase charges.
     case bossCharge(CGPoint)
     /// A boss charge ends with the boss slamming down.
@@ -57,6 +59,36 @@ enum GameEvent {
     case controlsInverted(Bool)
     /// The evolved Mecha jams (or frees) the ultimate's charge.
     case ultimateJammed(Bool)
+    /// A Gravitacional/Supernova vortex or the Singularidade opens.
+    case vortexOpened(CGPoint, radius: CGFloat, ultimate: Bool)
+    /// A vortex collapses (with a blast when it has one).
+    case vortexCollapsed(CGPoint, radius: CGFloat, ultimate: Bool)
+    /// A Mina sticks to an enemy or a wall.
+    case mineStuck(CGPoint)
+    /// Campo Criogênico freezes an enemy shot in the air.
+    case bulletFrozen(CGPoint)
+    /// Slabs fixed by Engenheiro or Muralha.
+    case groundRepaired([Int])
+    /// One of the evolved Mecha's arm cannons is wrecked (0 left, 1 right).
+    case cannonDamaged(CGPoint)
+    case cannonDestroyed(CGPoint, side: Int)
+    /// A Seraph sword missed and stuck in the ground; then a ball took it.
+    case swordStuck(CGPoint)
+    case swordStolen(CGPoint)
+    /// An elite's shield or mirror bounced a ball.
+    case affixBlock(CGPoint)
+    case affixReflect(CGPoint)
+    /// Espelho turned a shot into a ball; the Muralha barrier stopped one.
+    case mirrorReflect(CGPoint)
+    case barrierBlock(CGPoint)
+    /// Prisma splits on a wall.
+    case prismSplit(CGPoint, type: BallType)
+    /// Eco doubled a launch.
+    case echoShot(CGPoint)
+    /// The boss's spell card starts (before the full-fury transformation).
+    case spellCutIn
+    /// The altar curse was sealed.
+    case pactSealed
     case upgradeChosen
     case fusion(BallType)
     case gearEquipped(slot: HeroGearSlot, rarity: UpgradeRarity)

@@ -70,6 +70,63 @@ final class GameScene: SKScene {
     private static let menuMoteRate: CGFloat = 1.6
 
     private var enemyNodes: [Int: EnemyNode] = [:]
+    /// Persistent visuals for the new powers: vortices, buried swords, elite affixes, the
+    /// Muralha barrier, the Espelho shimmer, the Sobrecarga tint and the Mecha's arm cannons.
+    private var vortexNodes: [Int: SKNode] = [:]
+    private var stuckSwordNodes: [Int: SKNode] = [:]
+    private var affixNodes: [Int: SKShapeNode] = [:]
+    private var powerClock = 0.0
+    private var cannonSmokeTimer = [0.0, 0.0]
+    private lazy var barrierNode: SKSpriteNode = {
+        let node = SKSpriteNode(color: UltimateKind.bulwark.tint, size: CGSize(width: 10, height: 5))
+        node.alpha = 0
+        node.blendMode = .add
+        let glow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 10, height: 46))
+        glow.name = "glow"
+        glow.color = UltimateKind.bulwark.tint
+        glow.colorBlendFactor = 1
+        glow.blendMode = .add
+        glow.alpha = 0.7
+        node.addChild(glow)
+        self.fxLayer.addChild(node)
+        return node
+    }()
+    private lazy var mirrorRing: SKShapeNode = {
+        let node = SKShapeNode(circleOfRadius: 36)
+        node.strokeColor = UltimateKind.mirror.tint
+        node.lineWidth = 3
+        node.glowWidth = 5
+        node.fillColor = UIColor(white: 1, alpha: 0.06)
+        node.alpha = 0
+        self.fxLayer.addChild(node)
+        return node
+    }()
+    private lazy var overclockTint: SKSpriteNode = {
+        let node = SKSpriteNode(color: UltimateKind.overclock.tint, size: self.size)
+        node.blendMode = .add
+        node.alpha = 0
+        node.zPosition = 12
+        self.addChild(node)
+        return node
+    }()
+    private lazy var cannonMarks: [SKNode] = (0..<2).map { _ in
+        let node = SKNode()
+        let bg = SKSpriteNode(color: UIColor(white: 0, alpha: 0.6), size: CGSize(width: 34, height: 6))
+        let fill = SKSpriteNode(color: UIColor(red: 1, green: 0.6, blue: 0.15, alpha: 1), size: CGSize(width: 32, height: 4))
+        fill.anchorPoint = CGPoint(x: 0, y: 0.5)
+        fill.position = CGPoint(x: -16, y: 0)
+        fill.name = "fill"
+        bg.addChild(fill)
+        bg.name = "bar"
+        bg.position = CGPoint(x: 0, y: -30)
+        node.addChild(bg)
+        node.isHidden = true
+        node.zPosition = 3
+        self.fxLayer.addChild(node)
+        return node
+    }
+    /// Edge alerts for the Hydra snakes about to lunge, by head.
+    private var hydraAlerts: [Int: HydraAlertNode] = [:]
     private var ballNodes: [Int: BallNode] = [:]
     private var bulletNodes: [Int: (node: SKSpriteNode, art: String)] = [:]
     private var ballPool: [BallNode] = []
@@ -361,8 +418,10 @@ final class GameScene: SKScene {
         SpriteAnimations.warmUp()
         handle(engine.drainEvents())
         syncEnemies(animDT)
+        syncHydraAlerts(raw)
         syncBalls(animDT)
         syncBullets()
+        syncPowers(raw)
         syncHero(raw)
         syncBankHints(raw)
         syncUltimateArrows(raw)
@@ -396,6 +455,31 @@ final class GameScene: SKScene {
         }
     }
 
+    /// Puts up (and tracks) an alert for every hidden Hydra snake winding up a lunge, and clears
+    /// it the moment the snake bursts in.
+    private func syncHydraAlerts(_ dt: Double) {
+        let hydra = engine.enemies.first { $0.hydra != nil }?.hydra
+        for head in 0..<3 {
+            guard let hydra, let warning = hydra.warning(head) else {
+                hydraAlerts.removeValue(forKey: head)?.dismiss()
+                continue
+            }
+            let node = hydraAlerts[head] ?? {
+                let node = HydraAlertNode(biteWidth: (GameEngine.heroRadius + HydraState.headRadius * 0.8) * 2)
+                fxLayer.addChild(node)
+                hydraAlerts[head] = node
+                return node
+            }()
+            let edge = point(hydra.edge[head])
+            let heading = CGFloat(hydra.headings[head])
+            // The "!" sits just inside the edge, on the lunge line, kept clear of the boss bar.
+            var badge = CGPoint(x: edge.x + sin(heading) * 36, y: edge.y - cos(heading) * 36)
+            badge.x = min(max(badge.x, 28), size.width - 28)
+            badge.y = min(badge.y, size.height - 92)
+            node.update(edge: edge, heading: heading, badgeAt: badge, progress: warning.progress, locked: warning.locked, dt: dt)
+        }
+    }
+
     private func syncBalls(_ dt: Double) {
         var alive = Set<Int>()
         for ball in engine.balls {
@@ -410,7 +494,10 @@ final class GameScene: SKScene {
                 ballNodes[ball.id] = node
                 ballLayer.addChild(node)
             }
+            if node.radius != ball.radius { node.setType(ball.type, radius: ball.radius) }
             node.setHot(ball.isHot)
+            node.setSword(ball.swordUntil > engine.time)
+            node.setArming(ball.mineTimer != nil)
             node.position = point(ball.position)
             node.update(velocity: ball.velocity, dt: dt)
         }
@@ -437,6 +524,12 @@ final class GameScene: SKScene {
                 bulletLayer.addChild(node)
             }
             node.position = point(bullet.position)
+            let ice = node.childNode(withName: Self.iceName)
+            if bullet.frozenUntil != nil, ice == nil {
+                node.addChild(makeIceNode(radius: bullet.kind.radius))
+            } else if bullet.frozenUntil == nil, let ice {
+                ice.removeFromParent()
+            }
             if let shot = node.childNode(withName: Self.aimedShotName) {
                 // Shooter art points up; turn its nose along the flight path (engine space is y-down).
                 shot.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
@@ -461,6 +554,241 @@ final class GameScene: SKScene {
     }
 
     private static let aimedShotName = "aimedShot"
+    private static let iceName = "ice"
+
+    /// Campo Criogênico: a frozen shot wears a pale ice shell.
+    private func makeIceNode(radius: CGFloat) -> SKNode {
+        let node = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: radius * 5, height: radius * 5))
+        node.name = Self.iceName
+        node.color = BallType.cryoField.uiColor
+        node.colorBlendFactor = 1
+        node.blendMode = .add
+        node.alpha = 0.85
+        node.zPosition = 2
+        let shell = SKShapeNode(circleOfRadius: radius * 1.5)
+        shell.strokeColor = .white
+        shell.lineWidth = 1.5
+        shell.fillColor = UIColor(red: 0.7, green: 0.95, blue: 1, alpha: 0.35)
+        node.addChild(shell)
+        return node
+    }
+
+    // MARK: Powers
+
+    private func syncPowers(_ dt: Double) {
+        powerClock += dt
+        syncVortices(dt)
+        syncStuckSwords()
+        syncAffixes()
+        syncCannons(dt)
+
+        // Muralha: a glowing line just above the hero, flickering as it runs out.
+        let barrier = engine.barrierTimer
+        if barrier > 0 || barrierNode.alpha > 0.01 {
+            barrierNode.size.width = size.width
+            barrierNode.childNode(withName: "glow").map { ($0 as? SKSpriteNode)?.size.width = size.width * 1.1 }
+            barrierNode.position = CGPoint(x: size.width / 2, y: size.height - engine.barrierY)
+            let target: CGFloat = barrier <= 0 ? 0 : (barrier < 1.2 ? CGFloat(0.45 + 0.55 * abs(sin(powerClock * 14))) : 0.9)
+            barrierNode.alpha += (target - barrierNode.alpha) * CGFloat(min(1, dt * 12))
+        }
+
+        // Espelho: a shimmering shell around the hero.
+        let mirror = engine.mirrorTimer
+        if mirror > 0 || mirrorRing.alpha > 0.01 {
+            mirrorRing.position = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+            mirrorRing.setScale(1 + 0.06 * CGFloat(sin(powerClock * 9)))
+            mirrorRing.zRotation += CGFloat(dt) * 2
+            let target: CGFloat = mirror <= 0 ? 0 : (mirror < 1 ? CGFloat(0.4 + 0.6 * abs(sin(powerClock * 16))) : 1)
+            mirrorRing.alpha += (target - mirrorRing.alpha) * CGFloat(min(1, dt * 12))
+        }
+
+        // Sobrecarga Temporal: a pink wash over the slowed world.
+        let tint: CGFloat = engine.isOverclocked ? CGFloat(0.1 + 0.03 * sin(powerClock * 6)) : 0
+        if tint > 0 || overclockTint.alpha > 0.005 {
+            overclockTint.size = size
+            overclockTint.position = CGPoint(x: size.width / 2, y: size.height / 2)
+            overclockTint.alpha += (tint - overclockTint.alpha) * CGFloat(min(1, dt * 8))
+        }
+    }
+
+    private func syncVortices(_ dt: Double) {
+        var alive = Set<Int>()
+        for vortex in engine.vortices {
+            alive.insert(vortex.id)
+            let node = vortexNodes[vortex.id] ?? makeVortexNode(ultimate: vortex.isUltimate, color: vortex.isUltimate ? UltimateKind.singularity.tint : vortex.type.uiColor, id: vortex.id)
+            node.position = point(vortex.position)
+            let life = CGFloat(max(0, vortex.timeLeft / vortex.duration))
+            // The black hole tightens as it nears collapse.
+            let squeeze: CGFloat = vortex.isUltimate ? 0.75 + 0.25 * life : 1
+            node.setScale(vortex.radius / 100 * squeeze)
+            node.zRotation += CGFloat(dt) * (vortex.isUltimate ? 4 + 4 * (1 - life) : 4)
+        }
+        for (id, node) in vortexNodes where !alive.contains(id) {
+            vortexNodes[id] = nil
+            node.run(.sequence([.group([.scale(to: 0.05, duration: 0.14), .fadeOut(withDuration: 0.14)]), .removeFromParent()]))
+        }
+    }
+
+    private func makeVortexNode(ultimate: Bool, color: UIColor, id: Int) -> SKNode {
+        let node = SKNode()
+        let glow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 230, height: 230))
+        glow.color = color
+        glow.colorBlendFactor = 1
+        glow.blendMode = .add
+        glow.alpha = ultimate ? 0.65 : 0.45
+        node.addChild(glow)
+        for k in 0..<3 {
+            let path = CGMutablePath()
+            let start = CGFloat(k) * 2 * .pi / 3
+            path.addArc(center: .zero, radius: 88, startAngle: start, endAngle: start + 1.5, clockwise: false)
+            path.addArc(center: .zero, radius: 46, startAngle: start + 2.2, endAngle: start + 1.6, clockwise: true)
+            let arm = SKShapeNode(path: path)
+            arm.strokeColor = k == 0 ? .white : color
+            arm.lineWidth = ultimate ? 5 : 3
+            arm.glowWidth = ultimate ? 4 : 2
+            arm.lineCap = .round
+            arm.alpha = 0.85
+            node.addChild(arm)
+        }
+        if ultimate {
+            let core = SKShapeNode(circleOfRadius: 30)
+            core.fillColor = .black
+            core.strokeColor = .white
+            core.lineWidth = 2
+            core.glowWidth = 6
+            node.addChild(core)
+        }
+        node.setScale(0.05)
+        node.zPosition = -0.5
+        fxLayer.addChild(node)
+        vortexNodes[id] = node
+        return node
+    }
+
+    private func syncStuckSwords() {
+        var alive = Set<Int>()
+        for sword in engine.stuckSwords {
+            alive.insert(sword.id)
+            let node: SKNode
+            if let existing = stuckSwordNodes[sword.id] {
+                node = existing
+            } else {
+                node = makeSwordNode()
+                // Tip down, buried in the floor.
+                node.zRotation = .pi
+                node.position = point(sword.position)
+                node.setScale(0.85)
+                fxLayer.addChild(node)
+                stuckSwordNodes[sword.id] = node
+            }
+            node.position = point(sword.position)
+            node.alpha = sword.timeLeft < 1.2 ? CGFloat(0.35 + 0.65 * abs(sin(sword.timeLeft * 12))) : 1
+        }
+        for (id, node) in stuckSwordNodes where !alive.contains(id) {
+            stuckSwordNodes[id] = nil
+            node.run(.sequence([.fadeOut(withDuration: 0.15), .removeFromParent()]))
+        }
+    }
+
+    private func syncAffixes() {
+        var alive = Set<Int>()
+        for enemy in engine.enemies {
+            guard let affix = enemy.affix else { continue }
+            alive.insert(enemy.id)
+            let node = affixNodes[enemy.id] ?? makeAffixNode(affix, radius: enemy.radius, id: enemy.id)
+            node.position = point(enemy.position)
+            switch affix {
+            case .shield:
+                // Engine angles grow clockwise on screen (y-down); the scene's grow counter-clockwise.
+                node.zRotation = -CGFloat(enemy.shieldAngle)
+            case .regen:
+                node.setScale(1 + 0.08 * CGFloat(sin(powerClock * 5)))
+                node.alpha = enemy.health < enemy.maxHealth ? 0.9 : 0.45
+            case .reflect:
+                node.alpha = enemy.reflectReady ? CGFloat(0.75 + 0.25 * sin(powerClock * 7)) : max(0, node.alpha - 0.08)
+            }
+        }
+        for (id, node) in affixNodes where !alive.contains(id) {
+            affixNodes[id] = nil
+            node.removeFromParent()
+        }
+    }
+
+    private func makeAffixNode(_ affix: EliteAffix, radius: CGFloat, id: Int) -> SKShapeNode {
+        let node: SKShapeNode
+        switch affix {
+        case .shield:
+            let path = CGMutablePath()
+            path.addArc(center: .zero, radius: radius + 9, startAngle: -CGFloat(GameEngine.shieldArc), endAngle: CGFloat(GameEngine.shieldArc), clockwise: false)
+            node = SKShapeNode(path: path)
+            node.strokeColor = Neon.gold
+            node.lineWidth = 5
+            node.glowWidth = 3
+            node.lineCap = .round
+        case .regen:
+            node = SKShapeNode(circleOfRadius: radius + 6)
+            node.strokeColor = Neon.lime
+            node.lineWidth = 2
+            node.glowWidth = 3
+        case .reflect:
+            node = SKShapeNode(circleOfRadius: radius + 7)
+            node.strokeColor = UIColor(red: 0.85, green: 0.95, blue: 1, alpha: 1)
+            node.fillColor = UIColor(white: 1, alpha: 0.08)
+            node.lineWidth = 2.5
+            node.glowWidth = 4
+        }
+        node.zPosition = 1
+        fxLayer.addChild(node)
+        affixNodes[id] = node
+        return node
+    }
+
+    /// The evolved Mecha's arm cannons: a health bar under each, smoke once wrecked.
+    private func syncCannons(_ dt: Double) {
+        guard let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive && $0.cannonHealth.count == 2 && $0.finale?.isEvolved == true }) else {
+            for mark in cannonMarks where !mark.isHidden { mark.isHidden = true }
+            return
+        }
+        let full = max(1, boss.maxHealth * 0.07)
+        for side in 0..<2 {
+            let mark = cannonMarks[side]
+            mark.isHidden = false
+            let p = point(engine.cannonPosition(of: boss, side: side))
+            mark.position = p
+            let ratio = CGFloat(max(0, boss.cannonHealth[side] / full))
+            let bar = mark.childNode(withName: "bar")
+            bar?.isHidden = ratio <= 0
+            bar?.childNode(withName: "fill")?.xScale = ratio
+            if ratio <= 0 {
+                cannonSmokeTimer[side] -= dt
+                if cannonSmokeTimer[side] <= 0 {
+                    cannonSmokeTimer[side] = 0.12
+                    burst(at: p, color: UIColor(white: 0.35, alpha: 1), count: 2, speed: 50, lifetime: 0.6, scale: 0.6, angle: .pi / 2, spread: 0.8)
+                    if Int(powerClock * 8) % 3 == 0 {
+                        burst(at: p, color: .orange, count: 1, speed: 40, lifetime: 0.3, scale: 0.4, angle: .pi / 2, spread: 1)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Engenheiro and Muralha: the listed slabs snap back up with a cyan flash.
+    private func repairGround(_ indices: [Int]) {
+        for i in indices where groundSegments.indices.contains(i) && groundStates[i] != .intact {
+            groundStates[i] = .intact
+            let segment = groundSegments[i]
+            segment.removeAllActions()
+            segment.position.y = groundTopY - 14
+            segment.run(.moveTo(y: groundTopY, duration: 0.18))
+            startGroundIdleLoop(on: segment, phaseOffset: i)
+            segment.color = Neon.cyan
+            segment.colorBlendFactor = 0.7
+            segment.run(.customAction(withDuration: 0.4) { node, elapsed in
+                (node as? SKSpriteNode)?.colorBlendFactor = max(0, 0.7 * (1 - elapsed / 0.4))
+            })
+            burst(at: CGPoint(x: segment.position.x, y: groundTopY), color: Neon.cyan, count: 14, speed: 160, lifetime: 0.4, scale: 0.45, angle: .pi / 2, spread: 1.6)
+        }
+    }
     private static let swordShotName = "swordShot"
 
     /// The evolved Seraph's thrown sword: its own art, big, under a hot pink glow.
@@ -1399,6 +1727,33 @@ final class GameScene: SKScene {
             ring(at: p, color: kind.tint, from: 10, to: 140, duration: 0.4, width: 6)
             burst(at: p, color: kind.tint, count: 40, speed: 280, lifetime: 0.5, scale: 0.5, angle: .pi / 2, spread: .pi * 0.8)
             addTrauma(0.35)
+        case .singularity:
+            // Implodes: rings rushing inward to the spot.
+            ring(at: p, color: kind.tint, from: reach * 0.55, to: 16, duration: 0.5, width: 8)
+            ring(at: p, color: .white, from: reach * 0.35, to: 8, duration: 0.38, width: 3)
+            flare(at: p, color: kind.tint, size: 160, duration: 0.25)
+            screenFlash(color: kind.tint, alpha: 0.3)
+            addTrauma(0.4)
+        case .mirror:
+            let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+            ring(at: center, color: .white, from: 120, to: 36, duration: 0.35, width: 6)
+            ring(at: center, color: kind.tint, from: 20, to: reach * 0.6, duration: 0.5, width: 4)
+            screenFlash(color: .white, alpha: 0.35)
+            addTrauma(0.2)
+        case .bulwark:
+            let line = size.height - engine.barrierY
+            for i in 0..<6 {
+                let x = size.width * (CGFloat(i) + 0.5) / 6
+                burst(at: CGPoint(x: x, y: line), color: kind.tint, count: 8, speed: 180, lifetime: 0.45, scale: 0.5, angle: .pi / 2, spread: 0.9)
+            }
+            ring(at: p, color: kind.tint, from: 20, to: reach * 0.7, duration: 0.5, width: 6)
+            screenFlash(color: kind.tint, alpha: 0.3)
+            addTrauma(0.35)
+        case .overclock:
+            ring(at: p, color: kind.tint, from: reach, to: 30, duration: 0.45, width: 10)
+            ring(at: p, color: .white, from: 20, to: reach * 0.8, duration: 0.6, width: 3)
+            screenFlash(color: kind.tint, alpha: 0.45)
+            addTrauma(0.25)
         }
         feedback.sound.play(.pulse)
         feedback.haptics.impact(.heavy)
@@ -1546,6 +1901,94 @@ final class GameScene: SKScene {
                 haptics.notify(.success)
             case let .ultimate(kind, position):
                 ultimateBlast(kind, at: point(position))
+            case let .vortexOpened(position, radius, ultimate):
+                ring(at: point(position), color: ultimate ? UltimateKind.singularity.tint : BallType.gravity.uiColor, from: radius * 1.2, to: 10, duration: 0.35, width: 3)
+                sound.play(.zap, volume: 0.4)
+            case let .vortexCollapsed(position, radius, ultimate):
+                let p = point(position)
+                let color = ultimate ? UltimateKind.singularity.tint : BallType.supernova.uiColor
+                flare(at: p, color: .white, size: radius * (ultimate ? 2.4 : 1.4), duration: 0.2)
+                ring(at: p, color: color, from: 10, to: radius * 1.3, duration: 0.4, width: ultimate ? 8 : 4)
+                burst(at: p, color: color, count: ultimate ? 50 : 16, speed: ultimate ? 360 : 200, lifetime: 0.6, scale: 0.6)
+                if ultimate {
+                    screenFlash(color: color, alpha: 0.4)
+                    addTrauma(0.6)
+                    hitStop = max(hitStop, 0.06)
+                    sound.play(.explosion)
+                    haptics.impact(.heavy)
+                } else {
+                    addTrauma(0.12)
+                    sound.play(.explosion, volume: 0.5)
+                }
+            case let .mineStuck(position):
+                ring(at: point(position), color: BallType.mine.uiColor, from: 6, to: 28, duration: 0.2, width: 2)
+                sound.play(.shield, volume: 0.35)
+            case let .bulletFrozen(position):
+                burst(at: point(position), color: BallType.cryoField.uiColor, count: 6, speed: 70, lifetime: 0.3, scale: 0.3)
+                sound.play(.freeze, volume: 0.35)
+            case let .groundRepaired(indices):
+                repairGround(indices)
+                sound.play(.heal, volume: 0.6)
+            case let .cannonDamaged(position):
+                flare(at: point(position), color: .orange, size: 30, duration: 0.08)
+            case let .cannonDestroyed(position, _):
+                let p = point(position)
+                explosion(at: p, radius: 60, color: .orange)
+                flare(at: p, color: .white, size: 140, duration: 0.18)
+                burst(at: p, color: UIColor(white: 0.4, alpha: 1), count: 24, speed: 200, lifetime: 0.7, scale: 0.7)
+                addTrauma(0.45)
+                hitStop = max(hitStop, 0.07)
+                sound.play(.explosion)
+                haptics.impact(.heavy)
+            case let .swordStuck(position):
+                let p = point(position)
+                burst(at: p, color: UIColor(white: 0.85, alpha: 1), count: 12, speed: 150, lifetime: 0.35, scale: 0.4, angle: .pi / 2, spread: 1.4)
+                ring(at: p, color: Neon.magenta, from: 10, to: 50, duration: 0.25, width: 3)
+                addTrauma(0.15)
+                sound.play(.shield, volume: 0.5)
+            case let .swordStolen(position):
+                let p = point(position)
+                flare(at: p, color: Neon.magenta, size: 90, duration: 0.15)
+                ring(at: p, color: Neon.magenta, from: 10, to: 70, duration: 0.3, width: 4)
+                gearLabel("ESPADA ROUBADA!", color: Neon.magenta, at: CGPoint(x: min(max(p.x, 80), size.width - 80), y: p.y + 34))
+                sound.play(.fusion, volume: 0.6)
+                haptics.impact(.medium)
+            case let .affixBlock(position):
+                let p = point(position)
+                flare(at: p, color: Neon.gold, size: 36, duration: 0.1)
+                burst(at: p, color: Neon.gold, count: 5, speed: 90, lifetime: 0.2, scale: 0.3)
+                sound.play(.shield, volume: 0.5)
+            case let .affixReflect(position):
+                let p = point(position)
+                ring(at: p, color: .white, from: 8, to: 46, duration: 0.22, width: 3)
+                flare(at: p, color: .white, size: 40, duration: 0.1)
+                sound.play(.shield, volume: 0.6)
+            case let .mirrorReflect(position):
+                let p = point(position)
+                flare(at: p, color: .white, size: 44, duration: 0.12)
+                ring(at: p, color: UltimateKind.mirror.tint, from: 6, to: 40, duration: 0.2, width: 2)
+                sound.play(.bounce, volume: 0.5)
+            case let .barrierBlock(position):
+                let p = point(position)
+                flare(at: p, color: UltimateKind.bulwark.tint, size: 34, duration: 0.1)
+                burst(at: p, color: UltimateKind.bulwark.tint, count: 5, speed: 90, lifetime: 0.25, scale: 0.3, angle: .pi / 2, spread: 1.2)
+                sound.play(.shield, volume: 0.4)
+            case let .prismSplit(position, type):
+                let p = point(position)
+                flare(at: p, color: type.uiColor, size: 44, duration: 0.12)
+                for color in [Neon.coral, Neon.gold, Neon.lime, Neon.cyan, Neon.magenta] {
+                    burst(at: p, color: color, count: 2, speed: 110, lifetime: 0.25, scale: 0.3)
+                }
+                sound.play(.zap, volume: 0.35)
+            case let .echoShot(position):
+                ring(at: point(position), color: Neon.cyan, from: 8, to: 34, duration: 0.18, width: 2)
+            case .spellCutIn:
+                sound.play(.bossAlarm)
+                haptics.notify(.warning)
+            case .pactSealed:
+                screenFlash(color: Neon.coral, alpha: 0.3)
+                sound.play(.bossAlarm, volume: 0.6)
+                haptics.notify(.warning)
             case .pulseReady:
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
                 let tint = engine.config.ultimate.tint
@@ -1617,8 +2060,16 @@ final class GameScene: SKScene {
                 burst(at: p, color: Neon.lime, count: 10, speed: 170, lifetime: 0.25, scale: 0.35, angle: -.pi / 2, spread: 1.6)
                 addTrauma(0.18)
                 haptics.impact(.light, intensity: 0.6)
-            case let .hydraWall(gapX):
-                hydraGapMarker(at: gapX)
+            case .hydraWarning:
+                sound.play(.bossAlarm, volume: 0.3)
+                haptics.impact(.light, intensity: 0.5)
+            case let .hydraStrike(position):
+                let p = point(position)
+                flare(at: p, color: Neon.lime, size: 70, duration: 0.16)
+                burst(at: p, color: Neon.lime, count: 14, speed: 220, lifetime: 0.3, scale: 0.4)
+                addTrauma(0.15)
+                sound.play(.enemyShot, volume: 0.7)
+                haptics.impact(.medium, intensity: 0.6)
             case let .bossCharge(position):
                 let p = point(position)
                 ring(at: p, color: Neon.coral, from: 60, to: 14, duration: 0.3, width: 3)
@@ -1785,39 +2236,6 @@ final class GameScene: SKScene {
             addTrauma(0.45)
             haptics.impact(.heavy)
             sound.play(.bossAlarm, volume: 0.5)
-        }
-    }
-
-    /// Lights the safe gap of the Hydra's curtain on the floor, so the dodge reads at a glance.
-    private func hydraGapMarker(at gapX: CGFloat) {
-        let y = groundTopY + 3
-        let glow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 120, height: 34))
-        glow.color = Neon.lime
-        glow.colorBlendFactor = 1
-        glow.blendMode = .add
-        glow.position = CGPoint(x: gapX, y: y)
-        glow.alpha = 0
-        fxLayer.addChild(glow)
-        glow.run(.sequence([
-            .fadeAlpha(to: 0.75, duration: 0.08),
-            .fadeAlpha(to: 0.35, duration: 0.25),
-            .fadeAlpha(to: 0.6, duration: 0.2),
-            .fadeOut(withDuration: 0.35),
-            .removeFromParent(),
-        ]))
-        for side: CGFloat in [-1, 1] {
-            let edge = SKSpriteNode(color: Neon.lime, size: CGSize(width: 2, height: 16))
-            edge.blendMode = .add
-            edge.anchorPoint = CGPoint(x: 0.5, y: 0)
-            edge.position = CGPoint(x: gapX + side * 46, y: y - 2)
-            edge.yScale = 0.1
-            fxLayer.addChild(edge)
-            edge.run(.sequence([
-                .scaleY(to: 1, duration: 0.1),
-                .wait(forDuration: 0.4),
-                .group([.fadeOut(withDuration: 0.3), .scaleY(to: 0.2, duration: 0.3)]),
-                .removeFromParent(),
-            ]))
         }
     }
 

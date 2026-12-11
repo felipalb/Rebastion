@@ -58,6 +58,8 @@ final class GameSession {
 
     func commitRun() {
         guard let stats = engine.finalStats, lastReward == nil else { return }
+        // Boss test runs (debug only) don't touch the profile or Game Center.
+        guard GameEngine.bossTest == nil else { return }
         lastReward = profile.record(stats)
         gameCenter.submitScores(stats)
     }
@@ -172,6 +174,9 @@ struct GameView: View {
         .animation(.easeOut(duration: 0.3), value: engine.canPulse)
         .overlay {
             BossIntroLayer(engine: engine)
+        }
+        .overlay {
+            SpellCutInLayer(engine: engine)
         }
         .overlay {
             switch engine.phase {

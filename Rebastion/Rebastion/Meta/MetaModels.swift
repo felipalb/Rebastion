@@ -64,6 +64,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
     case stasis
     case storm
     case swarm
+    case singularity
+    case mirror
+    case bulwark
+    case overclock
 
     var id: String { rawValue }
 
@@ -73,6 +77,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: "Estase"
         case .storm: "Tempestade"
         case .swarm: "Revoada"
+        case .singularity: "Singularidade"
+        case .mirror: "Espelho"
+        case .bulwark: "Muralha"
+        case .overclock: "Sobrecarga Temporal"
         }
     }
 
@@ -82,6 +90,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: "Congela todos os inimigos por 4s e apaga os tiros inimigos. Chefes ficam apenas lentos."
         case .storm: "Três raios caem sobre cada inimigo da tela. A mais forte contra chefes."
         case .swarm: "Dispara uma revoada de 24 tiros perfurantes na direção da sua mira."
+        case .singularity: "Abre um buraco negro na mira por 3s: suga inimigos e tiros, depois explode."
+        case .mirror: "Por 4s, todo tiro que te acertaria volta como bola teleguiada."
+        case .bulwark: "Reconstrói o chão quebrado e ergue uma barreira que bloqueia tiros por 6s."
+        case .overclock: "Câmera lenta em tudo, menos nos seus tiros, por 5s. Lançamento 3x mais rápido."
         }
     }
 
@@ -91,6 +103,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: "hourglass"
         case .storm: "cloud.bolt.fill"
         case .swarm: "circle.hexagongrid.fill"
+        case .singularity: "circle.dotted.circle"
+        case .mirror: "rectangle.on.rectangle.angled"
+        case .bulwark: "building.columns.fill"
+        case .overclock: "gauge.with.dots.needle.100percent"
         }
     }
 
@@ -100,6 +116,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: 500
         case .storm: 750
         case .swarm: 1000
+        case .bulwark: 900
+        case .mirror: 1200
+        case .overclock: 1400
+        case .singularity: 1600
         }
     }
 
@@ -109,6 +129,10 @@ enum UltimateKind: String, CaseIterable, Codable, Identifiable {
         case .stasis: UIColor(red: 0.6, green: 0.92, blue: 1, alpha: 1)
         case .storm: Neon.gold
         case .swarm: Neon.heroOrange
+        case .singularity: UIColor(red: 0.62, green: 0.4, blue: 1, alpha: 1)
+        case .mirror: UIColor(red: 0.85, green: 0.92, blue: 1, alpha: 1)
+        case .bulwark: UIColor(red: 0.35, green: 1, blue: 0.7, alpha: 1)
+        case .overclock: UIColor(red: 1, green: 0.4, blue: 0.75, alpha: 1)
         }
     }
 

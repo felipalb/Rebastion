@@ -312,7 +312,7 @@ final class EnemyNode: SKNode {
 
         guard !rig.isHidden else { return }
         let offsets = hydra.heads.map { CGPoint(x: $0.x - enemy.position.x, y: -($0.y - enemy.position.y)) }
-        rig.update(offsets: offsets, poses: hydra.poses, dt: dt)
+        rig.update(offsets: offsets, poses: hydra.poses, headings: hydra.headings, dt: dt)
     }
 
     // MARK: Boss charge
@@ -704,14 +704,12 @@ final class EnemyNode: SKNode {
     }
 }
 
-/// The split Hydra: its exposed core plus three independent snakes, each with its own animator.
-/// Lives as a child of the boss node, so offsets are relative to the core.
+/// The split Hydra: three independent snakes, each with its own animator. The nest (the joined
+/// body) stays out of sight until they gather back. Lives as a child of the boss node, so offsets
+/// are relative to the boss position.
 final class HydraRig: SKNode {
     private static let bases = ["SpriteBossHydraSnakeLeft", "SpriteBossHydraSnakeCenter", "SpriteBossHydraSnakeRight"]
 
-    private let core: SKSpriteNode
-    private let coreGlow: SKSpriteNode
-    private let coreAnimator: FrameAnimator
     private var snakes: [SKSpriteNode] = []
     private var flashes: [SKSpriteNode] = []
     private var animators: [FrameAnimator] = []
@@ -720,25 +718,12 @@ final class HydraRig: SKNode {
     private var hurtTime: [Double] = [0, 0, 0]
     private var afterimageTimer: [Double] = [0, 0, 0]
     private var lastOffsets: [CGPoint] = []
-    private var time = 0.0
     private let accent: UIColor
 
     init(side: CGFloat, accent: UIColor) {
         self.accent = accent
-        core = SKSpriteNode(color: .clear, size: CGSize(width: side * 0.95, height: side * 0.95))
-        core.anchorPoint = CGPoint(x: 0.5, y: 0.45)
-        coreGlow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side * 0.8, height: side * 0.8))
-        coreAnimator = FrameAnimator(sprite: core)
         super.init()
         isHidden = true
-
-        coreGlow.color = Neon.lime
-        coreGlow.colorBlendFactor = 1
-        coreGlow.blendMode = .add
-        coreGlow.alpha = 0.5
-        coreGlow.zPosition = -0.2
-        addChild(coreGlow)
-        addChild(core)
 
         let snakeSide = side * 1.1
         for (index, base) in Self.bases.enumerated() {
@@ -770,7 +755,6 @@ final class HydraRig: SKNode {
         guard isHidden else { return }
         isHidden = false
         shownPoses = [nil, nil, nil]
-        coreAnimator.play("core", frames: SpriteAnimations.frames("SpriteBossHydra", "Core"), fps: 6, playback: .loop)
         lastOffsets = []
         guard burst else { return }
         // The snakes tear loose with a flash at each neck.
@@ -783,24 +767,21 @@ final class HydraRig: SKNode {
         isHidden = true
     }
 
-    func update(offsets: [CGPoint], poses: [HydraState.HeadPose], dt: Double) {
-        time += dt
-        // The core throbs; brighter when a snake is mid-strike.
-        let striking = poses.contains(.strike) || poses.contains(.dash)
-        let pulse = CGFloat(0.5 + 0.5 * sin(time * (striking ? 9 : 4)))
-        coreGlow.alpha = 0.3 + 0.35 * pulse
-        coreGlow.setScale(1 + 0.12 * pulse)
-        core.position = CGPoint(x: 0, y: CGFloat(sin(time * 1.6)) * 3)
-        coreAnimator.update(dt)
-
+    /// `headings` turn each snake to face where it is going (0 = facing down, as drawn).
+    func update(offsets: [CGPoint], poses: [HydraState.HeadPose], headings: [Double], dt: Double) {
         for i in 0..<min(3, offsets.count) {
             let snake = snakes[i]
             let previous = lastOffsets.count == 3 ? lastOffsets[i] : offsets[i]
             snake.position = offsets[i]
-            // Lean into the direction of travel; whip harder on a dash.
+            // Face the way it's slithering (off the arena, or across it in a lunge); otherwise
+            // just lean into the direction of travel.
             let vx = dt > 0 ? (offsets[i].x - previous.x) / CGFloat(dt) : 0
             let lean = max(-0.35, min(0.35, -vx / 900))
-            snake.zRotation += (lean - snake.zRotation) * CGFloat(min(1, dt * 10))
+            let heading = i < headings.count ? CGFloat(headings[i]) : 0
+            let turning = abs(heading) > 0.001
+            let goal = turning ? heading : lean
+            let delta = atan2(sin(goal - snake.zRotation), cos(goal - snake.zRotation))
+            snake.zRotation += delta * CGFloat(min(1, dt * (turning ? 18 : 10)))
 
             hurtCooldown[i] -= dt
             hurtTime[i] -= dt
@@ -818,28 +799,18 @@ final class HydraRig: SKNode {
         lastOffsets = offsets
     }
 
-    /// `point` is in this rig's space; the nearest snake recoils (or the core, when it is closest).
+    /// `point` is in this rig's space; the nearest snake recoils.
     func takeHit(at point: CGPoint?, critical: Bool) {
         var target = 1
-        var coreHit = false
         if let point {
-            var best = hypot(point.x - core.position.x, point.y - core.position.y) * 1.2
-            coreHit = true
+            var best = CGFloat.infinity
             for (i, snake) in snakes.enumerated() {
                 let d = hypot(point.x - snake.position.x, point.y - snake.position.y)
                 if d < best {
                     best = d
                     target = i
-                    coreHit = false
                 }
             }
-        }
-        if coreHit {
-            core.removeAction(forKey: "flinch")
-            core.setScale(1)
-            core.run(.sequence([.scale(to: critical ? 0.86 : 0.92, duration: 0.04), .scale(to: 1, duration: 0.12)]), withKey: "flinch")
-            coreGlow.alpha = 1
-            return
         }
         let flash = flashes[target]
         flash.removeAllActions()
@@ -852,7 +823,7 @@ final class HydraRig: SKNode {
         animators[target].play("hurt", frames: SpriteAnimations.frames(Self.bases[target], "Hit"), fps: 18, playback: .once, fade: 0.03)
     }
 
-    /// Phase change while split: every snake and the core flare at once.
+    /// Phase change while split: every snake flares at once.
     func flashAll() {
         for flash in flashes {
             flash.removeAllActions()
@@ -860,7 +831,6 @@ final class HydraRig: SKNode {
             flash.run(.fadeOut(withDuration: 0.35))
         }
         for snake in snakes { burst(at: snake.position, scale: 1) }
-        burst(at: .zero, scale: 1.4)
     }
 
     func burst(at point: CGPoint, scale: CGFloat) {
@@ -933,6 +903,99 @@ final class HydraRig: SKNode {
     }
 }
 
+/// Warns where a hidden Hydra snake is about to burst in: a blinking "!" on the arena edge, a
+/// glow at the breach and a dashed lane (with a faint band as wide as the bite) along the line the
+/// lunge will take. Lime while the aim still follows the hero, coral once it has locked in.
+/// Lives in the scene's fx layer, in scene coordinates.
+final class HydraAlertNode: SKNode {
+    private static let laneLength: CGFloat = 1600
+    private static let badgeFrames = (1...4).map { SKTexture(imageNamed: String(format: "SpriteAlertExclamation_%02d", $0)) }
+
+    private let lane = SKShapeNode()
+    private let band: SKSpriteNode
+    private let breach = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 96, height: 96))
+    private let badge = SKSpriteNode(texture: HydraAlertNode.badgeFrames.first, size: CGSize(width: 52, height: 52))
+    private var locked = false
+    private var time = 0.0
+
+    /// `biteWidth` is how wide the lunge's path is where it can catch the hero.
+    init(biteWidth: CGFloat) {
+        band = SKSpriteNode(color: .white, size: CGSize(width: biteWidth, height: Self.laneLength))
+        super.init()
+        zPosition = 2
+
+        band.anchorPoint = CGPoint(x: 0.5, y: 1)
+        band.colorBlendFactor = 1
+        band.blendMode = .add
+        band.alpha = 0
+        addChild(band)
+
+        let path = CGMutablePath()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 0, y: -Self.laneLength))
+        lane.path = path.copy(dashingWithPhase: 0, lengths: [16, 11])
+        lane.lineWidth = 3
+        lane.lineCap = .round
+        lane.glowWidth = 2
+        lane.alpha = 0
+        addChild(lane)
+
+        breach.colorBlendFactor = 1
+        breach.blendMode = .add
+        breach.alpha = 0
+        addChild(breach)
+
+        badge.zPosition = 1
+        badge.setScale(0.2)
+        badge.run(.repeatForever(.animate(with: Self.badgeFrames, timePerFrame: 0.09)))
+        badge.run(.sequence([.scale(to: 1.3, duration: 0.1), .scale(to: 0.95, duration: 0.07), .scale(to: 1, duration: 0.06)]), withKey: "pop")
+        addChild(badge)
+        apply(color: Neon.lime)
+    }
+
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) { fatalError() }
+
+    /// `heading` is the lunge direction (0 = straight down the screen, positive toward +x).
+    func update(edge: CGPoint, heading: CGFloat, badgeAt badgePoint: CGPoint, progress: Double, locked isLocked: Bool, dt: Double) {
+        time += dt
+        for node in [lane, band] as [SKNode] {
+            node.position = edge
+            node.zRotation = heading
+        }
+        breach.position = edge
+        badge.position = badgePoint
+
+        if isLocked, !locked {
+            locked = true
+            apply(color: Neon.coral)
+            badge.removeAction(forKey: "pop")
+            badge.setScale(1.35)
+            badge.run(.scale(to: 1.1, duration: 0.08), withKey: "pop")
+        }
+        let p = CGFloat(progress)
+        // Blinks faster and faster as the bite gets closer.
+        let blink = CGFloat(0.5 + 0.5 * sin(time * (locked ? 34 : 10 + 16 * progress)))
+        lane.alpha = locked ? 0.55 + 0.4 * blink : 0.2 + 0.35 * p
+        band.alpha = locked ? 0.1 + 0.08 * blink : 0.03 + 0.06 * p
+        breach.alpha = 0.35 + 0.45 * blink
+        breach.setScale(0.8 + 0.35 * p + 0.15 * blink)
+        badge.alpha = locked ? 0.6 + 0.4 * blink : 1
+    }
+
+    /// The snake is out: flash and fade away.
+    func dismiss() {
+        removeAllActions()
+        run(.sequence([.fadeOut(withDuration: 0.14), .removeFromParent()]))
+    }
+
+    private func apply(color: UIColor) {
+        lane.strokeColor = color
+        band.color = color
+        breach.color = color
+    }
+}
+
 /// Player shot: its type's animated art over a tinted glow, stretched along its velocity, squashing on impacts.
 final class BallNode: SKNode {
     private(set) var ballID = 0
@@ -948,7 +1011,12 @@ final class BallNode: SKNode {
     /// Heated by a ricochet: glows red and throbs so the hero sees it coming back.
     private(set) var isHot = false
     private var hotTime = 0.0
-    private var radius: CGFloat = 7
+    private(set) var radius: CGFloat = 7
+    /// Carrying a stolen Seraph sword.
+    private var hasSword = false
+    /// A stuck mine blinking toward its blast.
+    private var arming = false
+    private var armTime = 0.0
     static let hotColor = UIColor(red: 1, green: 0.22, blue: 0.12, alpha: 1)
 
     override init() {
@@ -998,6 +1066,18 @@ final class BallNode: SKNode {
         applyTint()
     }
 
+    func setSword(_ on: Bool) {
+        guard on != hasSword else { return }
+        hasSword = on
+        applyTint()
+    }
+
+    func setArming(_ on: Bool) {
+        guard on != arming else { return }
+        arming = on
+        armTime = 0
+    }
+
     func setHot(_ hot: Bool) {
         guard hot != isHot else { return }
         isHot = hot
@@ -1006,12 +1086,14 @@ final class BallNode: SKNode {
     }
 
     private func applyTint() {
-        let color = isHot ? Self.hotColor : type.uiColor
+        let color = isHot ? Self.hotColor : (hasSword ? Neon.magenta : type.uiColor)
+        let big = isHot || hasSword
         glow.color = color
-        glow.size = CGSize(width: radius * (isHot ? 6 : 4), height: radius * (isHot ? 6 : 4))
-        glow.alpha = isHot ? 0.9 : 0.6
-        shot.color = Self.hotColor
-        shot.colorBlendFactor = isHot ? 0.7 : 0
+        glow.size = CGSize(width: radius * (big ? 6 : 4), height: radius * (big ? 6 : 4))
+        glow.alpha = big ? 0.9 : 0.6
+        // New balls borrow another shot's art; a tint in their own color sets them apart.
+        shot.color = isHot ? Self.hotColor : (hasSword ? Neon.magenta : type.uiColor)
+        shot.colorBlendFactor = isHot ? 0.7 : (hasSword ? 0.45 : (type.tintsArt ? 0.55 : 0))
         // Every shot leaves a trail: the basic one a thin cyan streak, attribute shots a fuller
         // one in their own cool hue (fusions the richest), and heated ricochets a red warning.
         trail.particleColor = isHot ? Self.hotColor : type.trailColor
@@ -1047,6 +1129,9 @@ final class BallNode: SKNode {
         if isHot {
             hotTime += dt
             throb = 1 + 0.25 * CGFloat(sin(hotTime * 18))
+        } else if arming {
+            armTime += dt
+            throb = 1 + 0.45 * CGFloat(abs(sin(armTime * (10 + 14 * armTime))))
         }
         glow.setScale(pop * throb)
     }

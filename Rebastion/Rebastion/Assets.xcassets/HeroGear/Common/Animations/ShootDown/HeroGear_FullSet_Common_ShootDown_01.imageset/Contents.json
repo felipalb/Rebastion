@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "HeroGear_FullSet_Common_ShootDown_01.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

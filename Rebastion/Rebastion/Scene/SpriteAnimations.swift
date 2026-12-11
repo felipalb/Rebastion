@@ -58,9 +58,9 @@ enum SpriteAnimations {
         }
     }
 
-    /// The Hydra's split form: its core, the split frames and the three snakes.
+    /// The Hydra's split form: the split frames and the three snakes.
     static func enqueueHydra() {
-        enqueue("SpriteBossHydra", actions: ["Split", "Core"])
+        enqueue("SpriteBossHydra", actions: ["Split"])
         for side in ["Left", "Center", "Right"] {
             enqueue("SpriteBossHydraSnake\(side)", actions: ["Idle", "Move", "Dash", "Attack", "Hit"])
         }
