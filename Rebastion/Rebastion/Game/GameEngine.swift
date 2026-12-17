@@ -451,6 +451,8 @@ final class GameEngine {
     @ObservationIgnored private var hurtThisWave = false
     @ObservationIgnored private var introducedShots: Set<BulletKind> = []
     @ObservationIgnored private var introducedTricks: Set<String> = []
+    /// Whether this run already showed the "NOVO INIMIGO" banner for the shielded enemy.
+    @ObservationIgnored private var shieldedIntroduced = false
     @ObservationIgnored private var announcedTier = 1
     @ObservationIgnored private var hotBallsAnnounced = false
     @ObservationIgnored private(set) var vortices: [Vortex] = []
@@ -698,6 +700,7 @@ final class GameEngine {
         hurtThisWave = false
         introducedShots = []
         introducedTricks = []
+        shieldedIntroduced = false
         announcedTier = 1
         hotBallsAnnounced = false
         stats = RunStats()
@@ -3199,9 +3202,20 @@ final class GameEngine {
     }
 
     private func updateBanner(_ dt: Double) {
-        guard banner != nil else { return }
+        guard banner != nil else {
+            introduceShieldedIfNeeded()
+            return
+        }
         bannerTimer -= dt
         if bannerTimer <= 0 { banner = nil }
+    }
+
+    /// The first shielded enemy of the run gets its own banner, as new shots do. It waits for a
+    /// free banner slot, so it never cuts the "ONDA N" banner (and its modifier seal) short.
+    private func introduceShieldedIfNeeded() {
+        guard !shieldedIntroduced, enemies.contains(where: { $0.kind == .shielded }) else { return }
+        shieldedIntroduced = true
+        showBanner(title: "NOVO INIMIGO", subtitle: "ESCUDO EMBAIXO: ACERTE POR CIMA!", style: .boss, duration: 2.6)
     }
 
     private func updateRunIntro(_ dt: Double) {
