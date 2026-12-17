@@ -2542,7 +2542,7 @@ final class GameEngine {
         events.append(.ballHeated(ball.position))
         if !hotBallsAnnounced {
             hotBallsAnnounced = true
-            showBanner(title: "RICOCHETE EM BRASA", subtitle: "Balas vermelhas ferem você na volta", style: .boss, duration: 2.6)
+            showBanner(title: "RICOCHETE EM BRASA", subtitle: "Saia da marca vermelha no chão!", style: .boss, duration: 2.6)
         }
     }
 
