@@ -576,7 +576,11 @@ final class GameEngine {
     /// saturates around there (upgrades run out), so the steeper rate would turn the late run
     /// into a cliff where each wave is ~20% harder with nothing to answer it.
     private var healthScale: Double {
-        let modifierScale = waveModifier == .armored ? 1.55 : 1
+        let modifierScale = switch waveModifier {
+        case .armored: Self.armoredHealth
+        case .frenzy: Self.frenzyHealth
+        default: 1.0
+        }
         let early = min(threat, Self.lateThreat) - 1
         let late = max(0, threat - Self.lateThreat)
         return pow(1.17, early) * pow(1.11, late) * modifierScale * mods.enemyHealth
@@ -584,9 +588,23 @@ final class GameEngine {
     static let lateThreat = 25.0
 
     private var descentSpeed: CGFloat {
-        let frenzy: CGFloat = waveModifier == .frenzy ? 1.55 : 1
-        return (30 + 2.2 * CGFloat(min(threat, 40))) * frenzy * CGFloat(max(0.3, 1 - mods.chill)) * mods.enemySpeed
+        let modifierScale: CGFloat = switch waveModifier {
+        case .frenzy: Self.frenzySpeed
+        case .armored: Self.armoredSpeed
+        default: 1
+        }
+        return (30 + 2.2 * CGFloat(min(threat, 40))) * modifierScale * CGFloat(max(0.3, 1 - mods.chill)) * mods.enemySpeed
     }
+
+    /// Wave modifiers change how a wave plays, not how much it asks: what one side adds, the
+    /// other gives a little back. Escape pressure goes with health × speed (more to chew through,
+    /// less time to do it). It was 1.55 for both (frenzy only sped up, armored only toughened),
+    /// and those waves cost 2–5× the lives of a standard one. Now 1.35 × 0.85 ≈ 1.15: Frenesi is
+    /// fast and fragile, Blindados tough and heavy.
+    static let frenzySpeed: CGFloat = 1.35
+    static let frenzyHealth = 0.85
+    static let armoredHealth = 1.35
+    static let armoredSpeed: CGFloat = 0.85
 
     /// Tier of the enemies' signature shots (`ShotTrick`): 1 from the start, then 2 and 3 as
     /// the threat climbs. It follows the threat both ways, so a struggling player sees it ease.
@@ -727,6 +745,9 @@ final class GameEngine {
             #if DEBUG
             debugDamage = [:]
             debugRunClock = 0
+            debugSpawns = [:]
+            debugEscapes = [:]
+            debugWaveEscapes = (0, 0)
             if let first = Self.waveTest {
                 debugStartAtWave(first)
                 return
@@ -1057,6 +1078,11 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugFastForwarding = false
     @ObservationIgnored fileprivate var debugRunClock = 0.0
     @ObservationIgnored fileprivate var debugPeak = DebugPeak()
+    /// `-autoPlay` report: enemies spawned and escaped this run, by kind (elites apart).
+    @ObservationIgnored fileprivate var debugSpawns: [String: Int] = [:]
+    @ObservationIgnored fileprivate var debugEscapes: [String: Int] = [:]
+    /// Escapes in the current wave: all of them, and the ones that cost a life.
+    @ObservationIgnored fileprivate var debugWaveEscapes = (all: 0, costly: 0)
     #endif
 
     // MARK: Update loop
@@ -1205,6 +1231,9 @@ final class GameEngine {
         } else {
             let roll = rng.range(0...1.0)
             waveModifier = roll < 0.5 ? .standard : (roll < 0.67 ? .frenzy : (roll < 0.84 ? .armored : .swarm))
+            #if DEBUG
+            if let forced = Self.forcedModifier { waveModifier = forced }
+            #endif
         }
         if isBossWave {
             bossPending = true
@@ -1319,6 +1348,9 @@ final class GameEngine {
             enemy.attackTimer = rng.range(1.5...3.5)
         }
         enemies.append(enemy)
+        #if DEBUG
+        debugSpawns[debugKindKey(enemy), default: 0] += 1
+        #endif
         return enemy.id
     }
 
@@ -1413,6 +1445,9 @@ final class GameEngine {
                 if let enemy = enemies.first(where: { $0.id == id }) {
                     events.append(.enemyEscaped(enemy.position, costLife: lost > 0 && order == 0))
                     brokenGround.insert(groundSegment(forX: enemy.position.x))
+                    #if DEBUG
+                    debugNoteEscape(enemy, costLife: lost > 0 && order == 0)
+                    #endif
                 }
             }
             enemies.removeAll { escaped.contains($0.id) }
@@ -3828,6 +3863,8 @@ extension GameEngine {
     /// screen fills up and picks upgrades, then logs every wave and the run's end to stdout as
     /// `[AUTOPLAY] …`. Pairs with `-autoStart YES`; runs it plays aren't recorded.
     static let autoPlay = UserDefaults.standard.bool(forKey: "autoPlay")
+    /// `-autoPact YES`: the autopilot accepts the first pact offered instead of refusing.
+    static let autoPact = UserDefaults.standard.bool(forKey: "autoPact")
     /// `-waveTest N`: the run starts on wave N, with N−1 level-ups and one boss chest per boss
     /// skipped already taken, as a stand-in build.
     static let waveTest: Int? = {
@@ -3837,6 +3874,12 @@ extension GameEngine {
     /// `-simSpeed N` (1…8): engine steps per frame, to play a long run in a few minutes.
     static let simSpeed = min(8, max(1, UserDefaults.standard.integer(forKey: "simSpeed")))
     /// `-seed N`: a fixed run seed, to replay the same scenario before and after a change.
+    /// `-forceModifier frenzy` (or standard, armored, swarm): every non-boss wave after the first
+    /// gets that modifier, to compare one kind of wave against another on the same build.
+    static let forcedModifier: WaveModifier? = {
+        guard let name = UserDefaults.standard.string(forKey: "forceModifier")?.lowercased() else { return nil }
+        return WaveModifier.allCases.first { "\($0)" == name }
+    }()
     static let debugSeed: UInt64? = {
         let seed = UserDefaults.standard.integer(forKey: "seed")
         return seed > 0 ? UInt64(seed) : nil
@@ -3873,6 +3916,27 @@ extension GameEngine {
         startWave(number)
     }
 
+    fileprivate func debugKindKey(_ enemy: Enemy) -> String {
+        "\(enemy.kind)\(enemy.isElite ? "*" : "")"
+    }
+
+    /// One line per escape: what got through, how hurt it was, how far from the hero and how
+    /// busy the screen and the ball rack were.
+    fileprivate func debugNoteEscape(_ enemy: Enemy, costLife: Bool) {
+        debugEscapes[debugKindKey(enemy), default: 0] += 1
+        debugWaveEscapes.all += 1
+        if costLife { debugWaveEscapes.costly += 1 }
+        guard Self.autoPlay else { return }
+        let hp = Int((100 * enemy.health / max(1, enemy.maxHealth)).rounded())
+        let gap = Int(abs(enemy.position.x - heroX))
+        debugLog("escape: \(debugKindKey(enemy))\(enemy.affix.map { " \($0)" } ?? "") · \(costLife ? "custou" : "grátis") · vida \(hp)% · vel \(Int(enemy.speed)) · dx \(gap) · inimigos \(enemies.count) · bolas no ar \(balls.count(where: { !$0.isTemporary })) · munição \(ammo.count) · onda \(wave) \(waveModifier)")
+    }
+
+    private var debugEscapeSummary: String {
+        let keys = Set(debugSpawns.keys).union(debugEscapes.keys).sorted()
+        return keys.map { "\($0) \(debugEscapes[$0] ?? 0)/\(debugSpawns[$0] ?? 0)" }.joined(separator: ", ")
+    }
+
     private var debugDamageSummary: String {
         let parts = DebugDamageSource.allCases.compactMap { source in
             debugDamage[source].map { "\(source.rawValue) \($0)" }
@@ -3886,15 +3950,17 @@ extension GameEngine {
     fileprivate func debugLogWave() {
         guard Self.autoPlay else { return }
         if wave > 1 {
-            debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets)")
+            debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
         }
         debugPeak = DebugPeak()
-        debugLog("onda \(wave)\(isBossWave ? " CHEFE" : "") \(waveModifier) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · vidas \(lives) · nível \(level) · t \(Int(debugRunClock))s · aquecer \(Int((ricochetHeatChance * 100).rounded()))% teto \(maxHotBalls) · perdas: \(debugDamageSummary)")
+        debugWaveEscapes = (0, 0)
+        debugLog("onda \(wave)\(isBossWave ? " CHEFE" : "") \(waveModifier) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · vidas \(lives) · nível \(level) · t \(Int(debugRunClock))s · aquecer \(Int((ricochetHeatChance * 100).rounded()))% teto \(maxHotBalls) · vel. inimiga x\(String(format: "%.2f", Double(mods.enemySpeed))) · pactos [\(pactCurses.map { "\($0)" }.joined(separator: ","))] · perdas: \(debugDamageSummary)")
     }
 
     fileprivate func debugLogRunEnd() {
         guard Self.autoPlay else { return }
-        debugLog("  pico da última onda: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets)")
+        debugLog("  pico da última onda: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
+        debugLog("escapes/spawns por tipo: \(debugEscapeSummary)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
@@ -3926,6 +3992,11 @@ extension GameEngine {
             case .passive: 3
             case .pact, .refusePact: 4
             }
+        }
+        // At the pact altar it walks away: a blind pick stacked Swift Horde up to x1.73 enemy
+        // speed and muddied every escape count. `-autoPact YES` takes the first pact instead.
+        if upgradeChoices.allSatisfy(\.isPact) {
+            return Self.autoPact ? upgradeChoices.first : upgradeChoices.first { if case .refusePact = $0 { true } else { false } }
         }
         return upgradeChoices.filter { !$0.isPact }.min { rank($0) < rank($1) }
     }
