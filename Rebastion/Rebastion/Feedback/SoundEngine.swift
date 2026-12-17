@@ -17,13 +17,49 @@ final class SoundEngine {
             default: 0.05
             }
         }
+
+        /// Random pitch spread (± fraction) on every play, so a stream of the same event never
+        /// sounds machine-gunned. Musical cues (arpeggios, combo stings) stay in tune.
+        var pitchJitter: Float {
+            switch self {
+            case .bounce, .launch, .kill, .hit, .gem, .enemyShot: 0.04
+            case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill: 0.025
+            default: 0
+            }
+        }
+
+        /// Most voices this sound may hold at once. Past it the oldest copy is cut, so chains of
+        /// hits stay crisp instead of stacking into a clipping wall.
+        var maxVoices: Int {
+            switch self {
+            case .hit, .gem: 4
+            case .bounce, .launch, .kill, .enemyShot, .zap, .explosion: 3
+            default: 2
+            }
+        }
+
+        /// Sounds built with several timbres, one picked at random on each play.
+        var picksRandomVariant: Bool { self == .kill || self == .bounce }
     }
 
     var isEnabled = true
 
     private let engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = []
-    private var nextPlayer = 0
+    /// One varispeed per voice: shifts pitch per play (jitter, combo steps) at no synthesis cost.
+    private var pitchUnits: [AVAudioUnitVarispeed] = []
+    /// Which sound each voice is playing and when it ends, for voice caps and voice stealing.
+    private var voiceSound: [Sound?] = []
+    private var voiceEnds: [CFTimeInterval] = []
+    /// Every effect sums into this bus, then through a peak limiter, so stacked hits never clip.
+    private let sfxBus = AVAudioMixerNode()
+    private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0,
+        componentFlagsMask: 0
+    ))
     private var buffers: [Sound: [AVAudioPCMBuffer]] = [:]
     private var lastPlayed: [Sound: CFTimeInterval] = [:]
     private let sampleRate = 44_100.0
@@ -36,12 +72,22 @@ final class SoundEngine {
         try? session.setCategory(.ambient, options: [.mixWithOthers])
         try? session.setActive(true)
 
-        for _ in 0..<10 {
+        engine.attach(sfxBus)
+        engine.attach(limiter)
+        engine.connect(sfxBus, to: limiter, format: format)
+        engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        for _ in 0..<Self.voiceCount {
             let player = AVAudioPlayerNode()
+            let pitch = AVAudioUnitVarispeed()
             engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.attach(pitch)
+            engine.connect(player, to: pitch, format: format)
+            engine.connect(pitch, to: sfxBus, format: format)
             players.append(player)
+            pitchUnits.append(pitch)
         }
+        voiceSound = Array(repeating: nil, count: Self.voiceCount)
+        voiceEnds = Array(repeating: 0, count: Self.voiceCount)
         engine.mainMixerNode.outputVolume = 0.8
         buildBuffers()
         startEngine()
@@ -55,7 +101,10 @@ final class SoundEngine {
         }
     }
 
-    func play(_ sound: Sound, variant: Int = 0, volume: Float = 1) {
+    private static let voiceCount = 12
+
+    /// - Parameter pitch: playback rate on top of the sound's own jitter (2 = an octave up).
+    func play(_ sound: Sound, variant: Int = 0, volume: Float = 1, pitch: Float = 1) {
         guard isEnabled, let variants = buffers[sound], !variants.isEmpty else { return }
         let now = CACurrentMediaTime()
         if let last = lastPlayed[sound], now - last < sound.minInterval { return }
@@ -63,12 +112,31 @@ final class SoundEngine {
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
 
-        let buffer = variants[min(max(variant, 0), variants.count - 1)]
-        let player = players[nextPlayer]
-        nextPlayer = (nextPlayer + 1) % players.count
-        player.volume = volume
+        let index = sound.picksRandomVariant ? Int.random(in: 0..<variants.count) : min(max(variant, 0), variants.count - 1)
+        let buffer = variants[index]
+        let jitter = sound.pitchJitter
+        let rate = max(0.25, min(4, pitch * (1 + Float.random(in: -jitter...jitter))))
+        let voice = pickVoice(for: sound, now: now)
+        let player = players[voice]
+        pitchUnits[voice].rate = rate
+        // Frequent sounds also wobble a little in level; the ear reads that as "alive".
+        player.volume = volume * (jitter > 0 ? Float.random(in: 0.9...1) : 1)
         player.scheduleBuffer(buffer, at: nil, options: .interrupts)
         if !player.isPlaying { player.play() }
+        voiceSound[voice] = sound
+        voiceEnds[voice] = now + Double(buffer.frameLength) / sampleRate / Double(rate)
+    }
+
+    /// At its voice cap a sound replaces its own oldest copy; otherwise it takes a free voice,
+    /// or steals the one closest to finishing so long cues (boss, game over) are never cut short.
+    private func pickVoice(for sound: Sound, now: CFTimeInterval) -> Int {
+        let active = voiceEnds.indices.filter { voiceEnds[$0] > now }
+        let same = active.filter { voiceSound[$0] == sound }
+        if same.count >= sound.maxVoices, let oldest = same.min(by: { voiceEnds[$0] < voiceEnds[$1] }) {
+            return oldest
+        }
+        if let free = voiceEnds.indices.first(where: { voiceEnds[$0] <= now }) { return free }
+        return voiceEnds.indices.min(by: { voiceEnds[$0] < voiceEnds[$1] }) ?? 0
     }
 
     private func startEngine() {
@@ -85,13 +153,29 @@ final class SoundEngine {
 
     private func buildBuffers() {
         buffers[.launch] = [tone(0.05, from: 900, to: 1400, wave: .sine, gain: 0.16)]
-        buffers[.bounce] = [tone(0.04, from: 560, to: 520, wave: .triangle, gain: 0.12)]
+        // Wall knock: short woody "tok" (click + falling sine), two timbres so long rallies breathe.
+        buffers[.bounce] = [(620.0, 0.12), (760.0, 0.1)].map { f, peak in
+            normalized(mix([
+                noise(0.012, gain: 0.5, cutoff: 0.9),
+                tone(0.05, from: f, to: f * 0.72, wave: .sine, gain: 0.5),
+                tone(0.03, from: f * 2.4, to: f * 1.9, wave: .triangle, gain: 0.12),
+            ]), peak: peak)
+        }
         buffers[.hit] = (0..<12).map { i in
             let f = 330 * pow(2, Double(i) / 12)
             return mix([tone(0.07, from: f, to: f * 0.8, wave: .triangle, gain: 0.32), noise(0.03, gain: 0.12, cutoff: 0.5)])
         }
         buffers[.crit] = [mix([tone(0.12, from: 880, to: 1500, wave: .square, gain: 0.16), noise(0.06, gain: 0.2, cutoff: 0.7)])]
-        buffers[.kill] = [mix([tone(0.16, from: 620, to: 180, wave: .sine, gain: 0.35), noise(0.12, gain: 0.25, cutoff: 0.25)])]
+        // Kill "pop": bright transient, a falling body thump and a dusty tail. Three timbres,
+        // plus per-play jitter and combo pitch steps, so a cleared wave never repeats one sample.
+        buffers[.kill] = [(560.0, 0.25), (500.0, 0.2), (640.0, 0.3)].map { f, cutoff in
+            normalized(mix([
+                noise(0.008, gain: 0.7, cutoff: 0.95),
+                tone(0.17, from: f, to: f * 0.3, wave: .sine, gain: 0.45),
+                tone(0.09, from: f * 1.5, to: f * 0.6, wave: .triangle, gain: 0.16),
+                noise(0.14, gain: 0.3, cutoff: cutoff),
+            ]), peak: 0.42)
+        }
         buffers[.eliteKill] = [mix([tone(0.38, from: 320, to: 60, wave: .sine, gain: 0.5), noise(0.3, gain: 0.35, cutoff: 0.15)])]
         buffers[.gem] = (0..<12).map { i in
             let f = 1100 * pow(2, Double(i) / 12)
@@ -226,6 +310,14 @@ final class SoundEngine {
             for (i, s) in part.enumerated() { out[i] += s }
         }
         return makeBuffer(out.map { max(-1, min(1, $0)) })
+    }
+
+    /// Scales a buffer so its loudest sample sits at `peak`, keeping new layers level-matched.
+    private func normalized(_ buffer: AVAudioPCMBuffer, peak: Float) -> AVAudioPCMBuffer {
+        let input = samples(buffer)
+        let loudest = input.map(abs).max() ?? 0
+        guard loudest > 0 else { return buffer }
+        return makeBuffer(input.map { $0 * peak / loudest })
     }
 
     private func tremolo(_ buffer: AVAudioPCMBuffer, rate: Double) -> AVAudioPCMBuffer {

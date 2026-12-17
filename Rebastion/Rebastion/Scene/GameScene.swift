@@ -1900,15 +1900,20 @@ final class GameScene: SKScene {
                 sound.play(.freeze, volume: 0.6)
             case let .enemyKilled(position, kind, elite, radius, _):
                 let p = point(position)
+                // Combo tier 0–6: each step lifts the kill pop a semitone and fattens its ring,
+                // so a chain audibly and visibly climbs.
+                let comboTier = min(6, engine.combo / 4)
                 burst(at: p, color: kind.particleColor, count: elite ? 40 : 18, speed: elite ? 260 : 170, lifetime: elite ? 0.7 : 0.45, scale: elite ? 0.8 : 0.55)
-                ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3)
+                ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3 + CGFloat(comboTier) * 0.3)
+                // White core pop: a brief flash that sells the burst without hiding the arena.
+                flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)))
                 if elite || kind == .boss {
                     sound.play(.eliteKill)
                     haptics.impact(.heavy, minInterval: 0.08)
                     hitStop = max(hitStop, 0.045)
                     addTrauma(0.18)
                 } else {
-                    sound.play(.kill, volume: 0.6)
+                    sound.play(.kill, volume: 0.6, pitch: pow(2, Float(comboTier) / 12))
                     haptics.impact(.medium, intensity: 0.5, minInterval: 0.06)
                 }
             case let .enemyEscaped(position):
