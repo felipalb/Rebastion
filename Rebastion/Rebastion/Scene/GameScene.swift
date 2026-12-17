@@ -568,6 +568,34 @@ final class GameScene: SKScene {
         syncBankHints(raw)
         syncUltimateArrows(raw)
         updateShake(raw)
+        syncMusic()
+    }
+
+    /// Enemies on the field at which the combat music's pulse is at its fullest.
+    private static let musicCrowd = 24.0
+
+    /// Background music follows the run: the chord bed alone on the home screen and whenever
+    /// there is nothing to shoot (between waves, pause, card pick), the pluck pulse fading in
+    /// with the enemies (fuller as the field crowds), full under a boss, silent at game over.
+    private func syncMusic() {
+        let mood: SoundEngine.MusicMood
+        switch engine.phase {
+        case .menu:
+            mood = .menu
+        case .playing:
+            if engine.bossHealthRatio != nil {
+                mood = .boss
+            } else if engine.enemies.isEmpty {
+                mood = .calm
+            } else {
+                mood = .combat(intensity: Float(min(1, Double(engine.enemies.count) / Self.musicCrowd)))
+            }
+        case .paused, .choosingUpgrade:
+            mood = .calm
+        case .gameOver:
+            mood = .silent
+        }
+        feedback.sound.updateMusic(mood)
     }
 
     // MARK: Sync

@@ -34,9 +34,12 @@ final class SoundEngine {
         /// body, a step over the side-wall `bounce`. Says "bank shot", the way past a `shielded`.
         case ceilingBounce
         /// Tiro de Tabela charging: a quiet glassy "ting" over the wall knock, one step of the E
-        /// major pentatonic per wall the ball has banked this flight (variant 0…3 = G#5 B5 C#6 E6),
-        /// and a rolled B5–E6–G#6 at the 5th wall (variant 4), where the bonus stops growing.
+        /// major pentatonic per wall the ball has banked this flight (variant 0…3 = G#5 B5 C#6 E6).
+        /// Thinned out when many balls bank at once (see `BankMix`).
         case bankCharge
+        /// Tiro de Tabela full: a rolled B5–E6–G#6 at the 5th wall, where the bonus stops growing.
+        /// Its own sound (and cooldown), so a stream of charge tings can never swallow it.
+        case bankCap
         /// The player committing a level-up / chest / pact card: a card snapped onto the table
         /// and a short phrase in E that grows with the card's rarity (variant = `UpgradeRarity`
         /// raw value: wooden B5–E6 tock, glassy E5–B5–E6 roll, E major bells over an E4 glow,
@@ -66,6 +69,7 @@ final class SoundEngine {
             case .splitterSplit: 0.12
             case .ceilingBounce: 0.07
             case .bankCharge: 0.06
+            case .bankCap: 0.12
             case .tally: 0.06
             default: 0.05
             }
@@ -107,7 +111,7 @@ final class SoundEngine {
         /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
         var isDuckable: Bool {
             switch self {
-            case .hit, .kill, .bounce, .ceilingBounce, .bankCharge, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
+            case .hit, .kill, .bounce, .ceilingBounce, .bankCharge, .bankCap, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -311,6 +315,27 @@ final class SoundEngine {
         static let highSemitones: Float = 2
     }
 
+    /// Tiro de Tabela tings in a crowd. With the Ricochete (bonus always on) a real wave 14–15
+    /// run asked for 9–24 tings a second (12–29 balls), which the 0.06 s cooldown turned into a
+    /// near-constant glassy shimmer. A leaky count of recent charge events (`burstTau`) ≈ rate ×
+    /// 0.5: at ≤ 4 a second (`burstCalm`) nothing changes; toward 12 a second (`burstFull`) the
+    /// charge tings ease down to `trimDB`, and past halfway walls 1–2 (the least news) knock
+    /// without a ting. The 5th-wall roll (`bankCap`) dips only `capTrimDB`: it is the payoff.
+    fileprivate enum BankMix {
+        static let burstTau = 0.5
+        static let burstCalm = 2.0
+        static let burstFull = 6.0
+        static let trimDB: Float = -6
+        static let capTrimDB: Float = -2
+        static let quietBelowWall = 3
+
+        static func depth(_ burst: Double) -> Float {
+            Float(max(0, min(1, (burst - burstCalm) / (burstFull - burstCalm))))
+        }
+
+        static func gain(dB: Float) -> Float { pow(10, dB / 20) }
+    }
+
     /// A ball leaving the hero: the shared "thup" coloured by the ball's family, eased down a
     /// little when launches pile up (see `LaunchMix.burstGain`).
     func playLaunch(_ slot: HeroGearSlot, volume: Float) {
@@ -335,7 +360,16 @@ final class SoundEngine {
     /// Tiro de Tabela charging on a wall knock. `walls` = walls banked this flight (1…5).
     func playBankCharge(walls: Int, volume: Float) {
         guard walls > 0 else { return }
-        play(.bankCharge, variant: min(walls, CueMix.bankChargePeaks.count) - 1, volume: volume)
+        let now = CACurrentMediaTime()
+        bankBurst = bankBurst * exp(-max(0, now - lastBank) / BankMix.burstTau) + 1
+        lastBank = now
+        let depth = BankMix.depth(bankBurst)
+        if walls >= CueMix.bankChargePeaks.count {
+            play(.bankCap, volume: volume * BankMix.gain(dB: BankMix.capTrimDB * depth))
+            return
+        }
+        if depth > 0.5 && walls < BankMix.quietBelowWall { return }
+        play(.bankCharge, variant: walls - 1, volume: volume * BankMix.gain(dB: BankMix.trimDB * depth))
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
@@ -382,6 +416,9 @@ final class SoundEngine {
     /// Leaky count of recent launches and when the last one came (see `LaunchMix.burstGain`).
     private var launchBurst = 0.0
     private var lastLaunch: CFTimeInterval = 0
+    /// Leaky count of recent Tiro de Tabela charges and when the last one came (see `BankMix`).
+    private var bankBurst = 0.0
+    private var lastBank: CFTimeInterval = 0
     private let sampleRate = 44_100.0
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?
@@ -394,6 +431,17 @@ final class SoundEngine {
     private var sizzleLevel: Float = 0
     private var sizzleNearness: Float = 0
     private var sizzleLastUpdate: CFTimeInterval = 0
+
+    /// Background music: two loops built off the main thread at launch (nil until ready) and
+    /// fed like the sizzle, so if the scene ever stops asking, the music runs dry and stops.
+    private var musicPad: LoopVoice?
+    private var musicPulse: LoopVoice?
+    private var musicPadLevel: Float = 0
+    private var musicPulseLevel: Float = 0
+    private var musicLastUpdate: CFTimeInterval = 0
+    /// Another app playing audio (the player's own music or a podcast): ours stays silent.
+    private var otherAudioPlaying = false
+    private var otherAudioChecked: CFTimeInterval = -.infinity
 
     init() {
         format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
@@ -428,6 +476,12 @@ final class SoundEngine {
             loop.player.volume = 0
         }
         startEngine()
+        let padPeak = MusicMix.padPeak, pulsePeak = MusicMix.pulsePeak, rate = sampleRate
+        Task.detached(priority: .utility) { [weak self] in
+            let pad = MusicSynth.pad(sampleRate: rate, peak: padPeak)
+            let pulse = MusicSynth.pulse(sampleRate: rate, peak: pulsePeak)
+            await self?.installMusic(pad: pad, pulse: pulse)
+        }
 
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
@@ -564,6 +618,105 @@ final class SoundEngine {
         sizzleNear.feed(lead: Mix.sizzleLead)
     }
 
+    /// What the music should be doing; the scene picks one every frame.
+    enum MusicMood: Equatable {
+        /// Home screen: the chord bed alone, a little forward.
+        case menu
+        /// In a run with nothing to shoot (between waves, pause, card pick): the bed, softer.
+        case calm
+        /// Enemies on the field: the bed under the pluck pulse. `intensity` 0…1 (crowd size).
+        case combat(intensity: Float)
+        /// A boss on the field: the pulse at full.
+        case boss
+        /// Game over (its cadence plays alone) or nothing at all.
+        case silent
+    }
+
+    /// Music levels. Both loops are normalized to −34 dB (the same speaker weighting as the
+    /// effects: HP 400 Hz + shelf +4 dB @ 2 kHz, max RMS over 50 ms; measured in Python).
+    /// Through the 0.8 master, the menu bed sits at ≈ −38.5 dB, ~8 dB under the `select` tick;
+    /// in combat the bed (−42) and pulse (−41 → −38) stay 10–15 dB under the hit stream.
+    private enum MusicMix {
+        static let padPeak: Float = 0.092
+        static let pulsePeak: Float = 0.108
+        static let menuPad: Float = 0.75
+        static let calmPad: Float = 0.55
+        static let combatPad: Float = 0.45
+        static let pulseLow: Float = 0.55
+        static let pulseHigh: Float = 0.85
+        static let bossPulse: Float = 0.95
+        /// Fade times (seconds to ~63%): slow swell in, quicker fade out, very quick into game over.
+        static let rise: Double = 1.6
+        static let fall: Double = 0.9
+        static let toSilence: Double = 0.35
+        static let otherAudioCheckEvery: Double = 1
+        /// Longer than the queued audio (`Mix.sizzleLead`, ≈ 0.19 s): the loops have run dry.
+        static let resumeGap: Double = 0.25
+    }
+
+    private func installMusic(pad: [Float], pulse: [Float]) {
+        let voices = [LoopVoice(chunks: chunked(pad)), LoopVoice(chunks: chunked(pulse))]
+        for loop in voices {
+            engine.attach(loop.player)
+            engine.connect(loop.player, to: sfxBus, format: format)
+            loop.player.volume = 0
+        }
+        musicPad = voices[0]
+        musicPulse = voices[1]
+    }
+
+    /// Call every frame (menu included). Levels glide toward the mood's targets; both loops are
+    /// always fed together, so the pulse comes back in step with the chords. Silent while the
+    /// sound setting is off or another app is playing audio, and ducked under the big cues.
+    func updateMusic(_ mood: MusicMood) {
+        guard let pad = musicPad, let pulse = musicPulse else { return }
+        let now = CACurrentMediaTime()
+        // Not fed for a while (app in the background): the loops ran dry, so come back with a
+        // fresh fade-in instead of popping in at the old level.
+        if now - musicLastUpdate > MusicMix.resumeGap {
+            musicPadLevel = 0
+            musicPulseLevel = 0
+        }
+        let dt = min(0.05, max(0, now - musicLastUpdate))
+        musicLastUpdate = now
+        if now - otherAudioChecked >= MusicMix.otherAudioCheckEvery {
+            otherAudioChecked = now
+            otherAudioPlaying = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+        }
+        var target: (pad: Float, pulse: Float)
+        switch mood {
+        case .menu: target = (MusicMix.menuPad, 0)
+        case .calm: target = (MusicMix.calmPad, 0)
+        case let .combat(intensity):
+            let i = max(0, min(1, intensity))
+            target = (MusicMix.combatPad, MusicMix.pulseLow + (MusicMix.pulseHigh - MusicMix.pulseLow) * i)
+        case .boss: target = (MusicMix.combatPad, MusicMix.bossPulse)
+        case .silent: target = (0, 0)
+        }
+        if !isEnabled || otherAudioPlaying { target = (0, 0) }
+        func glide(_ level: inout Float, to goal: Float) {
+            let tau = goal > level ? MusicMix.rise : (mood == .silent ? MusicMix.toSilence : MusicMix.fall)
+            level += (goal - level) * Float(1 - exp(-dt / tau))
+        }
+        glide(&musicPadLevel, to: target.pad)
+        glide(&musicPulseLevel, to: target.pulse)
+
+        guard musicPadLevel > 0.002 || musicPulseLevel > 0.002 else {
+            musicPadLevel = 0
+            musicPulseLevel = 0
+            pad.stop()
+            pulse.stop()
+            return
+        }
+        if !engine.isRunning { startEngine() }
+        guard engine.isRunning else { return }
+        let duck = duckGain(at: now)
+        pad.player.volume = musicPadLevel * duck
+        pulse.player.volume = musicPulseLevel * duck
+        pad.feed(lead: Mix.sizzleLead)
+        pulse.feed(lead: Mix.sizzleLead)
+    }
+
     private func startEngine() {
         guard !engine.isRunning else { return }
         do {
@@ -606,7 +759,8 @@ final class SoundEngine {
                 noise(0.003, gain: 0.12, cutoff: 0.8, seed: 0xBA01 + UInt32(step), attack: 0.001),
                 partialTone(0.1, f: Note.e5 * pow(2, semitones / 12), partials: bankGlass, gain: 0.3, attack: 0.0015),
             ]), peak: CueMix.bankChargePeaks[step])
-        } + [normalized(mix([
+        }
+        buffers[.bankCap] = [normalized(mix([
             noise(0.004, gain: 0.16, cutoff: 0.85, seed: 0xBA05, attack: 0.001),
             strikes([(0, Note.b5, 0.22, 0.14), (0.035, Note.e6, 0.2, 0.16), (0.07, Note.gs6, 0.18, 0.32)],
                     partials: bankGlass, attack: 0.0015),
@@ -1353,5 +1507,156 @@ private final class LoopVoice {
         guard running else { return }
         player.stop()
         running = false
+    }
+}
+
+/// Background music, synthesized off the main thread: two seamless 16 s loops in E major that
+/// share one chord cycle (Eadd9 → C#m7 → Amaj9 → Bsus4–B, 4 s each), so they always line up.
+/// `pad` is a slow, soft-edged chord bed (detuned pairs, gentle attack, long release that
+/// rings into the next chord); `pulse` is a muted pluck arpeggio on eighths at 120 BPM over a
+/// soft heartbeat, faded in only while enemies are on the field. Pure math on plain arrays,
+/// so it can run on any thread.
+nonisolated private enum MusicSynth {
+    static let chordSeconds = 4.0
+    static let loopSeconds = 16.0
+
+    /// MIDI voicings per chord, kept between E3 and B4 so a phone speaker plays them and they
+    /// sit under the effects (hits and chimes live at E5 and up). `bass` is an octave below.
+    private static let chords: [(bass: Int, pad: [Int], arp: [Int])] = [
+        (40, [52, 59, 66, 68], [52, 59, 64, 66, 68, 66, 64, 59]), // Eadd9: E B F# G#
+        (37, [49, 56, 59, 64], [49, 56, 61, 64, 68, 64, 61, 56]), // C#m7: C# G# B E
+        (45, [57, 64, 68, 71], [57, 64, 68, 69, 71, 69, 68, 64]), // Amaj9: A E G# B
+        (47, [59, 64, 66, 71], [59, 66, 71, 73, 76, 73, 71, 66]), // Bsus4: B E F# B (E falls to D# halfway)
+    ]
+
+    private static func hz(_ midi: Double) -> Double { 440 * pow(2, (midi - 69) / 12) }
+
+    /// Adds one note into a circular buffer (the tail past the loop end wraps to the start, so
+    /// the loop has no seam). Sines are advanced by complex rotation, no `sin` per sample.
+    private static func addNote(
+        into out: inout [Float], sampleRate: Double, start: Double, hold: Double, release: Double,
+        attack: Double, freq: Double, partials: [(ratio: Double, amp: Double)], detuneCents: [Double],
+        gain: Double, decay: Double = 0
+    ) {
+        let n = out.count
+        let first = Int(start * sampleRate)
+        let attackN = max(1, Int(attack * sampleRate))
+        let holdN = Int(hold * sampleRate)
+        let total = holdN + Int(release * sampleRate)
+        let releaseK = exp(-1 / (release / 4.6 * sampleRate))
+        let decayK = decay > 0 ? exp(-1 / (decay * sampleRate)) : 1
+        var oscs: [(c: Double, s: Double, dc: Double, ds: Double, amp: Double)] = []
+        for p in partials {
+            for (k, cents) in detuneCents.enumerated() {
+                let w = 2 * Double.pi * freq * p.ratio * pow(2, cents / 1200) / sampleRate
+                guard w < Double.pi * 0.9 else { continue }
+                // Different start phases per detuned twin, so the pair beats softly from the start.
+                let phase = Double(k) * 1.9 + p.ratio * 0.7
+                oscs.append((cos(phase), sin(phase), cos(w), sin(w), p.amp / Double(detuneCents.count)))
+            }
+        }
+        // One oscillator at a time over raw pointers: the same math, and quick even unoptimized.
+        var note = [Double](repeating: 0, count: total)
+        note.withUnsafeMutableBufferPointer { buf in
+            for o in oscs {
+                var c = o.c, s = o.s
+                for i in 0..<total {
+                    buf[i] += s * o.amp
+                    let turned = c * o.dc - s * o.ds
+                    s = s * o.dc + c * o.ds
+                    c = turned
+                }
+            }
+        }
+        var level = 1.0
+        var decayLevel = 1.0
+        out.withUnsafeMutableBufferPointer { dst in
+            for i in 0..<total {
+                // Raised-cosine attack, flat hold, exponential release (−40 dB at `release`).
+                let a = i < attackN ? 0.5 - 0.5 * cos(Double.pi * Double(i) / Double(attackN)) : 1
+                if i >= holdN { level *= releaseK }
+                decayLevel *= decayK
+                dst[(first + i) % n] += Float(note[i] * a * level * decayLevel * gain)
+            }
+        }
+    }
+
+    private static func normalize(_ x: inout [Float], peak: Float) {
+        let m = x.reduce(0) { max($0, abs($1)) }
+        guard m > 0 else { return }
+        let k = peak / m
+        for i in x.indices { x[i] *= k }
+    }
+
+    /// One-pole low-pass run twice around the loop (the second lap starts from a warm state),
+    /// so the filtered loop is still seamless.
+    private static func lowPass(_ x: inout [Float], cutoff: Double, sampleRate: Double) {
+        let a = Float(1 - exp(-2 * Double.pi * cutoff / sampleRate))
+        var y: Float = 0
+        for _ in 0..<2 { for i in x.indices { y += a * (x[i] - y) } }
+        for i in x.indices { y += a * (x[i] - y); x[i] = y }
+    }
+
+    static func pad(sampleRate: Double, peak: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: Int(loopSeconds * sampleRate))
+        // Soft, slightly reedy tone: a fundamental with a few weak harmonics, two twins ±5 cents.
+        let tone: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.22), (3, 0.08), (4, 0.035)]
+        for (c, chord) in chords.enumerated() {
+            let t0 = Double(c) * chordSeconds
+            for (k, note) in chord.pad.enumerated() {
+                var midi = note
+                // Bsus4: the E (4th) leans into D# for the second half of the bar.
+                if c == 3 && note == 64 {
+                    addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.06 * Double(k), hold: chordSeconds / 2,
+                            release: 0.9, attack: 1.0, freq: hz(64), partials: tone, detuneCents: [-5, 5], gain: 0.2)
+                    midi = 63
+                    addNote(into: &out, sampleRate: sampleRate, start: t0 + chordSeconds / 2, hold: chordSeconds / 2,
+                            release: 1.8, attack: 0.6, freq: hz(Double(midi)), partials: tone, detuneCents: [-5, 5], gain: 0.2)
+                    continue
+                }
+                // A little strum (60 ms per voice) so the chord blooms instead of switching on.
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.06 * Double(k), hold: chordSeconds - 0.06 * Double(k),
+                        release: 1.8, attack: 1.2, freq: hz(Double(midi)), partials: tone, detuneCents: [-5, 5], gain: 0.2)
+            }
+            // Bass: the root an octave under, warm sine with a 2nd harmonic for small speakers.
+            addNote(into: &out, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 1.2, attack: 0.5,
+                    freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.35), (3, 0.1)], detuneCents: [0], gain: 0.26)
+        }
+        lowPass(&out, cutoff: 1800, sampleRate: sampleRate)
+        // Slow swell (one breath per 8 s, two per loop): the bed moves without a beat.
+        for i in out.indices {
+            let t = Double(i) / sampleRate
+            out[i] *= Float(0.85 + 0.15 * cos(2 * Double.pi * t / 8))
+        }
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    static func pulse(sampleRate: Double, peak: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: Int(loopSeconds * sampleRate))
+        let step = 0.25 // eighths at 120 BPM
+        let pluck: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.3), (3, 0.12), (5, 0.03)]
+        for (c, chord) in chords.enumerated() {
+            let t0 = Double(c) * chordSeconds
+            for s in 0..<16 {
+                var midi = chord.arp[s % chord.arp.count]
+                if c == 3 && s >= 8 && midi == 76 { midi = 75 }
+                let onBeat = s % 2 == 0
+                // Accent on the beat, the bar's downbeat a bit more; a soft swing of level only.
+                let accent = s == 0 ? 1.0 : (onBeat ? 0.8 : 0.55)
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + Double(s) * step, hold: 0.02, release: 0.32,
+                        attack: 0.004, freq: hz(Double(midi)), partials: pluck, detuneCents: [0], gain: 0.22 * accent, decay: 0.12)
+            }
+            // Heartbeat: a soft low thump every second, on the half-time pulse (felt on headphones, a
+            // murmur on a phone).
+            for beat in 0..<4 {
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + Double(beat), hold: 0.01, release: 0.22,
+                        attack: 0.003, freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.25)], detuneCents: [0],
+                        gain: 0.35, decay: 0.07)
+            }
+        }
+        lowPass(&out, cutoff: 2400, sampleRate: sampleRate)
+        normalize(&out, peak: peak)
+        return out
     }
 }

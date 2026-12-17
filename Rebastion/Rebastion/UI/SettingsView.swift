@@ -17,7 +17,7 @@ enum SettingOption: CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .sound: "Efeitos sonoros do jogo"
+        case .sound: "Efeitos sonoros e música do jogo"
         case .haptics: "Resposta tátil nos impactos"
         case .screenShake: "A tela treme nas explosões"
         case .damageNumbers: "Mostra o dano sobre os inimigos"
