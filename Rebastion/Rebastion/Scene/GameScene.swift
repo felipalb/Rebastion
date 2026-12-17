@@ -156,6 +156,46 @@ final class GameScene: SKScene {
     private var activeFlares = 0
     private var flarePool: [SKSpriteNode] = []
     private static let maxActiveFlares = 48
+    /// Live everyday flares, so a new flash on the same spot boosts the one already there
+    /// instead of stacking into a white blob. Showcase flares are not listed.
+    private var mergeableFlares: [SKSpriteNode] = []
+    private enum FlareMerge {
+        /// A new flash this close to a live one reinforces it.
+        static let radius: CGFloat = 20
+        /// The host only takes the boost while still bright (not in its fade-out tail).
+        static let minHostAlpha: CGFloat = 0.35
+        /// Each boost grows the host this much (up to the size the new flash could have had).
+        static let growth: CGFloat = 1.12
+        /// A merged flare never passes this multiple of the size the new flash could have had.
+        static let maxGrowth: CGFloat = 1.3
+        /// Each boost moves the tint this far toward white (brighter), down to `minTint`.
+        static let whiten: CGFloat = 0.2
+        static let minTint: CGFloat = 0.2
+    }
+    /// Texts above the hero (level, heal, damage, gear) come one after another and stack
+    /// upward, so several in the same frame stay readable. Damage never waits.
+    private enum HeroText {
+        /// Delay between two queued texts.
+        static let interval: TimeInterval = 0.2
+        /// At most this many on screen; the oldest fades out fast to make room.
+        static let maxVisible = 3
+        /// Queued gear lines past this are folded into one "+N ITENS" line.
+        static let maxPending = 4
+        static let gap: CGFloat = 5
+        static let baseHeight: CGFloat = 76
+        static let edgeMargin: CGFloat = 10
+        static let pushDuration: TimeInterval = 0.12
+    }
+    private struct HeroTextItem {
+        let text: String
+        let color: UIColor
+        let fontSize: CGFloat
+        let gear: Bool
+    }
+    private var heroTextPending: [HeroTextItem] = []
+    private var heroTextVisible: [(node: SKNode, fontSize: CGFloat)] = []
+    private var heroTextOverflow = 0
+    private var heroTextDraining = false
     /// Flares this big are rare, deliberate moments (boss, ultimate, nova): they skip the cap.
     private static let flareCapExemptSize: CGFloat = 100
     /// Readability across the whole field: the more flashes are already on screen, the smaller
@@ -1866,7 +1906,7 @@ final class GameScene: SKScene {
                 }
             }
         }
-        gearLabel("\(slot.title) · \(rarity.label)", color: color, at: CGPoint(x: hero.position.x, y: hero.position.y + 66))
+        enqueueHeroText(HeroTextItem(text: "\(slot.title) · \(rarity.label)", color: color, fontSize: 14, gear: true))
         switch rarity {
         case .common, .rare:
             feedback.sound.play(.select)
@@ -1911,7 +1951,7 @@ final class GameScene: SKScene {
     /// Big floating text above the hero for things the player must notice (lives, ultimate).
     private func ultimateBlast(_ kind: UltimateKind, at p: CGPoint) {
         let reach = max(size.width, size.height)
-        heroCallout(kind.title.uppercased(), color: kind.tint, size: 28)
+        heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true)
         switch kind {
         case .pulse:
             ring(at: p, color: .white, from: 20, to: reach * 1.1, duration: 0.55, width: 10)
@@ -1962,34 +2002,96 @@ final class GameScene: SKScene {
         feedback.haptics.impact(.heavy)
     }
 
-    private func heroCallout(_ text: String, color: UIColor, size fontSize: CGFloat) {
+    /// `urgent` texts (damage, the ultimate the player just fired) show at once; the rest wait
+    /// their turn in the hero text queue.
+    private func heroCallout(_ text: String, color: UIColor, size fontSize: CGFloat, urgent: Bool = false) {
+        enqueueHeroText(HeroTextItem(text: text, color: color, fontSize: fontSize, gear: false), urgent: urgent)
+    }
+
+    private func enqueueHeroText(_ item: HeroTextItem, urgent: Bool = false) {
+        if urgent || !heroTextDraining {
+            showHeroText(item)
+            if !heroTextDraining { scheduleHeroTextDrain() }
+            return
+        }
+        heroTextPending.append(item)
+        // Too many waiting: the newest gear line folds into the "+N ITENS" summary.
+        while heroTextPending.count > HeroText.maxPending,
+              let index = heroTextPending.lastIndex(where: { $0.gear }) {
+            heroTextPending.remove(at: index)
+            heroTextOverflow += 1
+        }
+    }
+
+    private func scheduleHeroTextDrain() {
+        heroTextDraining = true
+        run(.wait(forDuration: HeroText.interval)) { [weak self] in self?.drainHeroText() }
+    }
+
+    private func drainHeroText() {
+        if !heroTextPending.isEmpty {
+            showHeroText(heroTextPending.removeFirst())
+        } else if heroTextOverflow > 0 {
+            showHeroText(HeroTextItem(text: "+\(heroTextOverflow) ITENS", color: .white, fontSize: 14, gear: true))
+            heroTextOverflow = 0
+        } else {
+            heroTextDraining = false
+            return
+        }
+        scheduleHeroTextDrain()
+    }
+
+    private func showHeroText(_ item: HeroTextItem) {
+        // The new text takes the bottom slot; the ones on screen slide up by its height.
+        if let below = heroTextVisible.last {
+            let push = SKAction.moveBy(x: 0, y: (item.fontSize + below.fontSize) * 0.5 + HeroText.gap, duration: HeroText.pushDuration)
+            push.timingMode = .easeOut
+            for entry in heroTextVisible { entry.node.run(push) }
+        }
+        if heroTextVisible.count >= HeroText.maxVisible {
+            let oldest = heroTextVisible.removeFirst().node
+            oldest.removeAction(forKey: "life")
+            oldest.run(.sequence([.fadeOut(withDuration: 0.12), .removeFromParent()]))
+        }
         let label = SKLabelNode(fontNamed: "AvenirNext-Heavy")
         label.verticalAlignmentMode = .center
         label.horizontalAlignmentMode = .center
-        label.text = text
-        label.fontSize = fontSize
-        label.fontColor = color
-        label.position = CGPoint(x: min(max(hero.position.x, 70), size.width - 70), y: hero.position.y + 80)
-        label.setScale(0.4)
+        label.text = item.text
+        label.fontSize = item.fontSize
+        label.fontColor = item.color
+        let half = min(label.frame.width * 0.5 + HeroText.edgeMargin, size.width * 0.5)
+        label.position = CGPoint(x: min(max(hero.position.x, half), size.width - half), y: hero.position.y + HeroText.baseHeight)
+        label.setScale(item.gear ? 0.5 : 0.4)
         label.zPosition = 2
         let shadow = SKLabelNode(fontNamed: "AvenirNext-Heavy")
         shadow.verticalAlignmentMode = .center
         shadow.horizontalAlignmentMode = .center
-        shadow.text = text
-        shadow.fontSize = fontSize
+        shadow.text = item.text
+        shadow.fontSize = item.fontSize
         shadow.fontColor = .black
         shadow.alpha = 0.7
         shadow.position = CGPoint(x: 1.5, y: -2)
         shadow.zPosition = -1
         label.addChild(shadow)
         textLayer.addChild(label)
-        let pop = SKAction.sequence([.scale(to: 1.25, duration: 0.12), .scale(to: 1, duration: 0.1)])
-        let rise = SKAction.moveBy(x: 0, y: 36, duration: 1.2)
-        rise.timingMode = .easeOut
-        label.run(.sequence([
-            .group([pop, rise, .sequence([.wait(forDuration: 0.85), .fadeOut(withDuration: 0.35)])]),
-            .removeFromParent(),
-        ]))
+        heroTextVisible.append((label, item.fontSize))
+        let life: SKAction
+        if item.gear {
+            let rise = SKAction.moveBy(x: 0, y: 30, duration: 1.1)
+            rise.timingMode = .easeOut
+            life = .group([rise, .sequence([.scale(to: 1.15, duration: 0.1), .scale(to: 1, duration: 0.1)]),
+                           .sequence([.wait(forDuration: 0.7), .fadeOut(withDuration: 0.4)])])
+        } else {
+            let rise = SKAction.moveBy(x: 0, y: 36, duration: 1.2)
+            rise.timingMode = .easeOut
+            life = .group([.sequence([.scale(to: 1.25, duration: 0.12), .scale(to: 1, duration: 0.1)]), rise,
+                           .sequence([.wait(forDuration: 0.85), .fadeOut(withDuration: 0.35)])])
+        }
+        let release = SKAction.run { [weak self, weak label] in
+            guard let self, let label else { return }
+            self.heroTextVisible.removeAll { $0.node === label }
+        }
+        label.run(.sequence([life, release, .removeFromParent()]), withKey: "life")
     }
 
     private func gearLabel(_ text: String, color: UIColor, at position: CGPoint) {
@@ -2111,7 +2213,7 @@ final class GameScene: SKScene {
                 heroRecoilSquash = 0.14
                 screenFlash(color: lethal ? .white : Neon.coral, alpha: lethal ? 0.8 : (damage > 1 ? 0.6 : 0.45))
                 burst(at: hero.position, color: Neon.coral, count: lethal ? 60 : 24 * damage, speed: 220, lifetime: 0.5, scale: 0.6)
-                heroCallout(lethal ? "FATAL!" : "−\(damage) ♥", color: Neon.coral, size: lethal ? 34 : (damage > 1 ? 30 : 26))
+                heroCallout(lethal ? "FATAL!" : "−\(damage) ♥", color: Neon.coral, size: lethal ? 34 : (damage > 1 ? 30 : 26), urgent: true)
                 sound.play(.hurt)
                 haptics.notify(.error)
                 addTrauma(lethal ? 1 : (damage > 1 ? 0.7 : 0.5))
@@ -2511,19 +2613,25 @@ final class GameScene: SKScene {
     /// also follow `FieldClarity`: a size ceiling that tightens, and a peak that dims, as the
     /// screen fills up. `showcase` flares (ultimate, boss death) keep their full size.
     private func flare(at position: CGPoint, color: UIColor, size requested: CGFloat, duration: Double, rotation: CGFloat = 0, showcase: Bool = false) {
+        let focus = bossFocus(at: position)
+        let crowd = showcase ? 0 : fieldCrowd()
+        var side = requested + (min(requested, BossClarity.flareMaxSide) - requested) * focus
+        if !showcase {
+            side = min(side, FieldClarity.calmFlareMaxSide + (FieldClarity.busyFlareMaxSide - FieldClarity.calmFlareMaxSide) * crowd)
+            if let host = mergeableFlares.first(where: {
+                $0.parent != nil && $0.alpha > FlareMerge.minHostAlpha && hypot($0.position.x - position.x, $0.position.y - position.y) < FlareMerge.radius
+            }) {
+                reinforce(host, upTo: side)
+                return
+            }
+        }
         guard activeFlares < Self.maxActiveFlares || showcase || requested >= Self.flareCapExemptSize else { return }
         let flare = flarePool.popLast() ?? {
             let node = SKSpriteNode(texture: SceneTextures.flare)
             node.blendMode = .add
             return node
         }()
-        let focus = bossFocus(at: position)
-        let crowd = showcase ? 0 : fieldCrowd()
         let small = requested < Self.flareUnderBulletsSize
-        var side = requested + (min(requested, BossClarity.flareMaxSide) - requested) * focus
-        if !showcase {
-            side = min(side, FieldClarity.calmFlareMaxSide + (FieldClarity.busyFlareMaxSide - FieldClarity.calmFlareMaxSide) * crowd)
-        }
         let floor = small ? BossClarity.smallFlareAlpha : BossClarity.flareAlpha
         let busyFloor = small ? FieldClarity.busySmallFlareAlpha : FieldClarity.busyFlareAlpha
         flare.size = CGSize(width: side, height: side)
@@ -2536,6 +2644,7 @@ final class GameScene: SKScene {
         flare.setScale(0.3)
         fxLayer.addChild(flare)
         activeFlares += 1
+        if !showcase { mergeableFlares.append(flare) }
         let pop = SKAction.scale(to: 1.1, duration: duration * 0.35)
         pop.timingMode = .easeOut
         flare.run(.sequence([
@@ -2545,8 +2654,19 @@ final class GameScene: SKScene {
         ])) { [weak self, weak flare] in
             guard let self else { return }
             self.activeFlares -= 1
-            if let flare, self.flarePool.count < Self.maxActiveFlares { self.flarePool.append(flare) }
+            guard let flare else { return }
+            self.mergeableFlares.removeAll { $0 === flare }
+            if self.flarePool.count < Self.maxActiveFlares { self.flarePool.append(flare) }
         }
+    }
+
+    /// A second flash on a live flare's spot: the flare grows a step (a pop, since its scale
+    /// action is still running on top) and turns whiter (brighter), instead of a new sprite.
+    private func reinforce(_ host: SKSpriteNode, upTo side: CGFloat) {
+        let current = host.size.width
+        let target = max(current, min(current * FlareMerge.growth, side * FlareMerge.maxGrowth))
+        host.size = CGSize(width: target, height: target)
+        host.colorBlendFactor = max(FlareMerge.minTint, host.colorBlendFactor - FlareMerge.whiten)
     }
 
     private func fadeGhost(at position: CGPoint, color: UIColor, size side: CGFloat) {
