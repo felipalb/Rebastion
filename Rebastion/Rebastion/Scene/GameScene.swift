@@ -158,6 +158,25 @@ final class GameScene: SKScene {
     private static let maxActiveFlares = 48
     /// Flares this big are rare, deliberate moments (boss, ultimate, nova): they skip the cap.
     private static let flareCapExemptSize: CGFloat = 100
+    /// Readability across the whole field: the more flashes are already on screen, the smaller
+    /// and dimmer a new everyday flash gets, so a late-wave chain doesn't bury enemies and shots
+    /// under 200 pt stars. Showcase moments (ultimate, boss death and evolution, cannon down)
+    /// skip it. Visual only; damage and hitboxes are untouched.
+    private enum FieldClarity {
+        /// Live flares + rings + emitters where the crowd cap starts and where it's full.
+        static let calmLoad: CGFloat = 10
+        static let busyLoad: CGFloat = 40
+        /// Everyday flares never pass `calmFlareMaxSide`; at full crowd they shrink toward
+        /// `busyFlareMaxSide` and peak at these alphas (small hit flares keep more punch).
+        static let calmFlareMaxSide: CGFloat = 120
+        static let busyFlareMaxSide: CGFloat = 64
+        static let busyFlareAlpha: CGFloat = 0.6
+        static let busySmallFlareAlpha: CGFloat = 0.85
+        /// Blast glow: same idea. The ring still marks the real blast radius.
+        static let calmExplosionMaxSide: CGFloat = 180
+        static let busyExplosionMaxSide: CGFloat = 120
+        static let busyExplosionAlpha: CGFloat = 0.6
+    }
     private var activeBoltSegments = 0
     private var boltPool: [SKSpriteNode] = []
     private static let maxBoltSegments = 96
@@ -1915,7 +1934,7 @@ final class GameScene: SKScene {
             // Implodes: rings rushing inward to the spot.
             ring(at: p, color: kind.tint, from: reach * 0.55, to: 16, duration: 0.5, width: 8)
             ring(at: p, color: .white, from: reach * 0.35, to: 8, duration: 0.38, width: 3)
-            flare(at: p, color: kind.tint, size: 160, duration: 0.25)
+            flare(at: p, color: kind.tint, size: 160, duration: 0.25, showcase: true)
             screenFlash(color: kind.tint, alpha: 0.3)
             addTrauma(0.4)
         case .mirror:
@@ -2042,7 +2061,7 @@ final class GameScene: SKScene {
                 burst(at: p, color: kind.particleColor, count: elite ? 40 : 18, speed: elite ? 260 : 170, lifetime: elite ? 0.7 : 0.45, scale: elite ? 0.8 : 0.55)
                 ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3 + CGFloat(comboTier) * 0.3)
                 // White core pop: a brief flash that sells the burst without hiding the arena.
-                flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)))
+                flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)), showcase: kind == .boss)
                 if elite || kind == .boss {
                     sound.play(.eliteKill)
                     haptics.impact(.heavy, minInterval: 0.08)
@@ -2109,7 +2128,7 @@ final class GameScene: SKScene {
             case let .vortexCollapsed(position, radius, ultimate):
                 let p = point(position)
                 let color = ultimate ? UltimateKind.singularity.tint : BallType.supernova.uiColor
-                flare(at: p, color: .white, size: radius * (ultimate ? 2.4 : 1.4), duration: 0.2)
+                flare(at: p, color: .white, size: radius * (ultimate ? 2.4 : 1.4), duration: 0.2, showcase: ultimate)
                 ring(at: p, color: color, from: 10, to: radius * 1.3, duration: 0.4, width: ultimate ? 8 : 4)
                 burst(at: p, color: color, count: ultimate ? 50 : 16, speed: ultimate ? 360 : 200, lifetime: 0.6, scale: 0.6)
                 if ultimate {
@@ -2136,7 +2155,7 @@ final class GameScene: SKScene {
             case let .cannonDestroyed(position, _):
                 let p = point(position)
                 explosion(at: p, radius: 60, color: .orange)
-                flare(at: p, color: .white, size: 140, duration: 0.18)
+                flare(at: p, color: .white, size: 140, duration: 0.18, showcase: true)
                 burst(at: p, color: UIColor(white: 0.4, alpha: 1), count: 24, speed: 200, lifetime: 0.7, scale: 0.7)
                 addTrauma(0.45)
                 hitStop = max(hitStop, 0.07)
@@ -2302,7 +2321,7 @@ final class GameScene: SKScene {
             case let .bossEvolved(position):
                 let p = point(position)
                 let color = engine.bossVariant.color
-                flare(at: p, color: .white, size: 260, duration: 0.3)
+                flare(at: p, color: .white, size: 260, duration: 0.3, showcase: true)
                 ring(at: p, color: color, from: 30, to: 260, duration: 0.5, width: 6)
                 burst(at: p, color: color, count: 40, speed: 320, lifetime: 0.7, scale: 0.7)
                 screenFlash(color: .white, alpha: 0.45)
@@ -2488,21 +2507,29 @@ final class GameScene: SKScene {
     /// Spinning star flash. Pooled like `ring(...)`: a mass clear used to spawn hundreds of
     /// fresh sprites per frame. Past the cap small flares are skipped (sparks and rings still
     /// mark the spot); big showcase flares always play. On the boss they shrink and dim, and big
-    /// ones draw under the bullets, so the boss and its shots stay readable.
-    private func flare(at position: CGPoint, color: UIColor, size requested: CGFloat, duration: Double, rotation: CGFloat = 0) {
-        guard activeFlares < Self.maxActiveFlares || requested >= Self.flareCapExemptSize else { return }
+    /// ones draw under the bullets, so the boss and its shots stay readable. Everyday flares
+    /// also follow `FieldClarity`: a size ceiling that tightens, and a peak that dims, as the
+    /// screen fills up. `showcase` flares (ultimate, boss death) keep their full size.
+    private func flare(at position: CGPoint, color: UIColor, size requested: CGFloat, duration: Double, rotation: CGFloat = 0, showcase: Bool = false) {
+        guard activeFlares < Self.maxActiveFlares || showcase || requested >= Self.flareCapExemptSize else { return }
         let flare = flarePool.popLast() ?? {
             let node = SKSpriteNode(texture: SceneTextures.flare)
             node.blendMode = .add
             return node
         }()
         let focus = bossFocus(at: position)
-        let side = requested + (min(requested, BossClarity.flareMaxSide) - requested) * focus
-        let floor = requested < Self.flareUnderBulletsSize ? BossClarity.smallFlareAlpha : BossClarity.flareAlpha
+        let crowd = showcase ? 0 : fieldCrowd()
+        let small = requested < Self.flareUnderBulletsSize
+        var side = requested + (min(requested, BossClarity.flareMaxSide) - requested) * focus
+        if !showcase {
+            side = min(side, FieldClarity.calmFlareMaxSide + (FieldClarity.busyFlareMaxSide - FieldClarity.calmFlareMaxSide) * crowd)
+        }
+        let floor = small ? BossClarity.smallFlareAlpha : BossClarity.flareAlpha
+        let busyFloor = small ? FieldClarity.busySmallFlareAlpha : FieldClarity.busyFlareAlpha
         flare.size = CGSize(width: side, height: side)
         flare.color = color
         flare.colorBlendFactor = color == .white ? 0 : 0.65
-        flare.alpha = 1 + (floor - 1) * focus
+        flare.alpha = min(1 + (floor - 1) * focus, 1 + (busyFloor - 1) * crowd)
         flare.zPosition = requested >= Self.flareUnderBulletsSize || focus > 0 ? Self.underBulletsZ : 0
         flare.position = position
         flare.zRotation = rotation
@@ -2634,9 +2661,11 @@ final class GameScene: SKScene {
     /// The ring still marks the real blast radius; only the soft glow steps back on the boss.
     private func explosion(at position: CGPoint, radius: CGFloat, color: UIColor) {
         let focus = bossFocus(at: position)
+        let crowd = fieldCrowd()
         let full = radius * 2.6
-        let side = full + (min(full, BossClarity.explosionMaxSide) - full) * focus
-        let peak = 1 + (BossClarity.explosionAlpha - 1) * focus
+        let side = min(full + (min(full, BossClarity.explosionMaxSide) - full) * focus,
+                       FieldClarity.calmExplosionMaxSide + (FieldClarity.busyExplosionMaxSide - FieldClarity.calmExplosionMaxSide) * crowd)
+        let peak = min(1 + (BossClarity.explosionAlpha - 1) * focus, 1 + (FieldClarity.busyExplosionAlpha - 1) * crowd)
         let flash = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side, height: side))
         flash.color = color
         flash.colorBlendFactor = 1
@@ -2654,6 +2683,13 @@ final class GameScene: SKScene {
         ]))
         ring(at: position, color: color, from: radius * 0.3, to: radius, duration: 0.3, width: 4)
         burst(at: position, color: color, count: focus > 0.5 ? 12 : 22, speed: radius * 3.2, lifetime: 0.4, scale: 0.6)
+    }
+
+    /// 0 while the field is calm, easing to 1 as live flares, rings and emitters pile up.
+    private func fieldCrowd() -> CGFloat {
+        let load = CGFloat(activeFlares + activeRings + activeEmitters)
+        let t = min(1, max(0, (load - FieldClarity.calmLoad) / (FieldClarity.busyLoad - FieldClarity.calmLoad)))
+        return t * t * (3 - 2 * t)
     }
 
     /// Where the living boss is this frame (scene space) and its body radius. Cached per frame.
