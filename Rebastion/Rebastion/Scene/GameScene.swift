@@ -1877,7 +1877,7 @@ final class GameScene: SKScene {
             case let .wallBounce(position):
                 wallImpact(at: position)
                 sound.play(.bounce, volume: 0.25)
-            case let .hit(enemyID, position, damage, critical, type):
+            case let .hit(enemyID, position, damage, critical, type, combo):
                 let p = point(position)
                 hitImpact(at: p, enemy: enemyNodes[enemyID], color: type.uiColor, critical: critical)
                 damageLabel(damage, at: p, color: critical ? Neon.gold : .white, critical: critical)
@@ -1886,7 +1886,7 @@ final class GameScene: SKScene {
                     haptics.impact(.rigid, intensity: 0.7, minInterval: 0.08)
                     addTrauma(0.06)
                 } else {
-                    sound.play(.hit, variant: min(11, engine.combo / 3), volume: 0.55)
+                    sound.play(.hit, variant: min(11, combo / 3), volume: 0.55)
                     haptics.impact(.light, intensity: 0.45, minInterval: 0.07)
                 }
             case let .dot(position, damage, type):

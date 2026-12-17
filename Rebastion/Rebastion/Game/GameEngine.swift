@@ -1574,7 +1574,7 @@ final class GameEngine {
             let damage = baseDamage * mods.damage * traits.damage * (ball.swordUntil > time ? 2 : 1)
             enemies[i].cannonHealth[side] -= damage
             stats.damageDealt += damage
-            events.append(.hit(enemyID: boss.id, position: ball.position, damage: damage, critical: false, type: ball.type))
+            events.append(.hit(enemyID: boss.id, position: ball.position, damage: damage, critical: false, type: ball.type, combo: combo))
             if enemies[i].cannonHealth[side] <= 0 {
                 enemies[i].cannonHealth[side] = 0
                 bonusCores += 8
@@ -2613,7 +2613,7 @@ final class GameEngine {
         for i in enemies.indices where enemies[i].isAlive {
             guard distance(enemies[i].position, ball.position) < traits.aoeRadius + enemies[i].radius else { continue }
             damageEnemy(at: i, amount: damage, type: ball.type)
-            events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: damage, critical: false, type: ball.type))
+            events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: damage, critical: false, type: ball.type, combo: combo))
         }
         events.append(.explosion(position: ball.position, radius: traits.aoeRadius, type: ball.type))
         // Drop back to the hero to be caught.
@@ -2728,7 +2728,7 @@ final class GameEngine {
                 for i in enemies.indices where enemies[i].isAlive {
                     guard distance(enemies[i].position, vortex.position) < vortex.blastRadius + enemies[i].radius else { continue }
                     damageEnemy(at: i, amount: vortex.blastDamage, type: vortex.type)
-                    events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: vortex.blastDamage, critical: vortex.isUltimate, type: vortex.type))
+                    events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: vortex.blastDamage, critical: vortex.isUltimate, type: vortex.type, combo: combo))
                 }
             }
             events.append(.vortexCollapsed(vortex.position, radius: max(vortex.radius, vortex.blastRadius), ultimate: vortex.isUltimate))
@@ -2839,7 +2839,7 @@ final class GameEngine {
         }
 
         damageEnemy(at: index, amount: damage, type: ball.type)
-        events.append(.hit(enemyID: enemy.id, position: ball.position, damage: damage, critical: critical, type: ball.type))
+        events.append(.hit(enemyID: enemy.id, position: ball.position, damage: damage, critical: critical, type: ball.type, combo: combo))
         applyStatus(traits, to: index, sourceDamage: baseDamage * mods.damage, type: ball.type)
 
         let origin = enemies[index].position
@@ -2861,7 +2861,7 @@ final class GameEngine {
                 damageEnemy(at: targetIndex, amount: chainDamage, type: ball.type)
                 applyStatus(traits, to: targetIndex, sourceDamage: sourceDamage, type: ball.type)
                 events.append(.chain(from: from, to: target.position, type: ball.type))
-                events.append(.hit(enemyID: target.id, position: target.position, damage: chainDamage, critical: false, type: ball.type))
+                events.append(.hit(enemyID: target.id, position: target.position, damage: chainDamage, critical: false, type: ball.type, combo: combo))
                 from = target.position
             }
         }
@@ -2880,7 +2880,7 @@ final class GameEngine {
                 if traits.aoeAppliesStatus {
                     applyStatus(traits, to: other, sourceDamage: sourceDamage, type: ball.type)
                 }
-                events.append(.hit(enemyID: enemies[other].id, position: enemies[other].position, damage: aoeDamage, critical: false, type: ball.type))
+                events.append(.hit(enemyID: enemies[other].id, position: enemies[other].position, damage: aoeDamage, critical: false, type: ball.type, combo: combo))
             }
             events.append(.explosion(position: origin, radius: traits.aoeRadius, type: ball.type))
         }
@@ -3663,7 +3663,7 @@ final class GameEngine {
             }
             for enemy in enemies.prefix(6) {
                 events.append(.chain(from: CGPoint(x: enemy.position.x + 18, y: 10), to: enemy.position, type: .lightning))
-                events.append(.hit(enemyID: enemy.id, position: enemy.position, damage: 420, critical: true, type: .supernova))
+                events.append(.hit(enemyID: enemy.id, position: enemy.position, damage: 420, critical: true, type: .supernova, combo: combo))
             }
 
         case "boss_hydra":

@@ -5,7 +5,9 @@ import CoreGraphics
 enum GameEvent {
     case ballLaunched(type: BallType, origin: CGPoint, angle: CGFloat)
     case wallBounce(CGPoint)
-    case hit(enemyID: Int, position: CGPoint, damage: Double, critical: Bool, type: BallType)
+    /// `combo` is the kill chain running when the hit lands (0 = no chain), captured per hit
+    /// like `enemyKilled.combo`, so the scene never reads `engine.combo` while draining.
+    case hit(enemyID: Int, position: CGPoint, damage: Double, critical: Bool, type: BallType, combo: Int)
     case dot(position: CGPoint, damage: Double, type: BallType)
     case shieldBlock(CGPoint)
     case chain(from: CGPoint, to: CGPoint, type: BallType)
