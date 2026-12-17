@@ -1898,11 +1898,11 @@ final class GameScene: SKScene {
             case let .freeze(position):
                 burst(at: point(position), color: UIColor(red: 0.7, green: 0.95, blue: 1, alpha: 1), count: 10, speed: 90, lifetime: 0.4, scale: 0.4)
                 sound.play(.freeze, volume: 0.6)
-            case let .enemyKilled(position, kind, elite, radius, _):
+            case let .enemyKilled(position, kind, elite, radius, _, combo):
                 let p = point(position)
                 // Combo tier 0–6: each step lifts the kill pop a semitone and fattens its ring,
                 // so a chain audibly and visibly climbs.
-                let comboTier = min(6, engine.combo / 4)
+                let comboTier = min(6, combo / 4)
                 burst(at: p, color: kind.particleColor, count: elite ? 40 : 18, speed: elite ? 260 : 170, lifetime: elite ? 0.7 : 0.45, scale: elite ? 0.8 : 0.55)
                 ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3 + CGFloat(comboTier) * 0.3)
                 // White core pop: a brief flash that sells the burst without hiding the arena.

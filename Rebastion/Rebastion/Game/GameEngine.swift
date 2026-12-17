@@ -2942,7 +2942,7 @@ final class GameEngine {
             gainExperience(xp)
             gainPulseEnergy((enemy.isElite || enemy.kind == .boss) ? 0.09 : 0.04)
 
-            events.append(.enemyKilled(position: enemy.position, kind: enemy.kind, elite: enemy.isElite, radius: enemy.radius, experience: xp))
+            events.append(.enemyKilled(position: enemy.position, kind: enemy.kind, elite: enemy.isElite, radius: enemy.radius, experience: xp, combo: combo))
 
             switch enemy.kind {
             case .splitter:

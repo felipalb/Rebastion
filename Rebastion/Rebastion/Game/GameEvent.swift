@@ -11,7 +11,9 @@ enum GameEvent {
     case chain(from: CGPoint, to: CGPoint, type: BallType)
     case explosion(position: CGPoint, radius: CGFloat, type: BallType)
     case freeze(CGPoint)
-    case enemyKilled(position: CGPoint, kind: EnemyKind, elite: Bool, radius: CGFloat, experience: Int)
+    /// `combo` is the chain length counting this kill (1 = first kill of a chain), captured
+    /// when the enemy dies, so several kills in one step each carry their own value.
+    case enemyKilled(position: CGPoint, kind: EnemyKind, elite: Bool, radius: CGFloat, experience: Int, combo: Int)
     case enemyEscaped(CGPoint)
     case enemyShot(CGPoint)
     case bulletBlocked(CGPoint)
