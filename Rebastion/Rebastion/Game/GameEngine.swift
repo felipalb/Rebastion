@@ -421,6 +421,8 @@ final class GameEngine {
     @ObservationIgnored private var launchTimer = 0.0
     @ObservationIgnored private var spawnTimer = 0.0
     @ObservationIgnored private var spawnRemaining = 0
+    /// Counts down after an escape costs a life; more escapes in the meantime cost nothing.
+    @ObservationIgnored private var escapeGrace = 0.0
     @ObservationIgnored private var bossPending = false
     @ObservationIgnored private var waveClearTimer: Double?
     @ObservationIgnored private var comboTimer = 0.0
@@ -477,6 +479,13 @@ final class GameEngine {
     private var currentLaunchInterval: Double { mods.launchInterval / (overclockTimer > 0 ? 3 : 1) }
 
     static let maxBullets = 140
+    /// Most enemies alive at once before the spawner waits for room. A swarm refills the moment
+    /// one falls, so it sits at its cap all wave long: a lower cap keeps that constant pressure
+    /// near a normal wave's peak (34 to 35 on waves 16 to 19), where an uncapped swarm reached 71.
+    static let maxLiveEnemies = 40
+    static let maxLiveEnemiesSwarm = 34
+    /// After an escape costs a life, further escapes within this window are free.
+    static let escapeGraceDuration = 0.7
     static let edgeRange = -3.0...4.0
     /// Past this score enemies may fire run-ending shots.
     static let lethalScoreThreshold = 300_000
@@ -614,6 +623,9 @@ final class GameEngine {
     func start(config: RunConfig) {
         self.config = config
         rng = SeededGenerator(seed: config.seed)
+        #if DEBUG
+        if let seed = Self.debugSeed { rng = SeededGenerator(seed: seed) }
+        #endif
         nextID = 1
         wave = 1
         level = 1
@@ -643,6 +655,7 @@ final class GameEngine {
         pendingChest = false
         waveClearTimer = nil
         heroInvulnerability = 0
+        escapeGrace = 0
         time = 0
         pulseCooldown = 0
         pulseCooldownSeconds = 0
@@ -1245,7 +1258,9 @@ final class GameEngine {
             spawnTimer = 3
             return
         }
-        guard spawnRemaining > 0 else { return }
+        // A full screen holds the next spawn (the timer stays due) until a kill makes room.
+        let liveCap = waveModifier == .swarm ? Self.maxLiveEnemiesSwarm : Self.maxLiveEnemies
+        guard spawnRemaining > 0, enemies.count < liveCap else { return }
         spawnRemaining -= 1
         spawnTimer = spawnInterval * rng.range(0.7...1.3)
         let kind = rollKind()
@@ -1343,6 +1358,7 @@ final class GameEngine {
 
     private func updateEnemies(_ dt: Double) {
         let lineY = heroY
+        escapeGrace = max(0, escapeGrace - dt)
         var escaped: [Int] = []
         for index in enemies.indices {
             var enemy = enemies[index]
@@ -1396,10 +1412,17 @@ final class GameEngine {
                 }
             }
             enemies.removeAll { escaped.contains($0.id) }
+            // One life at most per grace window: a pack slipping through together (or right
+            // behind) costs one life, not one each. The ground still breaks under every one.
+            let lost = escapeGrace > 0 ? 0 : 1
+            if lost > 0 { escapeGrace = Self.escapeGraceDuration }
             #if DEBUG
-            debugTally(.escaped, escaped.count)
+            debugTally(.escaped, lost)
+            if Self.autoPlay, escaped.count > lost {
+                debugLog("escape sem custo: x\(escaped.count - lost) · onda \(wave) · t \(debugFormat(debugRunClock))s")
+            }
             #endif
-            loseLife(count: escaped.count)
+            loseLife(count: lost)
         }
     }
 
@@ -3813,6 +3836,11 @@ extension GameEngine {
     }()
     /// `-simSpeed N` (1…8): engine steps per frame, to play a long run in a few minutes.
     static let simSpeed = min(8, max(1, UserDefaults.standard.integer(forKey: "simSpeed")))
+    /// `-seed N`: a fixed run seed, to replay the same scenario before and after a change.
+    static let debugSeed: UInt64? = {
+        let seed = UserDefaults.standard.integer(forKey: "seed")
+        return seed > 0 ? UInt64(seed) : nil
+    }()
 
     fileprivate func debugLog(_ line: String) {
         FileHandle.standardOutput.write(Data("[AUTOPLAY] \(line)\n".utf8))
