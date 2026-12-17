@@ -33,6 +33,32 @@ enum SceneTextures {
         return SKTexture(image: image)
     }()
 
+    /// Four-point twinkle star with a soft halo: the "dazed" stars over a stunned enemy.
+    /// White, tinted per use.
+    static let star: SKTexture = {
+        let size = CGSize(width: 32, height: 32)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let c = CGPoint(x: 16, y: 16)
+            let path = CGMutablePath()
+            // Long points on the axes, pinched waist between them.
+            let outer: CGFloat = 13
+            let inner: CGFloat = 3.6
+            for i in 0..<8 {
+                let angle = CGFloat(i) * .pi / 4 - .pi / 2
+                let r = i.isMultiple(of: 2) ? outer : inner
+                let p = CGPoint(x: c.x + cos(angle) * r, y: c.y + sin(angle) * r)
+                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+            cg.setShadow(offset: .zero, blur: 4, color: UIColor.white.withAlphaComponent(0.8).cgColor)
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.addPath(path)
+            cg.fillPath()
+        }
+        return SKTexture(image: image)
+    }()
+
     /// Thin glowing ring for shockwaves. The stroke's center sits at `ringRadiusRatio` of the
     /// half-size, so a sprite can be sized to put the line exactly on a target radius.
     static let ringRadiusRatio: CGFloat = 52 / 64

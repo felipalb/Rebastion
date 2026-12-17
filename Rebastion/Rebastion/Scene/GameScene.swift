@@ -586,7 +586,7 @@ final class GameScene: SKScene {
                 enemyLayer.addChild(node)
             }
             node.position = point(enemy.position)
-            node.sync(enemy, dt: dt, lineY: engine.heroY)
+            node.sync(enemy, dt: dt, lineY: engine.heroY, time: engine.time)
             if enemy.kind != .boss, enemy.position.y + enemy.radius >= engine.heroY - 6 {
                 crackGroundIfNeeded(at: enemy.position.x)
             }

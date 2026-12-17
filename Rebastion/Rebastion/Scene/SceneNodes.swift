@@ -69,6 +69,14 @@ final class EnemyNode: SKNode {
     private var lungeCooldown = 0.0
     private var afterimageTimer = 0.0
     private var isFrozen = false
+    /// A splitter child still hatching: 1 while it hangs dazed, easing to 0 as it reaches full
+    /// speed (read from `Enemy.hatchFactor`). Drives the orbiting stars, the sway and the slow wings.
+    private var daze: CGFloat = 0
+    private var hatched = false
+    private var dizzy: SKNode?
+    private var dizzyStars: [SKSpriteNode] = []
+    private var dizzyAngle: CGFloat = 0
+    private var dizzyAge = 0.0
 
     private var flashTime = 0.0
     private var animTime: Double
@@ -187,9 +195,11 @@ final class EnemyNode: SKNode {
     required init?(coder aDecoder: NSCoder) { fatalError() }
 
     /// `lineY` is the defense line in engine space; melee enemies lunge at it as they arrive.
-    func sync(_ enemy: Enemy, dt: Double, lineY: CGFloat) {
+    /// `time` is the engine clock (only the hatching splitter children read it).
+    func sync(_ enemy: Enemy, dt: Double, lineY: CGFloat, time: Double) {
         guard !isDying else { return }
         isFrozen = enemy.status.isFrozen && enemy.kind != .boss
+        if enemy.splitBornAt != nil, !hatched { updateDaze(enemy, time: time) }
         if let hydra = enemy.hydra { syncHydra(hydra, enemy: enemy, dt: dt) }
         syncCharge(enemy)
         syncFinale(enemy)
@@ -602,7 +612,7 @@ final class EnemyNode: SKNode {
             || state == .enrage || (state == .dodge && animator.step == 1)
             || (state == .charge && chargeStage == .dash)
             || (state == .finale && finaleAction == .transform)
-        if trailing, rate > 0 {
+        if trailing, rate > 0, daze == 0 {
             afterimageTimer -= dt
             if afterimageTimer <= 0 {
                 afterimageTimer = kind == .boss ? 0.06 : 0.04
@@ -610,7 +620,8 @@ final class EnemyNode: SKNode {
             }
         }
 
-        animator.update(dt * rate)
+        // Dazed wings beat slowly and pick up as the child finds its speed.
+        animator.update(dt * rate * Double(1 - DizzyStars.wingSlowdown * daze))
     }
 
     private func settle(_ enemy: Enemy, fade: Double) {
@@ -719,10 +730,86 @@ final class EnemyNode: SKNode {
             attackLift = CGFloat(sin(p * .pi)) * 3
         }
 
+        // Dazed: the head lolls from side to side (fading out with the daze).
+        let sway = daze * DizzyStars.sway * CGFloat(sin(t * DizzyStars.swayRate))
         body.position = CGPoint(x: knock.dx, y: knock.dy + bob + attackLift)
-        body.zRotation = tilt + bank
+        body.zRotation = tilt + bank + sway
+        if dizzy != nil { updateDizzy(dt: dt * rate) }
         body.xScale = 1 + breathe + squash + attackScale
         body.yScale = 1 - breathe * 0.6 - squash + attackScale * 0.4
+    }
+
+    // MARK: Hatching daze
+
+    private func updateDaze(_ enemy: Enemy, time: Double) {
+        let floor = CGFloat(Enemy.splitDazeSpeed)
+        let next = max(0, min(1, (1 - enemy.hatchFactor(at: time)) / (1 - floor)))
+        if next > 0.001 {
+            if dizzy == nil { buildDizzy() }
+            daze = next
+        } else {
+            daze = 0
+            hatched = true
+            wakeUp()
+        }
+    }
+
+    /// Three little stars circling over the head: built once per hatchling, gone when it wakes.
+    private func buildDizzy() {
+        let halo = SKNode()
+        halo.position = CGPoint(x: 0, y: radius * DizzyStars.height)
+        body.addChild(halo)
+        dizzyStars = (0..<DizzyStars.count).map { _ in
+            let star = SKSpriteNode(texture: SceneTextures.star, size: CGSize(width: DizzyStars.size, height: DizzyStars.size))
+            star.color = DizzyStars.color
+            star.colorBlendFactor = 1
+            star.blendMode = .add
+            star.setScale(0)
+            halo.addChild(star)
+            return star
+        }
+        dizzy = halo
+        dizzyAge = 0
+        dizzyAngle = CGFloat(enemyID % 7) * 0.9
+    }
+
+    /// Orbit on a flat ellipse so it reads as a ring around the head: the near half (lower on
+    /// screen) is bigger, brighter and drawn over the body; the far half goes behind it.
+    private func updateDizzy(dt: Double) {
+        dizzyAge += dt
+        dizzyAngle += CGFloat(dt) * DizzyStars.spin
+        // Pops in with a small overshoot, holds while the child hangs, fades as it speeds up.
+        let p = CGFloat(min(1, dizzyAge / DizzyStars.popTime))
+        let pop = p < 1 ? 1 + 0.25 * sin(p * .pi) : 1
+        let grow = min(1, p * 1.4) * pop
+        let fade = min(1, daze * DizzyStars.fadeGain)
+        let rx = radius * DizzyStars.orbitX
+        let ry = radius * DizzyStars.orbitY
+        for (i, star) in dizzyStars.enumerated() {
+            let a = dizzyAngle + CGFloat(i) * 2 * .pi / CGFloat(DizzyStars.count)
+            let depth = sin(a)   // -1 = nearest (front, lower), +1 = farthest
+            star.position = CGPoint(x: cos(a) * rx, y: depth * ry)
+            star.zPosition = depth < 0 ? 0.7 : -0.3
+            star.setScale(grow * (0.85 - 0.2 * depth))
+            star.alpha = fade * (0.8 - 0.25 * depth)
+            star.zRotation = -dizzyAngle * 1.3
+        }
+    }
+
+    /// Full speed: a quick squash as it snaps out of it, and the stars fly off.
+    private func wakeUp() {
+        squashTime = 0
+        squashAmount = DizzyStars.wakeSquash
+        guard let halo = dizzy else { return }
+        dizzy = nil
+        for star in dizzyStars {
+            let out = CGVector(dx: star.position.x * 0.8, dy: star.position.y * 0.8 + 6)
+            let fly = SKAction.move(by: out, duration: DizzyStars.scatterTime)
+            fly.timingMode = .easeOut
+            star.run(.group([fly, .fadeOut(withDuration: DizzyStars.scatterTime), .scale(to: 0.3, duration: DizzyStars.scatterTime)]))
+        }
+        dizzyStars = []
+        halo.run(.sequence([.wait(forDuration: DizzyStars.scatterTime + 0.02), .removeFromParent()]))
     }
 
     private func updateTint(_ enemy: Enemy, dt: Double) {
@@ -1234,6 +1321,31 @@ final class BallNode: SKNode {
 
 /// Look and timing of the shielded enemy's guard arc (presentation only; the rule is in
 /// `GameEngine`: hits from below the centre while the ball rises deal `shieldedBlock`).
+/// The stunned look of a splitter child while it hatches (`Enemy.hatchFactor` < 1), so the
+/// player reads the window to shoot it before it dives. Visual only.
+private enum DizzyStars {
+    static let count = 3
+    static let color = UIColor(red: 1, green: 0.93, blue: 0.55, alpha: 1)
+    /// Star side in points (front of the orbit; the far side draws ~25% smaller).
+    static let size: CGFloat = 13
+    /// Orbit center above the body, and its half-width / half-height, in enemy radii.
+    static let height: CGFloat = 1.6
+    static let orbitX: CGFloat = 1.15
+    static let orbitY: CGFloat = 0.32
+    /// Radians per second (~1.4 turns).
+    static let spin: CGFloat = 9
+    static let popTime = 0.14
+    /// Stars stay at full until the daze is half gone, then fade with it.
+    static let fadeGain: CGFloat = 2
+    /// Head sway in radians and its rate (rad/s of the sine).
+    static let sway: CGFloat = 0.2
+    static let swayRate = 10.0
+    /// Wing animation speed lost at full daze (0.6 = beats at 40%).
+    static let wingSlowdown: CGFloat = 0.6
+    static let wakeSquash: CGFloat = 0.16
+    static let scatterTime = 0.16
+}
+
 private enum ShieldGuard {
     static let color = UIColor(red: 0.45, green: 0.75, blue: 1, alpha: 1)
     /// Half the arc's opening, in radians (about 130 degrees in total).
