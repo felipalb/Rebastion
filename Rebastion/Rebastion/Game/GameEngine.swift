@@ -2966,6 +2966,10 @@ final class GameEngine {
         if shieldBlocks {
             damage *= Self.shieldedBlock
             events.append(.shieldBlock(CGPoint(x: enemy.position.x, y: enemy.position.y + enemy.radius)))
+        } else if enemy.kind == .shielded {
+            // Open side (from above or the flanks): full damage. The event carries the ball's
+            // impact point so the scene can reward the bank shot where it actually landed.
+            events.append(.shieldBypassed(ball.position))
         }
         #if DEBUG
         if enemy.kind == .shielded {

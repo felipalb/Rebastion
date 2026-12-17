@@ -2173,6 +2173,8 @@ final class GameScene: SKScene {
                 burst(at: point(position), color: Neon.cyan, count: 6, speed: 140, lifetime: 0.2, scale: 0.3)
                 shieldedEnemyNode(blockingAt: position)?.shieldBlocked()
                 sound.play(.shield, volume: 0.6)
+            case .shieldBypassed:
+                break
             case let .chain(from, to, type):
                 lightning(from: point(from), to: point(to), color: type.uiColor)
                 sound.play(.zap, volume: 0.5)

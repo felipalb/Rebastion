@@ -10,6 +10,8 @@ enum GameEvent {
     case hit(enemyID: Int, position: CGPoint, damage: Double, critical: Bool, type: BallType, combo: Int)
     case dot(position: CGPoint, damage: Double, type: BallType)
     case shieldBlock(CGPoint)
+    /// A ball hit a `shielded` enemy on its open side (not from below), at the impact point.
+    case shieldBypassed(CGPoint)
     case chain(from: CGPoint, to: CGPoint, type: BallType)
     case explosion(position: CGPoint, radius: CGFloat, type: BallType)
     case freeze(CGPoint)
