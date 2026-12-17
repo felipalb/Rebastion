@@ -30,6 +30,9 @@ final class SoundEngine {
         case shieldBypass
         /// A splitter dying: two quick downward "fwip"s, one per fast runner it drops.
         case splitterSplit
+        /// A ball banking off the ceiling: a brighter glassy "tonk" (B5 or G#5) over a soft E5
+        /// body, a step over the side-wall `bounce`. Says "bank shot", the way past a `shielded`.
+        case ceilingBounce
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -43,6 +46,7 @@ final class SoundEngine {
             case .shieldBlock: 0.07
             case .shieldBypass: 0.1
             case .splitterSplit: 0.12
+            case .ceilingBounce: 0.07
             default: 0.05
             }
         }
@@ -51,7 +55,9 @@ final class SoundEngine {
         /// sounds machine-gunned. Musical cues (arpeggios, combo stings) stay in tune.
         var pitchJitter: Float {
             switch self {
-            case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
+            case .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
+            // The side-wall knock already moves with the impact height (`playBounce`).
+            case .bounce, .ceilingBounce: 0.02
             case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill, .shieldBlock: 0.025
             case .shieldBypass: 0.015
             case .splitterSplit: 0.03
@@ -73,7 +79,7 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach, .shieldBlock: true
+            case .kill, .bounce, .ceilingBounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -81,7 +87,7 @@ final class SoundEngine {
         /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
         var isDuckable: Bool {
             switch self {
-            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
+            case .hit, .kill, .bounce, .ceilingBounce, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -236,11 +242,56 @@ final class SoundEngine {
         ]
 
         static func variant(for slot: HeroGearSlot) -> Int { families.firstIndex(of: slot) ?? 0 }
+
+        /// Rapid-fire trim. `burst` is a leaky count of recent launches (each adds 1, it leaks
+        /// with `burstTau`), so a steady stream settles at 1 / (1 − e^(−interval / tau)):
+        /// ≈ 2.7 at the normal 7 a second, ≈ 5 at 14 a second (Sobrecarga, Eco). From `burstCalm`
+        /// to `burstFull` the launch eases down to `burstTrimDB`, so a fast volley sits a little
+        /// back instead of stacking up over the hits. A normal stream is never touched.
+        static let burstTau = 0.3
+        static let burstCalm = 2.8
+        static let burstFull = 5.0
+        static let burstTrimDB: Float = -2
+
+        static func burstGain(_ burst: Double) -> Float {
+            let depth = Float(max(0, min(1, (burst - burstCalm) / (burstFull - burstCalm))))
+            return pow(10, burstTrimDB * depth / 20)
+        }
     }
 
-    /// A ball leaving the hero: the shared "thup" coloured by the ball's family.
+    /// Wall knocks. Side walls sound a woody "tok" (E5, F#5) whose pitch follows the impact
+    /// height, so a ball zig-zagging up the field climbs (−1 st at the hero, +2 st at the top).
+    /// The ceiling has its own brighter "tonk" (`ceilingBounce`), 1 dB over the side knock,
+    /// because a bank off the top is the shot that beats the `shielded` plate. Peaks put the
+    /// side knock at the old "tok"'s speaker-weighted loudness (−34.4 dB, HP 400 Hz + shelf
+    /// +4 dB @ 2 kHz, max RMS over 50 ms), measured in Python; the old one was brighter
+    /// (power centroid ~2.6 kHz, 15% over 4 kHz), the new ones sit at 1.2–1.6 kHz and ≤ 6%.
+    fileprivate enum BounceMix {
+        static let sidePeaks: [Float] = [0.122, 0.111]
+        static let ceilingPeaks: [Float] = [0.106, 0.115]
+        static let lowSemitones: Float = -1
+        static let highSemitones: Float = 2
+    }
+
+    /// A ball leaving the hero: the shared "thup" coloured by the ball's family, eased down a
+    /// little when launches pile up (see `LaunchMix.burstGain`).
     func playLaunch(_ slot: HeroGearSlot, volume: Float) {
-        play(.launch, variant: LaunchMix.variant(for: slot), volume: volume)
+        let now = CACurrentMediaTime()
+        launchBurst = launchBurst * exp(-max(0, now - lastLaunch) / LaunchMix.burstTau) + 1
+        lastLaunch = now
+        play(.launch, variant: LaunchMix.variant(for: slot), volume: volume * LaunchMix.burstGain(launchBurst))
+    }
+
+    /// A ball knocking a wall. `height` 0…1 = how far up the field the side-wall impact is
+    /// (0 = hero line, 1 = top); ignored on the ceiling.
+    func playBounce(ceiling: Bool, height: Double, volume: Float) {
+        if ceiling {
+            play(.ceilingBounce, volume: volume)
+        } else {
+            let h = Float(max(0, min(1, height)))
+            let semitones = BounceMix.lowSemitones + (BounceMix.highSemitones - BounceMix.lowSemitones) * h
+            play(.bounce, volume: volume, pitch: pow(2, semitones / 12))
+        }
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
@@ -279,6 +330,9 @@ final class SoundEngine {
     ))
     private var buffers: [Sound: [AVAudioPCMBuffer]] = [:]
     private var lastPlayed: [Sound: CFTimeInterval] = [:]
+    /// Leaky count of recent launches and when the last one came (see `LaunchMix.burstGain`).
+    private var launchBurst = 0.0
+    private var lastLaunch: CFTimeInterval = 0
     private let sampleRate = 44_100.0
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?
@@ -475,12 +529,24 @@ final class SoundEngine {
 
     private func buildBuffers() {
         buffers[.launch] = launchBuffers()
-        // Wall knock: short woody "tok" (click + falling sine), two timbres so long rallies breathe.
-        buffers[.bounce] = [(620.0, 0.12), (760.0, 0.1)].map { f, peak in
-            normalized(mix([
-                noise(0.012, gain: 0.5, cutoff: 0.9),
-                tone(0.05, from: f, to: f * 0.72, wave: .sine, gain: 0.5),
-                tone(0.03, from: f * 2.4, to: f * 1.9, wave: .triangle, gain: 0.12),
+        // Side-wall knock: a woody "tok" in E (E5, F#5): a short soft click, a body that drops
+        // ~2.5 semitones, and two damped wood-block modes (2.57×, 4.1×) that die in a few ms.
+        buffers[.bounce] = zip([(Note.e5, UInt32(0xB0C1)), (Note.fs5, UInt32(0xB0C2))], BounceMix.sidePeaks).map { spec, peak in
+            let (f, seed) = spec
+            return normalized(mix([
+                noise(0.006, gain: 0.45, cutoff: 0.55, seed: seed, attack: 0.001),
+                tone(0.045, from: f, to: f * 0.86, wave: .sine, gain: 0.5, attack: 0.0015),
+                partialTone(0.035, f: f, partials: [(2.57, 0.35, 0.008), (4.1, 0.12, 0.004)], gain: 0.5, attack: 0.0015),
+            ]), peak: peak)
+        }
+        // Ceiling knock: a brighter glassy "tonk" (B5, G#5: free-bar modes that ring ~0.1 s)
+        // over a soft E5 body, so a bank off the top reads apart from the side walls.
+        buffers[.ceilingBounce] = zip([(Note.b5, UInt32(0xCE01)), (Note.gs5, UInt32(0xCE02))], BounceMix.ceilingPeaks).map { spec, peak in
+            let (f, seed) = spec
+            return normalized(mix([
+                noise(0.005, gain: 0.4, cutoff: 0.7, seed: seed, attack: 0.001),
+                partialTone(0.11, f: f, partials: [(1, 1, 0.035), (2.76, 0.28, 0.012), (5.4, 0.08, 0.005)], gain: 0.32, attack: 0.0015),
+                tone(0.05, from: Note.e5, to: Note.e5 * 0.9, wave: .sine, gain: 0.25, attack: 0.0015),
             ]), peak: peak)
         }
         // Ball hit: three short impact timbres (no square wave). Each streak tier opens the

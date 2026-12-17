@@ -2217,7 +2217,9 @@ final class GameScene: SKScene {
                 sound.playLaunch(type.gearSlot, volume: 0.3)
             case let .wallBounce(position):
                 wallImpact(at: position)
-                sound.play(.bounce, volume: 0.25)
+                // Side walls knock a "tok" that climbs with the impact height; the ceiling has its
+                // own brighter "tonk", so a bank shot reads apart by ear.
+                sound.playBounce(ceiling: isCeiling(position), height: 1 - Double(position.y / max(1, engine.heroY)), volume: 0.25)
             case let .hit(enemyID, position, damage, critical, type, combo):
                 let p = point(position)
                 hitImpact(at: p, enemy: enemyNodes[enemyID], color: type.uiColor, critical: critical)
@@ -2400,7 +2402,8 @@ final class GameScene: SKScene {
                 let p = point(position)
                 flare(at: p, color: .white, size: 44, duration: 0.12)
                 ring(at: p, color: UltimateKind.mirror.tint, from: 6, to: 40, duration: 0.2, width: 2)
-                sound.play(.bounce, volume: 0.5)
+                // The mirror bends the ball back up the field like a bank: the glassy ceiling "tonk".
+                sound.play(.ceilingBounce, volume: 0.5)
             case let .barrierBlock(position):
                 let p = point(position)
                 flare(at: p, color: UltimateKind.bulwark.tint, size: 34, duration: 0.1)
@@ -2707,6 +2710,11 @@ final class GameScene: SKScene {
     }
 
     /// Engine-space position of a ball touching the left, right or top wall.
+    /// A wall bounce away from both side walls hit the ceiling (engine coordinates).
+    private func isCeiling(_ position: CGPoint) -> Bool {
+        position.x >= 14 && position.x <= size.width - 14
+    }
+
     private func wallImpact(at position: CGPoint) {
         let p = point(position)
         let inward: CGFloat
