@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** Livre
+- **Design/Animação/Áudio:** EM USO (2026-12-17) — `UI/HUDViews.swift` (rótulo "TRAVADA" da habilidade e outros rótulos da HUD) e `Scene/GameScene.swift` (só os helpers de efeito `flare(...)`/explosão perto do chefe e `damageLabel(...)`; não toco em `case .enemyEscaped` nem em `GameEvent.swift`/`GameEngine.swift`).
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
