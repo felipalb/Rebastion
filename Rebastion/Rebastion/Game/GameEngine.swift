@@ -250,6 +250,22 @@ struct Enemy: Identifiable {
     var shieldAngle = 0.0
     /// Regenerating elites stop healing for a moment after each hit (seconds left).
     var regenPause = 0.0
+    /// Engine time when this enemy hatched from a dead splitter; nil for every other spawn.
+    var splitBornAt: Double?
+
+    /// Descent speed multiplier of a splitter child `age` seconds after hatching: dazed at 10%
+    /// for `splitDaze` seconds, then a smoothstep up to full speed at `splitHatchTime`.
+    /// Children of a splitter killed near the line used to cross it before anyone could react
+    /// (11% of those born under 150 pt escaped, against 0.2% of the rest); the hatch gives
+    /// ~0.6 s more. 1 for every other enemy.
+    func hatchFactor(at time: Double) -> CGFloat {
+        guard let born = splitBornAt else { return 1 }
+        let t = min(1, max(0, (time - born - Self.splitDaze) / (Self.splitHatchTime - Self.splitDaze)))
+        return CGFloat(Self.splitDazeSpeed + (1 - Self.splitDazeSpeed) * t * t * (3 - 2 * t))
+    }
+    static let splitDaze = 0.3
+    static let splitHatchTime = 1.0
+    static let splitDazeSpeed = 0.1
     /// Evolved Mecha arm cannons' health (left, right). A destroyed cannon stops firing.
     var cannonHealth: [Double] = []
 
@@ -769,6 +785,7 @@ final class GameEngine {
             debugEscapes = [:]
             debugWaveEscapes = (0, 0)
             debugShieldHits = (0, 0)
+            debugHatch = DebugHatch()
             if let first = Self.waveTest {
                 debugStartAtWave(first)
                 return
@@ -1106,6 +1123,7 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugWaveEscapes = (all: 0, costly: 0)
     /// Ball hits on shielded enemies this run: into the shield (from below) or on the open side.
     @ObservationIgnored fileprivate var debugShieldHits = (blocked: 0, open: 0)
+    @ObservationIgnored fileprivate var debugHatch = DebugHatch()
     #endif
 
     // MARK: Update loop
@@ -1429,7 +1447,7 @@ final class GameEngine {
                 let slow = enemy.kind == .boss ? enemy.status.slow * 0.5 : enemy.status.slow
                 slowFactor = CGFloat(max(0.15, 1 - slow))
             }
-            let speed = frozen ? 0 : enemy.speed * slowFactor
+            let speed = frozen ? 0 : enemy.speed * slowFactor * enemy.hatchFactor(at: time)
 
             switch enemy.kind {
             case .shooter:
@@ -3095,6 +3113,10 @@ final class GameEngine {
                     let id = spawn(kind: .runner, elite: false, at: CGPoint(x: enemy.position.x + side * 14, y: enemy.position.y))
                     if let i = enemies.firstIndex(where: { $0.id == id }) {
                         enemies[i].health *= 0.6
+                        enemies[i].splitBornAt = time
+                        #if DEBUG
+                        debugNoteHatch(id: id, gap: heroY - enemy.position.y)
+                        #endif
                     }
                 }
             case .bomber:
@@ -3994,7 +4016,14 @@ extension GameEngine {
         guard Self.autoPlay else { return }
         let hp = Int((100 * enemy.health / max(1, enemy.maxHealth)).rounded())
         let gap = Int(abs(enemy.position.x - heroX))
-        debugLog("escape: \(debugKindKey(enemy))\(enemy.affix.map { " \($0)" } ?? "") · \(costLife ? "custou" : "grátis") · vida \(hp)% · vel \(Int(enemy.speed)) · dx \(gap) · inimigos \(enemies.count) · bolas no ar \(balls.count(where: { !$0.isTemporary })) · munição \(ammo.count) · onda \(wave) \(waveModifier)")
+        var hatch = ""
+        if let born = enemy.splitBornAt {
+            let age = time - born
+            debugHatch.escapes[DebugHatch.ageBand(age), default: 0] += 1
+            if let band = debugHatch.bandByID[enemy.id] { debugHatch.escapesByGap[band, default: 0] += 1 }
+            hatch = " · filhote idade \(debugFormat(age))s"
+        }
+        debugLog("escape: \(debugKindKey(enemy))\(hatch)\(enemy.affix.map { " \($0)" } ?? "") · \(costLife ? "custou" : "grátis") · vida \(hp)% · vel \(Int(enemy.speed)) · dx \(gap) · inimigos \(enemies.count) · bolas no ar \(balls.count(where: { !$0.isTemporary })) · munição \(ammo.count) · onda \(wave) \(waveModifier)")
     }
 
     private var debugEscapeSummary: String {
@@ -4022,10 +4051,18 @@ extension GameEngine {
         debugLog("onda \(wave)\(isBossWave ? " CHEFE" : "") \(waveModifier) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · vidas \(lives) · nível \(level) · t \(Int(debugRunClock))s · aquecer \(Int((ricochetHeatChance * 100).rounded()))% teto \(maxHotBalls) · vel. inimiga x\(String(format: "%.2f", Double(mods.enemySpeed))) · pactos [\(pactCurses.map { "\($0)" }.joined(separator: ","))] · perdas: \(debugDamageSummary)")
     }
 
+    /// A splitter child hatched `gap` points above the hero line.
+    fileprivate func debugNoteHatch(id: Int, gap: CGFloat) {
+        let band = DebugHatch.gapBand(gap)
+        debugHatch.born[band, default: 0] += 1
+        debugHatch.bandByID[id] = band
+    }
+
     fileprivate func debugLogRunEnd() {
         guard Self.autoPlay else { return }
         debugLog("  pico da última onda: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
         debugLog("escapes/spawns por tipo: \(debugEscapeSummary)")
+        debugLog("filhotes do splitter: escapes/nascidos por distância da linha (pt) \(debugHatch.bornSummary) · escapes por idade \(debugHatch.escapeSummary)")
         debugLog("acertos no shielded: no escudo \(debugShieldHits.blocked), lado aberto \(debugShieldHits.open)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
@@ -4206,5 +4243,28 @@ extension GameEngine {
         if u < 0 { u += 2 * span }
         return u <= span ? (radius + u, false) : (radius + 2 * span - u, true)
     }
+}
+#endif
+
+#if DEBUG
+/// Pilot tally of splitter children: where they hatch and how old they are when they escape.
+struct DebugHatch {
+    var born: [String: Int] = [:]
+    var escapes: [String: Int] = [:]
+    var escapesByGap: [String: Int] = [:]
+    var bandByID: [Int: String] = [:]
+    static let gapBands = ["<150", "150-300", "300-450", ">=450"]
+    static let ageBands = ["<0.5", "0.5-1", "1-2", ">=2"]
+
+    static func gapBand(_ gap: CGFloat) -> String {
+        gap < 150 ? gapBands[0] : gap < 300 ? gapBands[1] : gap < 450 ? gapBands[2] : gapBands[3]
+    }
+
+    static func ageBand(_ age: Double) -> String {
+        age < 0.5 ? ageBands[0] : age < 1 ? ageBands[1] : age < 2 ? ageBands[2] : ageBands[3]
+    }
+
+    var bornSummary: String { Self.gapBands.map { "\($0) \(escapesByGap[$0] ?? 0)/\(born[$0] ?? 0)" }.joined(separator: ", ") }
+    var escapeSummary: String { Self.ageBands.map { "\($0)s \(escapes[$0] ?? 0)" }.joined(separator: ", ") }
 }
 #endif
