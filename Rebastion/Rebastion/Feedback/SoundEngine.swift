@@ -14,6 +14,9 @@ final class SoundEngine {
         /// own horn cut to two strikes (variant 0) or one (variant 1). The full `bossAlarm` is kept
         /// for the boss entrance and phase changes.
         case bossWarn
+        /// An enemy slipping past inside the escape grace (no life lost): a light stone "thud"
+        /// and a little grit on the deck, with no "ow". Says "one got through", not "you got hurt".
+        case breach
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -22,6 +25,7 @@ final class SoundEngine {
             case .explosion, .zap, .enemyShot, .shield: 0.07
             case .ignite: 0.08
             case .bossWarn: 0.1
+            case .breach: 0.09
             default: 0.05
             }
         }
@@ -30,7 +34,7 @@ final class SoundEngine {
         /// sounds machine-gunned. Musical cues (arpeggios, combo stings) stay in tune.
         var pitchJitter: Float {
             switch self {
-            case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite: 0.04
+            case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
             case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill: 0.025
             case .bossWarn: 0.015
             default: 0
@@ -50,7 +54,7 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion: true
+            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach: true
             default: false
             }
         }
@@ -58,7 +62,7 @@ final class SoundEngine {
         /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
         var isDuckable: Bool {
             switch self {
-            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion: true
+            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion, .breach: true
             default: false
             }
         }
@@ -142,6 +146,9 @@ final class SoundEngine {
         /// level (which clipped at 1.0 inside `mix`; the new mixes never do).
         static let explosionPeaks: [Float] = [0.693, 0.635, 0.695]
         static let pulsePeak: Float = 0.834 // −19.1 dB
+        /// Grace-escape thud, one per timbre ("thud", "crumble"): −23.1 dB each, so at the
+        /// scene's 0.8 it sits ~5 dB under `hurt` (−19.8 dB) and a little over the hit stream.
+        static let breachPeaks: [Float] = [0.465, 0.441]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -512,6 +519,19 @@ final class SoundEngine {
                 noise(0.13, gain: 0.42, cutoff: 0.32),
             ]), peak: 0.5)
         }
+        // Grace escape (no life lost): the same family as `hurt` minus its "ow". A short low
+        // thump on the deck (B2/A2 falling, under E3 so it sits apart from the kill pop), a dusty
+        // crunch whose filter closes and a few pebbles. Two timbres drawn per play.
+        buffers[.breach] = zip([
+            mix([noise(0.005, gain: 0.3, cutoff: 0.7, seed: 0xBA01),
+                 tone(0.16, from: Note.b2, to: 52, wave: .sine, gain: 0.5),
+                 blast(0.18, from: 0.4, to: 0.05, gain: 0.26, seed: 0xBA02),
+                 crackles(0.16, rate: 70, seed: 0xBA03, gain: 0.2)]),
+            mix([noise(0.006, gain: 0.25, cutoff: 0.55, seed: 0xBA11),
+                 tone(0.19, from: 110, to: 46, wave: .sine, gain: 0.5),
+                 blast(0.22, from: 0.3, to: 0.04, gain: 0.3, seed: 0xBA12),
+                 crackles(0.2, rate: 110, seed: 0xBA13, gain: 0.22)]),
+        ], CueMix.breachPeaks).map { normalized($0, peak: $1) }
         // Blast (Supernova, Mine, bombs): frequent, so three timbres drawn per play, each a crack,
         // a body thump tuned to the home key falling away, a mid "punch" a phone speaker can
         // carry, debris noise whose filter closes (bright → dark rumble) and a few embers.

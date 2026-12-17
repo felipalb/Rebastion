@@ -43,6 +43,19 @@ final class GameScene: SKScene {
     private let reticleTicks = SKShapeNode()
     /// Reticle turns orange while the player has locked a target by tapping it.
     private var reticleManual = false
+    /// Radius and style the reticle path was last built for (see `sizeReticle`).
+    private var reticleSize: (radius: CGFloat, manual: Bool) = (0, false)
+    private enum ReticleStyle {
+        /// The reticle's line thickens with its target up to this × at `peakRadius` (as the old
+        /// scaled one did on a regular enemy), then thins back to `bigGrowth` by `bigRadius`, so
+        /// on the boss it reads as a crisp line instead of a band over its body.
+        static let maxStrokeGrowth: CGFloat = 2
+        static let peakRadius: CGFloat = 20
+        static let bigGrowth: CGFloat = 1.3
+        static let bigRadius: CGFloat = 48
+        /// On big targets the ticks reach this far inside and outside the line.
+        static let tickReach: CGFloat = 8
+    }
     /// Crosshair left where the player tapped empty arena to free-aim.
     private let aimMarker = SKShapeNode(circleOfRadius: 12)
     private static let aimDotCount = 16
@@ -179,6 +192,9 @@ final class GameScene: SKScene {
     /// Hi-res thin ring for big rings on the boss (stroke ~4 pt at a 110 pt radius instead of ~11
     /// pt plus glow). Margins leave room for the glow, so it isn't clipped square at the edges.
     private static let thinRingRadiusRatio: CGFloat = 116 / 128
+    /// Away from the boss, rings reaching at least this radius use the thin texture (the small
+    /// one's stroke passes ~10 pt there).
+    private static let thinRingMinRadius: CGFloat = 90
     private static let thinRing: SKTexture = {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
@@ -355,20 +371,11 @@ final class GameScene: SKScene {
         }
 
         reticle.strokeColor = Neon.primary.withAlphaComponent(0.8)
-        reticle.lineWidth = 2
-        reticle.glowWidth = 2
         reticle.zPosition = 2
         reticle.isHidden = true
-        let tick = UIBezierPath()
-        for i in 0..<4 {
-            let angle = CGFloat(i) * .pi / 2
-            tick.move(to: CGPoint(x: cos(angle) * 6, y: sin(angle) * 6))
-            tick.addLine(to: CGPoint(x: cos(angle) * 14, y: sin(angle) * 14))
-        }
-        reticleTicks.path = tick.cgPath
         reticleTicks.strokeColor = Neon.primary
-        reticleTicks.lineWidth = 2
         reticle.addChild(reticleTicks)
+        sizeReticle(radius: 10, manual: false)
         reticle.run(.repeatForever(.rotate(byAngle: .pi, duration: 1.4)))
         fxLayer.addChild(reticle)
 
@@ -1134,18 +1141,45 @@ final class GameScene: SKScene {
             reticleManual = manual
             let color = manual ? Neon.accent : Neon.primary
             reticle.strokeColor = color.withAlphaComponent(manual ? 1 : 0.8)
-            reticle.lineWidth = manual ? 3 : 2
             reticleTicks.strokeColor = color
-            reticleTicks.lineWidth = manual ? 3 : 2
             aimDots.forEach { $0.color = color }
         }
         if showAim, let id = engine.aimTargetID, let target = engine.enemies.first(where: { $0.id == id }) {
             reticle.isHidden = false
             reticle.position = point(target.position)
-            reticle.setScale((target.radius + (manual ? 14 : 8)) / 10)
+            sizeReticle(radius: target.radius + (manual ? 14 : 8), manual: manual)
         } else {
             reticle.isHidden = true
         }
+    }
+
+    /// Sizes the reticle by its path, not by scale: scaling the 10 pt circle also scaled its
+    /// stroke and ticks, so on the boss it swelled into a fat donut with square tabs (~21 pt
+    /// stroke). Now the stroke follows `ReticleStyle` (no thicker than on a regular enemy, thinner
+    /// on the boss) and the ticks stay short across the line. Rebuilt only when the radius changes.
+    private func sizeReticle(radius: CGFloat, manual: Bool) {
+        let key = (radius * 2).rounded() / 2
+        guard key != reticleSize.radius || manual != reticleSize.manual else { return }
+        reticleSize = (key, manual)
+        let fade = min(1, max(0, (key - ReticleStyle.peakRadius) / (ReticleStyle.bigRadius - ReticleStyle.peakRadius)))
+        let growth = min(ReticleStyle.maxStrokeGrowth, max(1, key / 10))
+            + (ReticleStyle.bigGrowth - ReticleStyle.maxStrokeGrowth) * fade
+        let stroke = (manual ? 3 : 2) * growth
+        reticle.path = CGPath(ellipseIn: CGRect(x: -key, y: -key, width: key * 2, height: key * 2), transform: nil)
+        reticle.lineWidth = stroke
+        reticle.glowWidth = 2 * growth
+        // Ticks cross the line: 0.6–1.4 × radius on small targets (the old look at 10 pt),
+        // at most `tickReach` pt inside and outside on big ones.
+        let inner = max(key * 0.6, key - ReticleStyle.tickReach)
+        let outer = min(key * 1.4, key + ReticleStyle.tickReach)
+        let tick = CGMutablePath()
+        for i in 0..<4 {
+            let angle = CGFloat(i) * .pi / 2
+            tick.move(to: CGPoint(x: cos(angle) * inner, y: sin(angle) * inner))
+            tick.addLine(to: CGPoint(x: cos(angle) * outer, y: sin(angle) * outer))
+        }
+        reticleTicks.path = tick
+        reticleTicks.lineWidth = stroke
     }
 
     private func syncBankHints(_ dt: Double) {
@@ -1679,8 +1713,19 @@ final class GameScene: SKScene {
         ]))
     }
 
+    /// How hard the deck reacts to an escape. `full` = it cost a life; `light` = it slipped
+    /// through inside the escape grace (same break, smaller dip, tint and debris).
+    private enum BreachImpact {
+        case full, light
+        var dip: CGFloat { self == .full ? -5 : -2.5 }
+        var tint: CGFloat { self == .full ? 0.45 : 0.25 }
+        var debrisSide: CGFloat { self == .full ? 96 : 70 }
+        var debrisGrow: CGFloat { self == .full ? 1.16 : 1.06 }
+        var debrisAlpha: CGFloat { self == .full ? 1 : 0.75 }
+    }
+
     /// Full 4-frame ground-breaking animation + flying floor chunks when an enemy crosses past the defense line.
-    private func breakGround(at enginePos: CGPoint) {
+    private func breakGround(at enginePos: CGPoint, impact: BreachImpact = .full) {
         let index = groundIndex(forX: enginePos.x)
         if groundStates.indices.contains(index) {
             groundStates[index] = .broken
@@ -1692,12 +1737,13 @@ final class GameScene: SKScene {
                 segment.run(.animate(with: breakFrames, timePerFrame: 0.075, resize: false, restore: false), withKey: "groundAnim")
             }
             segment.color = Neon.coral
-            segment.colorBlendFactor = 0.45
+            let tint = impact.tint
+            segment.colorBlendFactor = tint
             segment.run(.sequence([
                 .group([
-                    .moveBy(x: 0, y: -5, duration: 0.05),
+                    .moveBy(x: 0, y: impact.dip, duration: 0.05),
                     .customAction(withDuration: 0.14) { node, elapsed in
-                        (node as? SKSpriteNode)?.colorBlendFactor = max(0, 0.45 * (1 - elapsed / 0.14))
+                        (node as? SKSpriteNode)?.colorBlendFactor = max(0, tint * (1 - elapsed / 0.14))
                     }
                 ]),
                 .moveTo(y: groundTopY, duration: 0.12)
@@ -1708,8 +1754,9 @@ final class GameScene: SKScene {
         let debrisFrames = SpriteAnimations.frames("SpriteGround", "Debris")
         if let first = debrisFrames.first {
             let impactPoint = CGPoint(x: enginePos.x, y: groundTopY - 2)
-            let debris = SKSpriteNode(texture: first, size: CGSize(width: 96, height: 96))
+            let debris = SKSpriteNode(texture: first, size: CGSize(width: impact.debrisSide, height: impact.debrisSide))
             debris.anchorPoint = CGPoint(x: 0.5, y: 0.28)
+            debris.alpha = impact.debrisAlpha
             debris.position = impactPoint
             debris.zPosition = 2
             fxLayer.addChild(debris)
@@ -1718,7 +1765,7 @@ final class GameScene: SKScene {
             debris.run(.sequence([
                 .group([
                     .animate(with: debrisFrames, timePerFrame: frameDuration),
-                    .scale(to: 1.16, duration: total),
+                    .scale(to: impact.debrisGrow, duration: total),
                     .sequence([.wait(forDuration: total * 0.72), .fadeOut(withDuration: total * 0.28)])
                 ]),
                 .removeFromParent()
@@ -2005,13 +2052,26 @@ final class GameScene: SKScene {
                     sound.play(.kill, volume: 0.6, pitch: pow(2, Float(comboTier) / 12))
                     haptics.impact(.medium, intensity: 0.5, minInterval: 0.06)
                 }
-            case let .enemyEscaped(position, _):
-                breakGround(at: position)
-                screenFlash(color: Neon.coral, alpha: 0.35)
-                burst(at: point(position), color: Neon.coral, count: 20, speed: 200, lifetime: 0.5, scale: 0.6)
-                sound.play(.hurt)
-                haptics.notify(.error)
-                addTrauma(0.35)
+            case let .enemyEscaped(position, costLife):
+                if costLife {
+                    breakGround(at: position)
+                    screenFlash(color: Neon.coral, alpha: 0.35)
+                    burst(at: point(position), color: Neon.coral, count: 20, speed: 200, lifetime: 0.5, scale: 0.6)
+                    sound.play(.hurt)
+                    haptics.notify(.error)
+                    addTrauma(0.35)
+                } else {
+                    // Slipped through inside the escape grace: the deck still cracks and a small
+                    // coral ring marks the spot, but no red flash, no "ow" and no error buzz,
+                    // because no life was lost.
+                    let p = point(position)
+                    breakGround(at: position, impact: .light)
+                    burst(at: p, color: Neon.coral, count: 8, speed: 120, lifetime: 0.35, scale: 0.4)
+                    ring(at: CGPoint(x: p.x, y: groundTopY), color: Neon.coral, from: 6, to: 34, duration: 0.3, width: 2)
+                    sound.play(.breach, volume: 0.8)
+                    haptics.impact(.light, intensity: 0.6, minInterval: 0.12)
+                    addTrauma(0.08)
+                }
             case let .enemyShot(position):
                 nearestEnemyNode(to: point(position), within: 80)?.attack()
                 sound.play(.enemyShot, volume: 0.4)
@@ -2541,10 +2601,12 @@ final class GameScene: SKScene {
             node.blendMode = .add
             return node
         }()
-        // On the boss, a big ring (cannon spin-up, transform) uses the thin hi-res texture: the
-        // 128 px one stretched past ~40 pt swells into a fat donut over the boss and its shots.
+        // Big rings use the thin hi-res texture: the stroke of the small one grows with the ring,
+        // so stretched past ~40 pt on the boss (cannon spin-up, transform) or ~90 pt anywhere
+        // (fusion, heal, blasts) it swells into a fat donut over everything under it.
         let focus = bossFocus(at: position)
-        let thin = focus > 0 && max(start, end) >= Self.flareUnderBulletsSize
+        let reach = max(start, end)
+        let thin = reach >= (focus > 0 ? Self.flareUnderBulletsSize : Self.thinRingMinRadius)
         ring.texture = thin ? Self.thinRing : SceneTextures.ring
         // Sized so the stroke sits on a 10 pt radius at scale 1, as the old shape node did.
         let side = 20 / (thin ? Self.thinRingRadiusRatio : SceneTextures.ringRadiusRatio)
