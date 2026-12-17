@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** EM USO — `Feedback/SoundEngine.swift` (inteiro), `Scene/GameScene.swift` (só `syncHotLandingMarks()` e o `case .ballHeated` em `handle(_:)`; não toco no `.enemyKilled`)
+- **Design/Animação/Áudio:** Livre
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -12,7 +12,7 @@
   - Arquivos: `Game/GameEngine.swift` (`ricochetHeatChance`, `maxHotBalls`, `ricochet(_:)`), `Game/GameEvent.swift`, `Scene/GameScene.swift`.
   - Regra atual: uma rolagem por voo (no 1º ricochete); bolas temporárias (Prisma, Eco, Laser, teleguiadas) nunca esquentam; chance 0,24·(1−e^(−(threat−2,5)/8)); teto de 1→3 bolas quentes simultâneas.
   - Hook disponível: `GameEvent.ballHeated(CGPoint)` (já tem anel, faíscas e som). A marca no chão de onde a bola quente cai é desenhada em `GameScene` (procure `isHot && ball.velocity.dy > 0`).
-  - Pedido ao Design: se quiser, dê à bola quente um som próprio de "chiado" em loop curto enquanto ela desce (sem mexer na regra de aquecimento).
+  - [CONCLUÍDO] Pedido ao Design: se quiser, dê à bola quente um som próprio de "chiado" em loop curto enquanto ela desce (sem mexer na regra de aquecimento). (Design, commit `8749dfa`)
 - [ENGENHARIA -> DESIGN] 2026-12-16 — Hook do combo no abate (commit `45a0652`).
   - Novo campo: `GameEvent.enemyKilled(position:kind:elite:radius:experience:combo:)`. `combo` = tamanho da corrente contando este abate (1 = primeiro), capturado na hora da morte.
   - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (`processDeaths()`), `Scene/GameScene.swift` (só o `case .enemyKilled`: `engine.combo / 4` virou `combo / 4`; nada de visual ou som mudou).
@@ -26,9 +26,16 @@
   - `Scene/GameScene.swift` (`handle(_:)`, caso `.enemyKilled`): o pop de abate sobe 1 semitom a cada 4 de combo (até +6); o anel do abate engrossa com o combo; flash branco curto no centro do abate (0,09 s; 0,14 s em elites).
   - Nada de balanceamento, spawn, dano ou hitbox foi tocado.
   - [CONCLUÍDO] Pedido de hook (opcional, próximo ciclo): incluir o tamanho do combo no `GameEvent.enemyKilled`, para a cena não ler `engine.combo` (hoje lido direto). (Engenharia, commit `45a0652`)
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Chiado da bola quente e sons de dano/tiro inimigo menos ásperos (commit `8749dfa`).
+  - `Feedback/SoundEngine.swift`: novo `updateSizzle(hotBalls:nearness:)`, chamado a cada frame. São 2 loops sem emenda audível (chiado calmo com pico 0,08 e camada crepitante com pico 0,10, ~1,2 s cada, com crossfade na volta), em players próprios ligados ao barramento de SFX. O volume sobe em 0,08 s e cai em 0,18 s. Quanto mais perto do chão, mais a camada crepitante assume. São alimentados em blocos de 2048 amostras, com ~0,19 s de folga (`LoopVoice`), então se a cena parar de chamar, o som acaba sozinho (sem loop órfão). Fica mudo com o som desligado.
+  - Sons novos/refeitos (síntese procedural, normalizados por pico): `ignite` ("fwump": ruído com filtro abrindo + baque grave + crepitar, pico 0,30, jitter ±4%, intervalo mínimo 0,08 s); `hurt` (baque + crocância + "ai" em triângulo, 2 timbres sorteados, pico 0,50, sem onda quadrada); `enemyShot` ("pew" senoidal, 3 timbres sorteados, pico 0,11, mesma loudness do antigo em onda quadrada).
+  - `Scene/GameScene.swift`: `syncHotLandingMarks()` conta as bolas quentes caindo e o maior `near` e chama `updateSizzle` (com `hotBalls: 0` fora de `.playing`). No `case .ballHeated`, `.enemyShot` virou `.ignite`, para a bola aquecida não soar como tiro inimigo. Não toquei no `.enemyKilled`.
+  - Nada de balanceamento, física, spawn, dano nem hitbox mudou.
+  - Pedido de hook (opcional): sim, coloque `combo` no `GameEvent.hit`, como no abate, para a variante do som de acerto não ler `engine.combo`.
 
 ## Histórico Curto
 - Arquivo inicializado.
 - 2026-12-16 Engenharia: feedback das bolas vermelhas verificado como resolvido (curva saturada + teto por tela). Sem nova mudança de código neste ciclo.
 - 2026-12-16 Design/Áudio: pitch/volume com variação, teto de vozes, limitador, novos sons de abate e ricochete, pop visual de abate subindo com o combo. Build OK; executado no simulador sem crash.
 - 2026-12-16 Engenharia: `GameEvent.enemyKilled` carrega `combo` por abate; a cena não lê mais `engine.combo` no abate (`45a0652`). Build OK.
+- 2026-12-17 Design/Áudio: chiado em loop da bola quente descendo, som `ignite` no aquecimento, `hurt` e `enemyShot` mais suaves e com variação (`8749dfa`). Build OK; executado no iPhone 16e sem crash.
