@@ -140,6 +140,9 @@ final class GameScene: SKScene {
     private var activeRings = 0
     private var ringPool: [SKSpriteNode] = []
     private static let maxActiveRings = 40
+    private var activeBoltSegments = 0
+    private var boltPool: [SKSpriteNode] = []
+    private static let maxBoltSegments = 96
 
     private var lastUpdate: TimeInterval?
     private var hitStop = 0.0
@@ -2463,27 +2466,44 @@ final class GameScene: SKScene {
         burst(at: position, color: color, count: 22, speed: radius * 3.2, lifetime: 0.4, scale: 0.6)
     }
 
+    /// Jagged bolt between two points, drawn as pooled sprite segments sharing one beam texture
+    /// so chain-heavy builds batch into a single draw instead of a glow shape node per bolt.
     private func lightning(from start: CGPoint, to end: CGPoint, color: UIColor) {
-        let path = UIBezierPath()
-        path.move(to: start)
         let segments = 6
+        guard activeBoltSegments + segments <= Self.maxBoltSegments else { return }
         let dx = end.x - start.x
         let dy = end.y - start.y
         let length = max(1, hypot(dx, dy))
         let normal = CGPoint(x: -dy / length, y: dx / length)
+        var points = [start]
         for i in 1..<segments {
             let t = CGFloat(i) / CGFloat(segments)
             let offset = CGFloat.random(in: -12...12)
-            path.addLine(to: CGPoint(x: start.x + dx * t + normal.x * offset, y: start.y + dy * t + normal.y * offset))
+            points.append(CGPoint(x: start.x + dx * t + normal.x * offset, y: start.y + dy * t + normal.y * offset))
         }
-        path.addLine(to: end)
-        let bolt = SKShapeNode(path: path.cgPath)
-        bolt.strokeColor = color
-        bolt.lineWidth = 2.5
-        bolt.glowWidth = 4
-        bolt.blendMode = .add
-        fxLayer.addChild(bolt)
-        bolt.run(.sequence([.fadeOut(withDuration: 0.18), .removeFromParent()]))
+        points.append(end)
+        for i in 0..<segments {
+            let a = points[i], b = points[i + 1]
+            let segment = boltPool.popLast() ?? {
+                let node = SKSpriteNode(texture: SceneTextures.beam)
+                node.colorBlendFactor = 1
+                node.blendMode = .add
+                return node
+            }()
+            segment.color = color
+            segment.alpha = 1
+            // Overlap a little so the joints don't show gaps; 9 pt tall ≈ old 2.5 pt line + glow.
+            segment.size = CGSize(width: hypot(b.x - a.x, b.y - a.y) + 2, height: 9)
+            segment.position = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            segment.zRotation = atan2(b.y - a.y, b.x - a.x)
+            fxLayer.addChild(segment)
+            activeBoltSegments += 1
+            segment.run(.sequence([.fadeOut(withDuration: 0.18), .removeFromParent()])) { [weak self, weak segment] in
+                guard let self else { return }
+                self.activeBoltSegments -= 1
+                if let segment, self.boltPool.count < Self.maxBoltSegments { self.boltPool.append(segment) }
+            }
+        }
     }
 
     private func bossDeath(at position: CGPoint) {

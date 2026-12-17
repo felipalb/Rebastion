@@ -96,6 +96,12 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(1.5))
                 session.start()
             }
+            // `-appStoreShot <mode>` (combat, combat_storm, fusion, boss_seraph…) stages a frozen
+            // App Store screenshot scene.
+            if let mode = UserDefaults.standard.string(forKey: "appStoreShot") {
+                try? await Task.sleep(for: .seconds(1.5))
+                session.engine.configureAppStoreShot(mode)
+            }
             #endif
         }
     }

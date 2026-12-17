@@ -51,6 +51,24 @@ enum SceneTextures {
         return SKTexture(image: image)
     }()
 
+    /// Soft horizontal beam: a white core fading out to the top and bottom edges. Stretched and
+    /// rotated into lightning bolt segments.
+    static let beam: SKTexture = {
+        let size = CGSize(width: 8, height: 24)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let colors = [
+                UIColor.white.withAlphaComponent(0).cgColor,
+                UIColor.white.withAlphaComponent(0.35).cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.withAlphaComponent(0.35).cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor,
+            ] as CFArray
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.3, 0.5, 0.7, 1])!
+            context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: 24), options: [])
+        }
+        return SKTexture(image: image)
+    }()
+
     /// Four-pointed star with a hot center, used for muzzle flashes and impact flares.
     static let flare: SKTexture = {
         let size = CGSize(width: 96, height: 96)
