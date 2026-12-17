@@ -1,0 +1,83 @@
+REBASTION — TEXTOS DA APP STORE (pt-BR)
+Copie o conteúdo entre as linhas ===== de cada campo.
+
+
+######## SUBTÍTULO (máx. 30) ########
+=====
+Roguelite de arena neon
+=====
+
+
+######## TEXTO PROMOCIONAL (máx. 170) ########
+=====
+Mire com um dedo, sobreviva a ondas implacáveis e combine tiros elementais em fusões devastadoras. Cada run é uma build nova. Até onde você consegue chegar?
+=====
+
+
+######## PALAVRAS-CHAVE (máx. 100) ########
+=====
+roguelite,roguelike,arena,pixel,neon,tiro,shooter,ondas,chefe,build,mutação,herói,offline,arcade
+=====
+
+
+######## DESCRIÇÃO (máx. 4000) ########
+=====
+Rebastion é um roguelite de arena em pixel-art neon feito para jogar com uma mão. Seu herói robótico dispara sozinho: você só precisa arrastar o dedo para mirar, desviar dos projéteis e sobreviver.
+
+MIRE. SOBREVIVA. EVOLUA.
+Elimine a onda, escolha uma mutação e encare a próxima. A cada cinco ondas, um chefe colossal entra na arena. Encadeie abates para aumentar o multiplicador de combo e subir no placar.
+
+MONTE SUA BUILD
+• 7 tiros elementais: ígneo, glacial, voltaico, tóxico, detonador, fantasma e vampírico
+• Fusões poderosas como Núcleo de Plasma, Tempestade Glacial, Névoa Escaldante e Espectro Faminto
+• 13 mutações passivas com raridades comum, rara, lendária e fusão, cada uma com ganhos fortes e um preço a pagar
+
+QUATRO HERÓIS, QUATRO ESTILOS
+Vanguarda, Ricochete, Pyra e Glacius começam com kits próprios e ultimates exclusivas: Pulso Nova, Estase, Tempestade e Revoada. Carregue a ultimate com abates e solte-a no momento certo.
+
+INIMIGOS E CHEFES
+Corredores, tanques, divisores, atiradores, blindados e bombardeiros, cada um com padrões de projétil próprios: teleguiados, bifurcados, estilhaçantes e explosões em anel. Enfrente o Soberano do Vazio, a Hidra Neon, o Colosso Mecha e o Serafim de Lâminas. Modificadores como Invasão, Frenesi, Blindados e Enxame mudam o ritmo de cada onda.
+
+SEU HERÓI EVOLUI NA TELA
+Coroa, capa, pods, satélites, halo e núcleo mudam o visual do herói ao longo da run, em quatro tiers de raridade. Quanto mais forte a build, mais imponente ele fica.
+
+PROGRESSO PERMANENTE
+Ganhe núcleos a cada run e invista no Laboratório: Vitalidade, Potência, Reator Inicial, Sabedoria, Arsenal, Fortuna e Vantagem. Use os núcleos também para desbloquear novos heróis.
+
+GAME CENTER
+Dispute placares de pontuação e de onda com amigos e jogadores do mundo todo e desbloqueie 17 conquistas.
+
+• Controles de uma mão, pensados para partidas rápidas
+• Sem anúncios e sem compras no app
+• Jogue offline quando quiser
+=====
+
+
+######## URL DE MARKETING ########
+=====
+https://felipalb.github.io/Rebastion/
+=====
+
+
+######## URL DE SUPORTE ########
+=====
+https://felipalb.github.io/Rebastion/suporte.html
+=====
+
+
+######## URL DA POLÍTICA DE PRIVACIDADE ########
+=====
+https://felipalb.github.io/Rebastion/suporte.html#privacidade
+=====
+
+
+-------------------------------------------------------------
+ANTES DE ENVIAR PARA REVISÃO
+-------------------------------------------------------------
+[ ] 1. Trocar SUPORTE@EXEMPLO.COM em docs/suporte.html por um e-mail de contato real.
+[ ] 2. Fazer commit e push da pasta docs/ e ativar o GitHub Pages
+       (Settings > Pages > Branch: main / pasta /docs).
+       Repositório privado só tem Pages em plano pago; nesse caso, use um repositório público só para o site.
+[ ] 3. Abrir os 3 links no navegador e confirmar que carregam.
+[ ] 4. Se o app ganhar anúncios, compras ou chamadas de rede, atualizar a descrição e a política de privacidade.
+[ ] 5. Depois de publicado, trocar o botão "Em breve na App Store" em docs/index.html pelo link real.
