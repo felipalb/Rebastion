@@ -44,7 +44,7 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot, .crit: true
+            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap: true
             default: false
             }
         }
@@ -82,6 +82,31 @@ final class SoundEngine {
         static let stingPeaks: [Float] = [0.195, 0.206, 0.222, 0.228, 0.242]
         /// Soft bell: a sine with a quick octave and twelfth that fade, so notes speak and then glow.
         static let chime: [Partial] = [(1, 1, 0), (2, 0.22, 0.05), (3, 0.08, 0.025)]
+        /// Warmer bell for low chords (game over): stronger, slower overtones so E4-range notes
+        /// still read on a phone speaker.
+        static let lowBell: [Partial] = [(1, 1, 0), (2, 0.35, 0.25), (3, 0.15, 0.12), (4.2, 0.05, 0.05)]
+        /// Soft "horn" for the boss alarm: harmonic sines that fade top-down, brassy but never buzzy.
+        static let horn: [Partial] = [(1, 1, 0), (2, 0.45, 0.2), (3, 0.25, 0.1), (4, 0.12, 0.05), (5, 0.06, 0.03)]
+        /// Low glow under a cue: a sine with a short octave.
+        static let glow: [Partial] = [(1, 1, 0), (2, 0.3, 0.1)]
+    }
+
+    /// Note frequencies (Hz) for the run cues, all in the home key (E major; game over in E minor).
+    fileprivate enum Note {
+        static let e3 = 164.81, ds4 = 311.13, e4 = 329.63, f4 = 349.23, fs4 = 369.99, g4 = 392.0
+        static let a4 = 440.0, as4 = 466.16, b4 = 493.88, c5 = 523.25, ds5 = 622.25, e5 = 659.26
+        static let fs5 = 739.99, gs5 = 830.61, b5 = 987.77, e6 = 1318.51
+    }
+
+    /// Peaks that put each run cue at its old version's speaker-weighted loudness
+    /// (HP 400 Hz + high shelf +4 dB @ 2 kHz, max RMS over 50 ms), measured in Python.
+    fileprivate enum CueMix {
+        /// Chain-lightning crackle, one per timbre ("snap", "buzz", "fizz"): −16.8 dB each.
+        static let zapPeaks: [Float] = [0.496, 0.605, 0.354]
+        static let waveStartPeak: Float = 0.220 // −19.7 dB
+        static let waveClearPeak: Float = 0.373 // −17.7 dB
+        static let bossAlarmPeak: Float = 0.434 // −20.7 dB
+        static let gameOverPeak: Float = 0.438 // −19.3 dB
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -386,7 +411,20 @@ final class SoundEngine {
             ]), peak: 0.5)
         }
         buffers[.explosion] = [mix([noise(0.42, gain: 0.5, cutoff: 0.08), tone(0.35, from: 100, to: 40, wave: .sine, gain: 0.5)])]
-        buffers[.zap] = [zap(0.14, gain: 0.2)]
+        // Chain lightning: three soft electric crackles (no square wave), one drawn per play.
+        // A sine arc leaping between pitches with a flickering level, over sparse spark clicks:
+        // "snap" (short, bright), "buzz" (lower, with a thin upper arc), "fizz" (high, with hiss).
+        buffers[.zap] = zip([
+            mix([noise(0.004, gain: 0.45, cutoff: 0.9, seed: 0x2A11),
+                 arc(0.09, low: 1300, high: 2600, hop: 0.006, seed: 0x2A11, gain: 0.5, edge: 0.3),
+                 crackles(0.11, rate: 320, seed: 0x2A12, gain: 0.6)]),
+            mix([arc(0.14, low: 750, high: 1500, hop: 0.009, seed: 0x7B05, gain: 0.5, edge: 0.4),
+                 arc(0.12, low: 1500, high: 3000, hop: 0.005, seed: 0x7B06, gain: 0.2),
+                 crackles(0.14, rate: 180, seed: 0x7B07, gain: 0.5)]),
+            mix([arc(0.12, low: 1800, high: 3200, hop: 0.004, seed: 0xC3E9, gain: 0.45, edge: 0.15),
+                 noise(0.1, gain: 0.25, cutoff: 0.7, seed: 0xC3EA),
+                 crackles(0.12, rate: 260, seed: 0xC3EB, gain: 0.5)]),
+        ], CueMix.zapPeaks).map { normalized($0, peak: $1) }
         buffers[.shield] = [mix([tone(0.12, from: 1500, to: 1450, wave: .sine, gain: 0.15), tone(0.12, from: 1830, to: 1790, wave: .sine, gain: 0.12)])]
         buffers[.freeze] = [tremolo(tone(0.3, from: 2000, to: 2700, wave: .sine, gain: 0.12), rate: 28)]
         // Enemy shot: a round "pew" (sine body + a thin triangle edge) instead of a buzzy
@@ -404,9 +442,34 @@ final class SoundEngine {
             tone(0.16, from: 190, to: 80, wave: .sine, gain: 0.45),
             crackles(0.22, rate: 70, seed: 0x1617, gain: 0.5),
         ]), peak: 0.3)]
-        buffers[.waveStart] = [arpeggio([440, 660], step: 0.12, tail: 0.2, wave: .triangle, gain: 0.25)]
-        buffers[.waveClear] = [arpeggio([660, 880, 1100, 1320], step: 0.08, tail: 0.3, wave: .triangle, gain: 0.25)]
-        buffers[.bossAlarm] = [arpeggio([440, 330, 440, 330, 440, 330], step: 0.16, tail: 0.15, wave: .square, gain: 0.14)]
+        // Wave start: a rising fifth in bells, E5 → B5, over a soft E4 glow ("go").
+        buffers[.waveStart] = [normalized(mix([
+            chimes([(Note.e5, 0.3), (Note.b5, 0.26)], step: 0.11, tail: 0.25, partials: ChainMusic.chime, lastRing: 1.4),
+            partialTone(0.35, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02),
+        ]), peak: CueMix.waveStartPeak)]
+        // Wave clear: a V → I cadence in bells (B major rolled, then E major) and a high E6 sparkle.
+        // Struck chords, so it never sounds like the level-up arpeggio.
+        buffers[.waveClear] = [normalized(mix([
+            strikes([(0, Note.b4, 0.2, 0.22), (0.015, Note.ds5, 0.18, 0.22), (0.03, Note.fs5, 0.16, 0.22),
+                     (0.13, Note.e5, 0.24, 0.45), (0.145, Note.gs5, 0.2, 0.45), (0.16, Note.b5, 0.18, 0.45),
+                     (0.22, Note.e6, 0.14, 0.5)], partials: ChainMusic.chime),
+            delayed(partialTone(0.45, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02), by: 0.13),
+        ]), peak: CueMix.waveClearPeak)]
+        // Boss alarm: four soft-horn tritones sliding a semitone, F–B / E–A# (tense, rooted on E,
+        // never resolved), with a low thump on each pair. Round sines, not a square buzzer, so it
+        // stays clear at every volume the scene uses (0.3 … 1).
+        let alarmNotes = (0..<4).flatMap { k -> [(at: Double, f: Double, gain: Double, ring: Double)] in
+            let (low, high) = k.isMultiple(of: 2) ? (Note.f4, Note.b4) : (Note.e4, Note.as4)
+            let ring = k == 3 ? 0.45 : 0.3
+            return [(Double(k) * 0.17, low, 0.3, ring), (Double(k) * 0.17 + 0.008, high, 0.2, ring)]
+        }
+        let alarmThump = mix([tone(0.2, from: 165, to: 110, wave: .sine, gain: 0.3),
+                              noise(0.004, gain: 0.3, cutoff: 0.6, seed: 0xA1A1)])
+        buffers[.bossAlarm] = [normalized(mix([
+            strikes(alarmNotes, partials: ChainMusic.horn, attack: 0.015),
+            alarmThump,
+            delayed(alarmThump, by: 0.34),
+        ]), peak: CueMix.bossAlarmPeak)]
         buffers[.bossDown] = [mix([noise(1.2, gain: 0.5, cutoff: 0.06), tone(1.2, from: 400, to: 35, wave: .sine, gain: 0.5)])]
         buffers[.fusion] = [mix([
             tone(0.9, from: 262, to: 524, wave: .triangle, gain: 0.2),
@@ -428,10 +491,19 @@ final class SoundEngine {
             noise(0.003, gain: 0.15, cutoff: 0.9, seed: 0x5E1C),
             partialTone(0.045, f: 987.77, partials: [(1, 1, 0), (2, 0.2, 0.015)], gain: 0.3, attack: 0.002),
         ]), peak: 0.149)]
-        buffers[.gameOver] = [arpeggio([440, 349, 262, 196], step: 0.2, tail: 0.5, wave: .triangle, gain: 0.28)]
+        // Game over: the home key turns minor. A iv – V – i cadence in E minor in warm low bells,
+        // (E4 A4 C5) → (D#4 F#4 B4) → (E4 G4 B4), with an E3 glow and a faint E5 on the last chord.
+        buffers[.gameOver] = [normalized(mix([
+            strikes([(0, Note.e4, 0.2, 0.45), (0.03, Note.a4, 0.2, 0.45), (0.06, Note.c5, 0.22, 0.45),
+                     (0.32, Note.ds4, 0.2, 0.45), (0.35, Note.fs4, 0.2, 0.45), (0.38, Note.b4, 0.22, 0.45),
+                     (0.7, Note.e4, 0.22, 1.1), (0.73, Note.g4, 0.2, 1.1), (0.76, Note.b4, 0.2, 1.1),
+                     (0.8, Note.e5, 0.08, 1.0)], partials: ChainMusic.lowBell, attack: 0.01),
+            delayed(partialTone(1.1, f: Note.e3, partials: [(1, 1, 0), (2, 0.4, 0.3)], gain: 0.2, attack: 0.03), by: 0.7),
+        ]), peak: CueMix.gameOverPeak)]
     }
 
-    private enum Wave { case sine, square, triangle }
+    /// No square wave on purpose: every cue is built from sines and soft triangles.
+    private enum Wave { case sine, triangle }
 
     private func makeBuffer(_ samples: [Float]) -> AVAudioPCMBuffer {
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count)))!
@@ -455,7 +527,6 @@ final class SoundEngine {
     private func oscillator(_ wave: Wave, _ phase: Double) -> Double {
         switch wave {
         case .sine: return sin(phase)
-        case .square: return sin(phase) >= 0 ? 1 : -1
         case .triangle: return 2 / .pi * asin(sin(phase))
         }
     }
@@ -532,35 +603,54 @@ final class SoundEngine {
         return makeBuffer(out)
     }
 
-    private func zap(_ duration: Double, gain: Double) -> AVAudioPCMBuffer {
+    /// Electric arc: a sine that leaps to a random pitch in `low...high` every `hop` seconds,
+    /// gliding there in ~1 ms (no clicks), with a level that flickers on each leap. `edge` adds
+    /// a 2nd and 3rd harmonic for a thin electric bite without a square wave's buzz.
+    private func arc(_ duration: Double, low: Double, high: Double, hop: Double, seed: UInt32, gain: Double,
+                     edge: Double = 0, attack: Double = 0.002) -> AVAudioPCMBuffer {
         let count = Int(duration * sampleRate)
+        let hopFrames = max(1, Int(hop * sampleRate))
+        let glide = 1 - exp(-1 / (0.0012 * sampleRate))
         var out = [Float](repeating: 0, count: count)
-        var phase = 0.0
-        var freq = 900.0
-        var seed: UInt32 = 0xBEEF
+        var s = seed
+        func random() -> Double {
+            s = s &* 1_664_525 &+ 1_013_904_223
+            return Double(s) / Double(UInt32.max)
+        }
+        var phase = 0.0, f = low, target = low, level = 1.0, targetLevel = 1.0
         for i in 0..<count {
-            if i % 400 == 0 {
-                seed = seed &* 1_664_525 &+ 1_013_904_223
-                freq = 600 + Double(seed % 1800)
+            if i % hopFrames == 0 {
+                target = low + (high - low) * random()
+                targetLevel = 0.45 + 0.55 * random()
             }
-            phase += 2 * .pi * freq / sampleRate
-            let t = Double(i) / sampleRate
-            out[i] = Float((sin(phase) >= 0 ? 1 : -1) * envelope(t, duration) * gain)
+            f += (target - f) * glide
+            level += (targetLevel - level) * glide
+            phase += 2 * .pi * f / sampleRate
+            let wave = sin(phase) + edge * sin(2 * phase) + 0.5 * edge * sin(3 * phase)
+            out[i] = Float(wave * level * envelope(Double(i) / sampleRate, duration, attack: attack) * gain)
         }
         return makeBuffer(out)
     }
 
-    private func arpeggio(_ notes: [Double], step: Double, tail: Double, wave: Wave, gain: Double) -> AVAudioPCMBuffer {
-        let total = step * Double(notes.count - 1) + tail
+    /// Bell notes struck at given times, each ringing for its own length: rolled chords and
+    /// cadences that `chimes` (evenly spaced, one note at a time) cannot voice.
+    private func strikes(_ notes: [(at: Double, f: Double, gain: Double, ring: Double)], partials: [Partial],
+                         attack: Double = 0.006) -> AVAudioPCMBuffer {
+        let total = notes.map { $0.at + $0.ring }.max() ?? 0
         var out = [Float](repeating: 0, count: Int(total * sampleRate))
-        for (index, note) in notes.enumerated() {
-            let offset = Int(Double(index) * step * sampleRate)
-            let part = toneSamples(tail + step, from: note, to: note, wave: wave, gain: gain)
+        for note in notes {
+            let offset = Int(note.at * sampleRate)
+            let part = partialSamples(note.ring, f: note.f, partials: partials, gain: note.gain, attack: attack)
             for (i, s) in part.enumerated() where offset + i < out.count {
                 out[offset + i] += s
             }
         }
         return makeBuffer(out)
+    }
+
+    /// The same buffer, starting `seconds` later (for layering parts inside one cue).
+    private func delayed(_ buffer: AVAudioPCMBuffer, by seconds: Double) -> AVAudioPCMBuffer {
+        makeBuffer([Float](repeating: 0, count: Int(seconds * sampleRate)) + samples(buffer))
     }
 
     private func mix(_ parts: [AVAudioPCMBuffer]) -> AVAudioPCMBuffer {
