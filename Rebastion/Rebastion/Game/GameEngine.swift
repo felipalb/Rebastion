@@ -711,6 +711,14 @@ final class GameEngine {
             lives = 99
             startWave((index + 1) * 5)
         } else {
+            #if DEBUG
+            debugDamage = [:]
+            debugRunClock = 0
+            if let first = Self.waveTest {
+                debugStartAtWave(first)
+                return
+            }
+            #endif
             startWave(1)
         }
     }
@@ -1031,12 +1039,24 @@ final class GameEngine {
 
     #if DEBUG
     var appstoreSlowMo = false
+    /// `-autoPlay` report: lives lost by source this run.
+    @ObservationIgnored fileprivate var debugDamage: [DebugDamageSource: Int] = [:]
+    @ObservationIgnored fileprivate var debugFastForwarding = false
+    @ObservationIgnored fileprivate var debugRunClock = 0.0
+    @ObservationIgnored fileprivate var debugPeak = DebugPeak()
     #endif
 
     // MARK: Update loop
 
     func update(deltaTime rawDelta: Double) {
         #if DEBUG
+        // `-simSpeed N`: validation runs step the engine N times per frame.
+        if Self.simSpeed > 1, !debugFastForwarding {
+            debugFastForwarding = true
+            defer { debugFastForwarding = false }
+            for _ in 0..<Self.simSpeed { update(deltaTime: rawDelta) }
+            return
+        }
         let effectiveRaw = appstoreSlowMo ? rawDelta * 0.05 : rawDelta
         #else
         let effectiveRaw = rawDelta
@@ -1047,8 +1067,9 @@ final class GameEngine {
         #if DEBUG
         // `-autoPick YES`: validation runs take the first non-pact choice on their own, so a
         // simulator run can reach the game-over screen without taps.
-        if Self.autoPick, phase == .choosingUpgrade, upgradeLockRemaining <= 0,
-           let option = upgradeChoices.first(where: { !$0.isPact }) ?? upgradeChoices.first {
+        if Self.autoPick || Self.autoPlay, phase == .choosingUpgrade, upgradeLockRemaining <= 0,
+           let option = (Self.autoPlay ? autopilotPick() : nil)
+               ?? upgradeChoices.first(where: { !$0.isPact }) ?? upgradeChoices.first {
             choose(option)
         }
         #endif
@@ -1076,6 +1097,10 @@ final class GameEngine {
             return
         }
         time += dt
+        #if DEBUG
+        debugRunClock += dt
+        if Self.autoPlay { runAutopilot() }
+        #endif
 
         // Crossing a hole in the ground drags the hero down until they reach solid floor again.
         let followRate = 18 * (heroInHole ? Self.holeSpeedFactor : 1)
@@ -1184,6 +1209,9 @@ final class GameEngine {
             showBanner(title: "ONDA \(number)", subtitle: waveModifier == .standard ? nil : waveModifier.title, style: .wave, duration: 1.6)
         }
         events.append(.waveStarted(wave: number, isBoss: isBossWave))
+        #if DEBUG
+        debugLogWave()
+        #endif
     }
 
     /// Clean waves raise the edge, a little more after a boss. Hurt waves still nudge it up a
@@ -1368,6 +1396,9 @@ final class GameEngine {
                 }
             }
             enemies.removeAll { escaped.contains($0.id) }
+            #if DEBUG
+            debugTally(.escaped, escaped.count)
+            #endif
             loseLife(count: escaped.count)
         }
     }
@@ -1956,6 +1987,9 @@ final class GameEngine {
                     strike(&hydra, head: i, hold: 0.25)
                     events.append(.hydraLunge(head))
                     events.append(.heroHurt(damage: 1, lethal: false))
+                    #if DEBUG
+                    debugTally(.hydra, 1)
+                    #endif
                     loseLife(count: 1)
                 }
                 // Out the far side: it slips round to its lair, out of sight, for the next turn.
@@ -2023,6 +2057,9 @@ final class GameEngine {
                 charge.connected = true
                 heroInvulnerability = 1.5
                 events.append(.heroHurt(damage: 1, lethal: false))
+                #if DEBUG
+                debugTally(.bossCharge, 1)
+                #endif
                 loseLife(count: 1)
             }
             if p >= 1 {
@@ -2335,6 +2372,9 @@ final class GameEngine {
             let lost = lethal ? lives : min(damage, lives)
             heroInvulnerability = 1.5
             events.append(.heroHurt(damage: lost, lethal: lethal))
+            #if DEBUG
+            debugTally(lethal ? .lethalShot : .bullet, lost)
+            #endif
             loseLife(count: lost)
         }
     }
@@ -2501,6 +2541,9 @@ final class GameEngine {
                     if heroInvulnerability <= 0 {
                         heroInvulnerability = 1.5
                         events.append(.heroHurt(damage: 1, lethal: false))
+                        #if DEBUG
+                        debugTally(.hotBall, 1)
+                        #endif
                         loseLife(count: 1)
                     }
                     didReturn = true
@@ -3200,6 +3243,9 @@ final class GameEngine {
         case .pact(let curse):
             pactCurses.append(curse)
             if curse == .brittle {
+                #if DEBUG
+                if lives > 1 { debugTally(.pact, 1) }
+                #endif
                 lives = max(1, lives - 1)
                 events.append(.heroHurt(damage: 1, lethal: false))
             }
@@ -3351,6 +3397,9 @@ final class GameEngine {
         upgradeChoices = []
         phase = .gameOver
         events.append(.gameOver)
+        #if DEBUG
+        debugLogRunEnd()
+        #endif
     }
 
     // MARK: Helpers
@@ -3728,3 +3777,237 @@ final class GameEngine {
     }
     #endif
 }
+
+#if DEBUG
+// MARK: - Debug autopilot (validation runs only, never in release builds)
+
+/// Where a lost life came from, for the `-autoPlay` report.
+enum DebugDamageSource: String, CaseIterable {
+    case hotBall = "bola quente"
+    case bullet = "tiro"
+    case lethalShot = "tiro letal"
+    case escaped = "inimigo escapou"
+    case hydra = "hidra"
+    case bossCharge = "investida do chefe"
+    case pact = "pacto"
+}
+
+/// The busiest moment of the current wave, for the `-autoPlay` report.
+struct DebugPeak {
+    var hotBalls = 0
+    var enemies = 0
+    var bullets = 0
+}
+
+extension GameEngine {
+    /// `-autoPlay YES`: the engine plays itself. It aims at the enemy closest to escaping, steps
+    /// out from under falling hot balls, shots and boss charges, fires the ultimate when the
+    /// screen fills up and picks upgrades, then logs every wave and the run's end to stdout as
+    /// `[AUTOPLAY] …`. Pairs with `-autoStart YES`; runs it plays aren't recorded.
+    static let autoPlay = UserDefaults.standard.bool(forKey: "autoPlay")
+    /// `-waveTest N`: the run starts on wave N, with N−1 level-ups and one boss chest per boss
+    /// skipped already taken, as a stand-in build.
+    static let waveTest: Int? = {
+        let number = UserDefaults.standard.integer(forKey: "waveTest")
+        return number > 1 ? number : nil
+    }()
+    /// `-simSpeed N` (1…8): engine steps per frame, to play a long run in a few minutes.
+    static let simSpeed = min(8, max(1, UserDefaults.standard.integer(forKey: "simSpeed")))
+
+    fileprivate func debugLog(_ line: String) {
+        FileHandle.standardOutput.write(Data("[AUTOPLAY] \(line)\n".utf8))
+    }
+
+    fileprivate func debugTally(_ source: DebugDamageSource, _ count: Int) {
+        guard count > 0 else { return }
+        debugDamage[source, default: 0] += count
+        guard Self.autoPlay else { return }
+        debugLog("vida perdida: \(source.rawValue) x\(count) · onda \(wave) · t \(debugFormat(debugRunClock))s · inimigos \(enemies.count) · vidas \(max(0, lives - count))")
+    }
+
+    /// Applies the stand-in build up front (the autopilot's picks, or the first choice), so the
+    /// first wave isn't played half-built.
+    fileprivate func debugStartAtWave(_ number: Int) {
+        let picks = Array(repeating: UpgradeContext.levelUp, count: number - 1)
+            + Array(repeating: .bossChest, count: (number - 1) / 5)
+        for context in picks {
+            if context == .levelUp { level += 1 }
+            upgradeChoices = makeChoices(context)
+            guard let option = autopilotPick() ?? upgradeChoices.first else { continue }
+            let gear = gearPreview(for: option)
+            apply(option)
+            if gear.isUpgrade { equipGear(gear.slot, rarity: gear.rarity) }
+        }
+        upgradeChoices = []
+        stats.level = level
+        recomputeModifiers()
+        syncRoster()
+        startWave(number)
+    }
+
+    private var debugDamageSummary: String {
+        let parts = DebugDamageSource.allCases.compactMap { source in
+            debugDamage[source].map { "\(source.rawValue) \($0)" }
+        }
+        return parts.isEmpty ? "nenhuma" : parts.joined(separator: ", ")
+    }
+
+    private func debugFormat(_ value: Double) -> String { String(format: "%.1f", value) }
+
+    /// Logs the wave that just ended (its peaks) and the one starting.
+    fileprivate func debugLogWave() {
+        guard Self.autoPlay else { return }
+        if wave > 1 {
+            debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets)")
+        }
+        debugPeak = DebugPeak()
+        debugLog("onda \(wave)\(isBossWave ? " CHEFE" : "") \(waveModifier) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · vidas \(lives) · nível \(level) · t \(Int(debugRunClock))s · aquecer \(Int((ricochetHeatChance * 100).rounded()))% teto \(maxHotBalls) · perdas: \(debugDamageSummary)")
+    }
+
+    fileprivate func debugLogRunEnd() {
+        guard Self.autoPlay else { return }
+        debugLog("  pico da última onda: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets)")
+        debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
+    }
+
+    // MARK: Autopilot
+
+    fileprivate func runAutopilot() {
+        debugPeak.hotBalls = max(debugPeak.hotBalls, balls.count(where: \.isHot))
+        debugPeak.enemies = max(debugPeak.enemies, enemies.count)
+        debugPeak.bullets = max(debugPeak.bullets, bullets.count)
+
+        let visible = enemies.filter { $0.position.y + $0.radius > 0 && $0.position.y < heroY }
+        let target = visible.filter { $0.kind != .boss }
+            .min { autopilotTimeToLine($0) < autopilotTimeToLine($1) } ?? visible.first
+        manualAimPoint = nil
+        manualTargetID = target?.id
+        if canPulse, autopilotWantsUltimate(visible) { activatePulse() }
+        // Stand under the target (straight shots), firmly so when it is about to get through.
+        let pull: CGFloat = target.map { autopilotTimeToLine($0) < 2.5 ? 0.03 : 0.006 } ?? 0.006
+        heroTargetX = autopilotSafestX(preferring: target?.position.x ?? arenaSize.width / 2, pull: pull)
+    }
+
+    /// A plain player's taste: fusions, then new balls, then ball levels, then passives.
+    fileprivate func autopilotPick() -> UpgradeOption? {
+        func rank(_ option: UpgradeOption) -> Int {
+            switch option {
+            case .fuse: 0
+            case .newBall: 1
+            case .levelBall: 2
+            case .passive: 3
+            case .pact, .refusePact: 4
+            }
+        }
+        return upgradeChoices.filter { !$0.isPact }.min { rank($0) < rank($1) }
+    }
+
+    /// Seconds until the enemy reaches the hero's line. Shooters park and fire instead, so they
+    /// rank as fairly urgent but never as about to escape.
+    private func autopilotTimeToLine(_ enemy: Enemy) -> Double {
+        if enemy.kind == .shooter { return 3 }
+        let gap = max(0, heroY - enemy.position.y)
+        return Double(gap / max(enemy.speed, 1))
+    }
+
+    private func autopilotWantsUltimate(_ visible: [Enemy]) -> Bool {
+        let close = visible.filter { $0.kind != .boss && $0.position.y > heroY * 0.55 }.count
+        return close >= 3 || visible.count >= 12 || visible.contains { $0.kind == .boss }
+    }
+
+    /// Scans the hero's line for the spot that stays under the target while keeping clear of
+    /// everything about to land on it (including on the way over).
+    private func autopilotSafestX(preferring preferred: CGFloat, pull: CGFloat) -> CGFloat {
+        // Shots and falling hot balls move in straight lines; a hot ball's line is its last leg,
+        // after its final wall bounce, ending where it lands.
+        var rays: [(p: CGPoint, v: CGVector, horizon: CGFloat, reach: CGFloat)] = []
+        for ball in balls where ball.isHot && ball.velocity.dy > 0 && ball.mineTimer == nil {
+            let t = max(0, (heroY - ball.position.y) / ball.velocity.dy)
+            guard t < 2.5 else { continue }
+            let (landing, flipped) = autopilotFold(ball.position.x + ball.velocity.dx * t, radius: ball.radius)
+            let v = CGVector(dx: flipped ? -ball.velocity.dx : ball.velocity.dx, dy: ball.velocity.dy)
+            let start = CGPoint(x: landing - v.dx * t, y: heroY - v.dy * t)
+            rays.append((start, v, t + 0.3, Self.heroRadius + ball.radius + 18))
+        }
+        for shot in bullets where shot.frozenUntil == nil && distance(shot.position, heroPosition) < arenaSize.height * 0.6 {
+            rays.append((shot.position, shot.velocity, 1.6, Self.heroRadius + shot.radius + 14))
+        }
+        var hazards: [(x: CGFloat, t: Double, reach: CGFloat)] = []
+        for boss in enemies where boss.kind == .boss {
+            if let charge = boss.charge, charge.stage == .windup || charge.stage == .dash {
+                hazards.append((charge.target.x, 0.2, Self.heroRadius + boss.radius * 0.75 + 20))
+            }
+            // Hydra lunges: once the aim locks, the line through the hero's row is set.
+            guard let hydra = boss.hydra else { continue }
+            for head in 0..<3 {
+                let state = hydra.ambush[head]
+                let locked = hydra.warning(head)?.locked ?? false
+                guard locked || state == .striking else { continue }
+                let down = CGFloat(cos(hydra.headings[head]))
+                guard down > 0.05 else { continue }
+                let side = CGFloat(sin(hydra.headings[head]))
+                let start = state == .striking ? hydra.heads[head] : hydra.edge[head]
+                let crossing = start.x + side * (heroY - start.y) / down
+                let left = state == .striking ? 0.1 : max(0, hydra.warnDuration[head] - hydra.ambushTime[head])
+                let reach = (Self.heroRadius + HydraState.headRadius * 0.8 + 18) / max(0.3, down)
+                hazards.append((crossing, left, reach))
+            }
+        }
+
+        let low: CGFloat = 24
+        let high = arenaSize.width - 24
+        var bestX = heroTargetX
+        var bestCost = CGFloat.infinity
+        var x = low
+        while x <= high {
+            var cost = abs(x - preferred) * pull + abs(x - heroTargetX) * 0.0015
+            if brokenGround.contains(groundSegment(forX: x)) { cost += 0.3 }
+            let pathLow = min(heroX, x)
+            let pathHigh = max(heroX, x)
+            for hazard in hazards {
+                let gap = abs(x - hazard.x)
+                if gap < hazard.reach {
+                    cost += CGFloat(40 / (hazard.t + 0.15)) * (1 - 0.5 * gap / hazard.reach)
+                } else if hazard.t < 0.3, hazard.x > pathLow - hazard.reach, hazard.x < pathHigh + hazard.reach {
+                    // Running through it on the way over hurts just the same.
+                    cost += CGFloat(20 / (hazard.t + 0.15))
+                }
+            }
+            for ray in rays {
+                // Closest approach of the line to the hero standing at x.
+                let rx = ray.p.x - x
+                let ry = ray.p.y - heroY
+                let speed2 = max(1, ray.v.dx * ray.v.dx + ray.v.dy * ray.v.dy)
+                let t = min(ray.horizon, max(0, -(rx * ray.v.dx + ry * ray.v.dy) / speed2))
+                let miss = hypot(rx + ray.v.dx * t, ry + ray.v.dy * t)
+                if miss < ray.reach {
+                    cost += 40 / (t + 0.15) * (1 - 0.5 * miss / ray.reach)
+                }
+                // Already on the hero's row: don't run through it on the way over.
+                for soon in [CGFloat(0), 0.08, 0.16] {
+                    let px = ray.p.x + ray.v.dx * soon
+                    let py = ray.p.y + ray.v.dy * soon
+                    if abs(py - heroY) < ray.reach, px > pathLow - ray.reach, px < pathHigh + ray.reach {
+                        cost += 30
+                    }
+                }
+            }
+            if cost < bestCost {
+                bestCost = cost
+                bestX = x
+            }
+            x += 8
+        }
+        return bestX
+    }
+
+    /// Folds a straight-line x back into the arena, mirroring off the side walls like a ball.
+    /// Also says whether it ends heading the other way (an odd number of bounces).
+    private func autopilotFold(_ x: CGFloat, radius: CGFloat) -> (x: CGFloat, flipped: Bool) {
+        let span = max(1, arenaSize.width - 2 * radius)
+        var u = (x - radius).truncatingRemainder(dividingBy: 2 * span)
+        if u < 0 { u += 2 * span }
+        return u <= span ? (radius + u, false) : (radius + 2 * span - u, true)
+    }
+}
+#endif

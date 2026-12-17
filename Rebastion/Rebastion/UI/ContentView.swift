@@ -60,6 +60,10 @@ final class GameSession {
         guard let stats = engine.finalStats, lastReward == nil else { return }
         // Boss test runs (debug only) don't touch the profile or Game Center.
         guard GameEngine.bossTest == nil else { return }
+        #if DEBUG
+        // Neither do autopilot and wave-test validation runs.
+        guard !GameEngine.autoPlay, GameEngine.waveTest == nil else { return }
+        #endif
         lastReward = profile.record(stats)
         gameCenter.submitScores(stats)
     }
