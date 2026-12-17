@@ -8,12 +8,15 @@ final class SoundEngine {
         case launch, bounce, hit, crit, kill, eliteKill, gem, levelUp, pulse, hurt
         case explosion, zap, shield, freeze, enemyShot, waveStart, waveClear
         case bossAlarm, bossDown, fusion, combo, heal, select, gameOver
+        /// A player ball catching fire on a ricochet: a short "fwump" of flame.
+        case ignite
 
         var minInterval: CFTimeInterval {
             switch self {
             case .hit, .gem: 0.035
             case .bounce, .launch: 0.06
             case .explosion, .zap, .enemyShot, .shield: 0.07
+            case .ignite: 0.08
             default: 0.05
             }
         }
@@ -22,7 +25,7 @@ final class SoundEngine {
         /// sounds machine-gunned. Musical cues (arpeggios, combo stings) stay in tune.
         var pitchJitter: Float {
             switch self {
-            case .bounce, .launch, .kill, .hit, .gem, .enemyShot: 0.04
+            case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite: 0.04
             case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill: 0.025
             default: 0
             }
@@ -39,7 +42,12 @@ final class SoundEngine {
         }
 
         /// Sounds built with several timbres, one picked at random on each play.
-        var picksRandomVariant: Bool { self == .kill || self == .bounce }
+        var picksRandomVariant: Bool {
+            switch self {
+            case .kill, .bounce, .hurt, .enemyShot: true
+            default: false
+            }
+        }
     }
 
     var isEnabled = true
@@ -66,6 +74,15 @@ final class SoundEngine {
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?
 
+    /// Hot-ball sizzle: two seamless loops (a calm hiss and a brighter, crackling one) whose
+    /// levels follow the scene every frame. Fed in short chunks, so it fades out by itself
+    /// within a fraction of a second if the scene ever stops asking for it.
+    private var sizzleCalm: LoopVoice!
+    private var sizzleNear: LoopVoice!
+    private var sizzleLevel: Float = 0
+    private var sizzleNearness: Float = 0
+    private var sizzleLastUpdate: CFTimeInterval = 0
+
     init() {
         format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
         let session = AVAudioSession.sharedInstance()
@@ -90,6 +107,13 @@ final class SoundEngine {
         voiceEnds = Array(repeating: 0, count: Self.voiceCount)
         engine.mainMixerNode.outputVolume = 0.8
         buildBuffers()
+        sizzleCalm = LoopVoice(chunks: chunked(sizzle(seed: 0x51A7, crackleRate: 34, brightness: 0.55, peak: Mix.sizzleCalmPeak)))
+        sizzleNear = LoopVoice(chunks: chunked(sizzle(seed: 0xF1E2, crackleRate: 95, brightness: 0.85, peak: Mix.sizzleNearPeak)))
+        for loop in [sizzleCalm!, sizzleNear!] {
+            engine.attach(loop.player)
+            engine.connect(loop.player, to: sfxBus, format: format)
+            loop.player.volume = 0
+        }
         startEngine()
 
         configurationObserver = NotificationCenter.default.addObserver(
@@ -139,6 +163,46 @@ final class SoundEngine {
         return voiceEnds.indices.min(by: { voiceEnds[$0] < voiceEnds[$1] }) ?? 0
     }
 
+    /// Mixing constants for the sizzle loop, kept in one place for tuning.
+    private enum Mix {
+        static let sizzleCalmPeak: Float = 0.08
+        static let sizzleNearPeak: Float = 0.1
+        /// Seconds to swell in and to die away; release is longer so the hiss trails off.
+        static let sizzleAttack: Double = 0.08
+        static let sizzleRelease: Double = 0.18
+        /// Audio kept queued ahead of the playhead (frames at 44.1 kHz ≈ 0.19 s).
+        static let sizzleLead: AVAudioFramePosition = 8_192
+    }
+
+    /// Call every frame. `hotBalls` = heated balls falling toward the hero (0 silences it);
+    /// `nearness` 0…1 = how close the closest one is to landing. Closer reads hotter: the
+    /// crackling layer takes over and the hiss grows.
+    func updateSizzle(hotBalls: Int, nearness: Float) {
+        let now = CACurrentMediaTime()
+        let dt = min(0.05, max(0, now - sizzleLastUpdate))
+        sizzleLastUpdate = now
+        let active = isEnabled && hotBalls > 0
+        let targetLevel: Float = active ? min(1, 0.7 + 0.15 * Float(hotBalls - 1)) : 0
+        let tau = targetLevel > sizzleLevel ? Mix.sizzleAttack : Mix.sizzleRelease
+        let k = Float(1 - exp(-dt / tau))
+        sizzleLevel += (targetLevel - sizzleLevel) * k
+        if active { sizzleNearness += (max(0, min(1, nearness)) - sizzleNearness) * k }
+
+        guard sizzleLevel > 0.002 else {
+            sizzleLevel = 0
+            sizzleCalm.stop()
+            sizzleNear.stop()
+            return
+        }
+        if !engine.isRunning { startEngine() }
+        guard engine.isRunning else { return }
+        let n = sizzleNearness
+        sizzleCalm.player.volume = sizzleLevel * (1 - 0.65 * n)
+        sizzleNear.player.volume = sizzleLevel * n
+        sizzleCalm.feed(lead: Mix.sizzleLead)
+        sizzleNear.feed(lead: Mix.sizzleLead)
+    }
+
     private func startEngine() {
         guard !engine.isRunning else { return }
         do {
@@ -183,12 +247,35 @@ final class SoundEngine {
         }
         buffers[.levelUp] = [arpeggio([523, 659, 784, 1046, 1318], step: 0.07, tail: 0.25, wave: .square, gain: 0.13)]
         buffers[.pulse] = [mix([tone(0.6, from: 110, to: 900, wave: .sine, gain: 0.4), noise(0.5, gain: 0.3, cutoff: 0.12)])]
-        buffers[.hurt] = [mix([tone(0.28, from: 240, to: 90, wave: .square, gain: 0.25), noise(0.15, gain: 0.25, cutoff: 0.3)])]
+        // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
+        // range (where phone speakers live). No square wave, so it hurts without grating.
+        buffers[.hurt] = [1.0, 0.89].map { m in
+            normalized(mix([
+                noise(0.006, gain: 0.6, cutoff: 0.9),
+                tone(0.22, from: 170 * m, to: 60 * m, wave: .sine, gain: 0.6),
+                tone(0.2, from: 400 * m, to: 175 * m, wave: .triangle, gain: 0.32),
+                noise(0.13, gain: 0.42, cutoff: 0.32),
+            ]), peak: 0.5)
+        }
         buffers[.explosion] = [mix([noise(0.42, gain: 0.5, cutoff: 0.08), tone(0.35, from: 100, to: 40, wave: .sine, gain: 0.5)])]
         buffers[.zap] = [zap(0.14, gain: 0.2)]
         buffers[.shield] = [mix([tone(0.12, from: 1500, to: 1450, wave: .sine, gain: 0.15), tone(0.12, from: 1830, to: 1790, wave: .sine, gain: 0.12)])]
         buffers[.freeze] = [tremolo(tone(0.3, from: 2000, to: 2700, wave: .sine, gain: 0.12), rate: 28)]
-        buffers[.enemyShot] = [tone(0.09, from: 720, to: 380, wave: .square, gain: 0.08)]
+        // Enemy shot: a round "pew" (sine body + a thin triangle edge) instead of a buzzy
+        // square. Three timbres plus jitter; same loudness as the old square.
+        buffers[.enemyShot] = [820.0, 740.0, 900.0].map { f in
+            normalized(mix([
+                noise(0.008, gain: 0.25, cutoff: 0.6),
+                tone(0.085, from: f, to: f * 0.5, wave: .sine, gain: 0.5),
+                tone(0.05, from: f * 1.5, to: f * 0.75, wave: .triangle, gain: 0.12),
+            ]), peak: 0.11)
+        }
+        // Ignite: an airy swell whose brightness rises, over a soft low "fwump" and a few crackles.
+        buffers[.ignite] = [normalized(mix([
+            sweptNoise(0.2, from: 0.05, to: 0.7, gain: 0.6),
+            tone(0.16, from: 190, to: 80, wave: .sine, gain: 0.45),
+            crackles(0.22, rate: 70, seed: 0x1617, gain: 0.5),
+        ]), peak: 0.3)]
         buffers[.waveStart] = [arpeggio([440, 660], step: 0.12, tail: 0.2, wave: .triangle, gain: 0.25)]
         buffers[.waveClear] = [arpeggio([660, 880, 1100, 1320], step: 0.08, tail: 0.3, wave: .triangle, gain: 0.25)]
         buffers[.bossAlarm] = [arpeggio([440, 330, 440, 330, 440, 330], step: 0.16, tail: 0.15, wave: .square, gain: 0.14)]
@@ -320,11 +407,142 @@ final class SoundEngine {
         return makeBuffer(input.map { $0 * peak / loudest })
     }
 
+    /// Noise whose low-pass opens up over time (a "whoosh" of flame catching).
+    private func sweptNoise(_ duration: Double, from c0: Double, to c1: Double, gain: Double) -> AVAudioPCMBuffer {
+        let count = Int(duration * sampleRate)
+        var out = [Float](repeating: 0, count: count)
+        var last = 0.0
+        var seed: UInt32 = 0x0F1A_3E55
+        for i in 0..<count {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let white = Double(seed) / Double(UInt32.max) * 2 - 1
+            let t = Double(i) / sampleRate
+            let progress = t / duration
+            let cutoff = c0 + (c1 - c0) * progress
+            last += cutoff * (white - last)
+            // Swells in over the first third, then dies away.
+            let shape = min(1, progress * 3) * exp(-3 * max(0, progress - 0.33))
+            out[i] = Float(last * shape * gain / max(0.3, sqrt(cutoff)))
+        }
+        return makeBuffer(out)
+    }
+
+    /// Sparse random clicks, each a 1–4 ms decaying spark: the "pop" of embers.
+    private func crackles(_ duration: Double, rate: Double, seed: UInt32, gain: Double, fade: Bool = true) -> AVAudioPCMBuffer {
+        let count = Int(duration * sampleRate)
+        var out = [Float](repeating: 0, count: count)
+        var s = seed
+        func random() -> Double {
+            s = s &* 1_664_525 &+ 1_013_904_223
+            return Double(s) / Double(UInt32.max)
+        }
+        let chance = rate / sampleRate
+        var i = 0
+        while i < count {
+            if random() < chance {
+                let length = Int((0.001 + 0.003 * random()) * sampleRate)
+                let amp = 0.3 + 0.7 * random()
+                for j in 0..<length where i + j < count {
+                    let decay = exp(-5 * Double(j) / Double(length))
+                    out[i + j] += Float((random() * 2 - 1) * amp * decay * gain)
+                }
+            }
+            i += 1
+        }
+        if fade {
+            for i in 0..<count { out[i] *= Float(envelope(Double(i) / sampleRate, duration)) }
+        }
+        return makeBuffer(out)
+    }
+
+    /// Frames per sizzle chunk; the loop length is a whole number of chunks.
+    private static let sizzleChunk = 2_048
+
+    /// A seamless sizzle loop: high-passed hiss with a slow, loop-periodic flutter plus crackles.
+    /// The tail is cross-faded into the head so the wrap point is inaudible.
+    private func sizzle(seed: UInt32, crackleRate: Double, brightness: Double, peak: Float) -> [Float] {
+        let length = Self.sizzleChunk * 26 // ≈ 1.21 s
+        let fadeLength = 1_024
+        let total = length + fadeLength
+        var hiss = [Float](repeating: 0, count: total)
+        var s = seed
+        var low = 0.0
+        var smooth = 0.0
+        for i in 0..<total {
+            s = s &* 1_664_525 &+ 1_013_904_223
+            let white = Double(s) / Double(UInt32.max) * 2 - 1
+            low += 0.08 * (white - low) // rumble to remove → high-pass
+            smooth += brightness * (white - smooth) // soften the very top
+            let t = Double(i) / sampleRate
+            // Flutter rates complete whole cycles over the loop (≈ 7.4 Hz and 12.4 Hz).
+            let loopSeconds = Double(length) / sampleRate
+            let flutter = 0.7 + 0.18 * sin(2 * .pi * 9 / loopSeconds * t) + 0.12 * sin(2 * .pi * 15 / loopSeconds * t + 1.3)
+            hiss[i] = Float((smooth - low) * flutter)
+        }
+        let pops = samples(crackles(Double(total) / sampleRate, rate: crackleRate, seed: seed ^ 0xA5A5, gain: 1.0, fade: false))
+        for i in 0..<min(total, pops.count) { hiss[i] += pops[i] }
+        // Cross-fade the overhang into the start, then trim to one loop.
+        for i in 0..<fadeLength {
+            let w = Float(i) / Float(fadeLength)
+            hiss[i] = hiss[i] * w + hiss[length + i] * (1 - w)
+        }
+        var loop = Array(hiss[0..<length])
+        let loudest = loop.map(abs).max() ?? 1
+        if loudest > 0 { loop = loop.map { $0 * peak / loudest } }
+        return loop
+    }
+
+    private func chunked(_ loop: [Float]) -> [AVAudioPCMBuffer] {
+        stride(from: 0, to: loop.count, by: Self.sizzleChunk).map { start in
+            makeBuffer(Array(loop[start..<min(loop.count, start + Self.sizzleChunk)]))
+        }
+    }
+
     private func tremolo(_ buffer: AVAudioPCMBuffer, rate: Double) -> AVAudioPCMBuffer {
         let input = samples(buffer)
         let out = input.enumerated().map { i, s in
             s * Float(0.6 + 0.4 * sin(2 * .pi * rate * Double(i) / sampleRate))
         }
         return makeBuffer(out)
+    }
+}
+
+/// A looping sound fed in short chunks, a little ahead of the playhead. If nobody keeps
+/// feeding it, it runs dry and goes quiet on its own: no orphaned loop can ever drone on.
+@MainActor
+private final class LoopVoice {
+    let player = AVAudioPlayerNode()
+    private let chunks: [AVAudioPCMBuffer]
+    private var next = 0
+    private var scheduledFrames: AVAudioFramePosition = 0
+    private var running = false
+
+    init(chunks: [AVAudioPCMBuffer]) {
+        self.chunks = chunks
+    }
+
+    func feed(lead: AVAudioFramePosition) {
+        guard !chunks.isEmpty else { return }
+        if !running || !player.isPlaying {
+            player.stop()
+            player.play()
+            running = true
+            scheduledFrames = 0
+        }
+        let played = player.lastRenderTime.flatMap { player.playerTime(forNodeTime: $0) }?.sampleTime ?? 0
+        // Starved (e.g. after a frame hitch): restart the count from the playhead.
+        if scheduledFrames < played { scheduledFrames = played }
+        while scheduledFrames - played < lead {
+            let chunk = chunks[next]
+            next = (next + 1) % chunks.count
+            player.scheduleBuffer(chunk, completionHandler: nil)
+            scheduledFrames += AVAudioFramePosition(chunk.frameLength)
+        }
+    }
+
+    func stop() {
+        guard running else { return }
+        player.stop()
+        running = false
     }
 }

@@ -525,6 +525,8 @@ final class GameScene: SKScene {
         var alive = Set<Int>()
         let lineY = engine.heroY
         let width = engine.arenaSize.width
+        var falling = 0
+        var closest: CGFloat = 0
         for ball in engine.balls where ball.isHot && ball.velocity.dy > 0 && ball.position.y < lineY {
             alive.insert(ball.id)
             let mark = hotLandingMarks[ball.id] ?? {
@@ -545,6 +547,8 @@ final class GameScene: SKScene {
             if u > span { u = 2 * span - u }
             // 0 while far (≥ 1.2 s out), 1 on impact.
             let near = CGFloat(1 - min(1, timeToLand / 1.2))
+            falling += 1
+            closest = max(closest, near)
             let pulse = 1 + 0.12 * CGFloat(sin(sceneTime * 16))
             mark.position = CGPoint(x: r + u, y: groundTopY + 4)
             mark.size = CGSize(width: (26 + 22 * near) * pulse, height: 10 + 4 * near)
@@ -555,6 +559,9 @@ final class GameScene: SKScene {
             hotLandingMarks[id] = nil
             hotLandingPool.append(node)
         }
+        // Ember sizzle while a hot ball falls: louder and crackling as it nears the floor.
+        // Silent outside live play (pause, upgrade pick, game over).
+        feedback.sound.updateSizzle(hotBalls: engine.phase == .playing ? falling : 0, nearness: Float(closest))
     }
 
     private func syncBullets() {
@@ -2037,7 +2044,8 @@ final class GameScene: SKScene {
                 let p = point(position)
                 ring(at: p, color: BallNode.hotColor, from: 6, to: 30, duration: 0.22, width: 2.5)
                 burst(at: p, color: BallNode.hotColor, count: 6, speed: 120, lifetime: 0.28, scale: 0.32)
-                sound.play(.enemyShot, volume: 0.45)
+                // Its own "catching fire" whoosh, no longer the enemy-shot zap.
+                sound.play(.ignite, volume: 0.7)
                 haptics.impact(.rigid, intensity: 0.55, minInterval: 0.15)
             case let .echoShot(position):
                 ring(at: point(position), color: Neon.cyan, from: 8, to: 34, duration: 0.18, width: 2)
