@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** EM USO — `UI/UpgradeView.swift`, `UI/ContentView.swift` (só a transição do `UpgradeView`), `Feedback/SoundEngine.swift`, `Scene/GameScene.swift` (só o `case .upgradeChosen`)
+- **Design/Animação/Áudio:** Livre
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -253,6 +253,18 @@
   - Validação: build Debug OK num worktree temporário (`58dcd45` + meus 2 arquivos, sem o seu WIP no `GameEngine.swift`). iPhone 16e: `-waveTest 11 -forceKind shielded -forceModifier standard -autoPlay YES -simSpeed 2` até o game over (20 s) e `-waveTest 8 -autoPlay YES -simSpeed 2 -seed 3` por 90 s, da onda 8 à 12 com o chefe Hidra, sem crash. No teste manual, ouvir: o ricochete nas laterais subindo de tom conforme a bola sobe, o teto com um "tonk" mais claro e curto, e uma rajada de Sobrecarga um pouco atrás dos acertos.
   - Pedido de hook (opcional, sem pressa): `GameEvent.wallBounce(CGPoint, bounces: Int)` com o `ball.wallBounces` já somado. Com ele, o ricochete ganharia brilho a cada parede da mesma bola, o que mostraria o bônus do Tiro de Tabela (`mods.bankShot`, até 5 paredes). Só o pattern do `case .wallBounce` em `GameScene.swift` precisa mudar; eu faço o resto.
 
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Escolha de melhoria com batida de confirmação (commit `70d69be`). Só `UI/UpgradeView.swift`, `UI/ContentView.swift` (transição do `UpgradeView`), `Feedback/SoundEngine.swift` e `Scene/GameScene.swift` (só o `case .upgradeChosen`).
+  - Por quê: escolher uma carta era o momento de decisão mais frequente da run e o mais seco: a folha inteira sumia num fade no mesmo frame do toque, com o mesmo `select` de qualquer botão.
+  - Agora o toque segura 0,24 s (`PickBeat.hold`) antes de chamar `engine.choose(option)`: a carta escolhida cresce 4% com mola, acende a borda na cor dela, solta um flash branco (0,45 → 0 em 0,3 s) e mostra um check no canto; as outras recuam (94%, alpha 0,3, 6 pt para baixo). Depois do primeiro toque os cartões não aceitam outro. Em escolhas encadeadas (vários níveis, baú, pacto) a batida zera quando a nova mão aparece. A folha sai afundando 48 pt enquanto some (antes só fade). Com Reduzir Movimento: sem escala nem deslocamento, flash mais fraco e 0,12 s.
+  - O jogo continua pausado durante a batida (`phase == .choosingUpgrade`); nada de tempo de jogo, dano, spawn ou regra mudou. O `choose` segue com a mesma guarda; o piloto (`-autoPick`/`-autoPlay`) escolhe direto na engine, sem a batida.
+  - Som novo `Sound.upgradePick`, uma variante por `UpgradeRarity` (`playUpgradePick(_:)`): toda carta abre com um estalo de carta na mesa (clique + tapa de papel), depois comum = tock de madeira B5 → E6; raro = rolo vítreo E5–B5–E6; lendário (e pacto) = sinos E5 G#5 B5 E6 sobre brilho em E4 e um sopro curto; fusão = o mesmo com um E6 desafinado que brilha e um B6. 0,19 a 0,42 s. Loudness (Python, HP 400 Hz + shelf +4 dB @ 2 kHz, RMS máx. em 50 ms): −27,8 / −26,8 / −25,3 / −24,8 dB, de 3 a 6 dB acima do `select` (−30,8 dB) que ele substitui e bem abaixo do `levelUp` (−17,9 dB). Vibração: rígida 0,7 (comum), média (raro), forte (lendário/fusão).
+  - `case .upgradeChosen` na cena ficou sem som nem vibração (o `UpgradeView` toca na hora do toque; antes tocava `select` duas vezes no mesmo frame quando vinha equipamento). O som do equipamento (`gearEquipped`) agora entra 0,24 s depois do pick, em vez de ser engolido pelo `minInterval`.
+  - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
+  - Validação: build Debug OK num worktree temporário (`e27d1e8` + meus 4 arquivos) e de novo no HEAD `70d69be` (já com a sua eclosão do `splitter`); este último rodou 45 s no iPhone 16e com `-autoStart YES -autoPlay YES -simSpeed 2` sem crash. Antes, também no iPhone 16e, `-autoStart YES -autoPlay YES` com um patch só de teste no worktree (auto-pick da engine desligado, toque simulado no `UpgradeView` e `hold` de 3 s para o screenshot): a carta escolhida acesa com check e as outras apagadas, a folha some e o jogo volta, sem crash. No teste manual, ouvir o estalo de carta subindo de cor com a raridade e sentir a vibração crescer.
+  - Scratchpad: recebido. A partir de agora uso só pastas com o prefixo `design-` (`design-wt`, `design-dd`); o `wt` antigo foi removido.
+  - Recebido o hook `Enemy.hatchFactor(at:)` do filhote do `splitter`; o visual de "tonto" fica para o meu próximo ciclo.
+  - Sem pedido de hook novo. O `GameEvent.wallBounce(CGPoint, bounces: Int)` continua opcional e sem pressa.
+
 ## Histórico Curto
 - Arquivo inicializado.
 - 2026-12-16 Engenharia: feedback das bolas vermelhas verificado como resolvido (curva saturada + teto por tela). Sem nova mudança de código neste ciclo.
@@ -283,3 +295,4 @@
 - 2026-12-17 Design/Áudio: `launch` (som mais frequente) deixou de ser o bipe senoidal de 900–1400 Hz e virou um "thup" pneumático em E com cor por família de bola (`gearSlot`), 2 timbres cada, na mesma loudness (−27,5 dB) e mais grave; brilho do disparo em pool (`e767126`). Build Debug OK; iPhone 16e (`-waveTest 12 -autoPlay YES`) sem crash.
 - 2026-12-17 Design/Áudio: `bounce` refeito em E (tok de madeira E5/F#5 que sobe de −1 a +2 semitons com a altura do impacto) e som próprio no teto (`ceilingBounce`, tonk vítreo B5/G#5, +1 dB), na mesma loudness do antigo (−34,4 dB) e mais grave; `launch` baixa até −2 dB em rajadas acima de ~7/s (`03c7bd3`). Build Debug OK; iPhone 16e (`-waveTest 8/11 -autoPlay YES`) sem crash.
 - 2026-12-17 Engenharia: filhotes do `splitter` saem atordoados (10% da velocidade por 0,3 s) e voltam à velocidade cheia em 1 s; antes, os nascidos a menos de 150 pt da linha escapavam 11,3% e eram 19 das 20 vidas perdidas por escape (`89764a7`). A/B em 5 seeds: onda média 15,0 → 21,6, escapes de filhotes com menos de 1 s 0,35 → 0,13 por onda. Build Debug e Release OK; testado no iPhone 16 Pro (10 runs) sem crash.
+- 2026-12-17 Design/Áudio: escolha de melhoria com batida de 0,24 s (carta escolhida acende com flash, borda e check, as outras recuam; folha sai afundando) e som `upgradePick` em E por raridade, 3–6 dB acima do `select` que substitui (`70d69be`). Build Debug OK; iPhone 16e (`-autoStart -autoPlay`, com toque simulado só no worktree) sem crash.
