@@ -137,6 +137,9 @@ final class GameScene: SKScene {
     private var labelPool: [SKLabelNode] = []
     private var activeLabels = 0
     private var activeEmitters = 0
+    private var activeRings = 0
+    private var ringPool: [SKSpriteNode] = []
+    private static let maxActiveRings = 40
 
     private var lastUpdate: TimeInterval?
     private var hitStop = 0.0
@@ -2027,6 +2030,7 @@ final class GameScene: SKScene {
                 ring(at: p, color: BallNode.hotColor, from: 6, to: 30, duration: 0.22, width: 2.5)
                 burst(at: p, color: BallNode.hotColor, count: 6, speed: 120, lifetime: 0.28, scale: 0.32)
                 sound.play(.enemyShot, volume: 0.45)
+                haptics.impact(.rigid, intensity: 0.55, minInterval: 0.15)
             case let .echoShot(position):
                 ring(at: point(position), color: Neon.cyan, from: 8, to: 34, duration: 0.18, width: 2)
             case .spellCutIn:
@@ -2410,23 +2414,36 @@ final class GameScene: SKScene {
         }
     }
 
+    /// Expanding shockwave ring. Pooled sprites sharing one texture, so dozens of wall and hit
+    /// rings per second batch into a single draw instead of one glow shape node each.
     private func ring(at position: CGPoint, color: UIColor, from start: CGFloat, to end: CGFloat, duration: Double, width: CGFloat) {
-        let ring = SKShapeNode(circleOfRadius: 10)
-        ring.strokeColor = color
-        ring.lineWidth = width / max(1, start / 10)
-        ring.glowWidth = width
-        ring.fillColor = .clear
+        guard activeRings < Self.maxActiveRings else { return }
+        let ring = ringPool.popLast() ?? {
+            let node = SKSpriteNode(texture: SceneTextures.ring)
+            node.colorBlendFactor = 1
+            node.blendMode = .add
+            return node
+        }()
+        // Sized so the stroke sits on a 10 pt radius at scale 1, as the old shape node did.
+        let side = 20 / SceneTextures.ringRadiusRatio
+        ring.size = CGSize(width: side, height: side)
+        ring.color = color
+        ring.alpha = min(1, 0.55 + 0.15 * width)
         ring.position = position
         ring.setScale(start / 10)
-        ring.blendMode = .add
         fxLayer.addChild(ring)
+        activeRings += 1
         ring.run(.sequence([
             .group([
                 .scale(to: end / 10, duration: duration),
                 .fadeOut(withDuration: duration),
             ]),
             .removeFromParent(),
-        ]))
+        ])) { [weak self, weak ring] in
+            guard let self else { return }
+            self.activeRings -= 1
+            if let ring, self.ringPool.count < Self.maxActiveRings { self.ringPool.append(ring) }
+        }
     }
 
     private func explosion(at position: CGPoint, radius: CGFloat, color: UIColor) {

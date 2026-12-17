@@ -33,6 +33,24 @@ enum SceneTextures {
         return SKTexture(image: image)
     }()
 
+    /// Thin glowing ring for shockwaves. The stroke's center sits at `ringRadiusRatio` of the
+    /// half-size, so a sprite can be sized to put the line exactly on a target radius.
+    static let ringRadiusRatio: CGFloat = 52 / 64
+    static let ring: SKTexture = {
+        let size = CGSize(width: 128, height: 128)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let rect = CGRect(x: 12, y: 12, width: 104, height: 104)
+            cg.setShadow(offset: .zero, blur: 8, color: UIColor.white.cgColor)
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(5)
+            cg.strokeEllipse(in: rect)
+            cg.setShadow(offset: .zero, blur: 0, color: nil)
+            cg.strokeEllipse(in: rect)
+        }
+        return SKTexture(image: image)
+    }()
+
     /// Four-pointed star with a hot center, used for muzzle flashes and impact flares.
     static let flare: SKTexture = {
         let size = CGSize(width: 96, height: 96)
