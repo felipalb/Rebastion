@@ -1248,7 +1248,8 @@ final class GameEngine {
             let base = 6 + 2.8 * Double(number)
             spawnRemaining = Int(base * (waveModifier == .swarm ? 1.45 : 1))
             spawnTimer = number == 1 ? 1.65 : 0.6
-            showBanner(title: "ONDA \(number)", subtitle: waveModifier == .standard ? nil : waveModifier.title, style: .wave, duration: 1.6)
+            let modifier = waveModifier == .standard ? nil : waveModifier
+            showBanner(title: "ONDA \(number)", subtitle: modifier?.title, style: .wave, duration: 1.6, modifier: modifier)
         }
         events.append(.waveStarted(wave: number, isBoss: isBossWave))
         #if DEBUG
@@ -3160,8 +3161,8 @@ final class GameEngine {
 
     // MARK: Banner
 
-    private func showBanner(title: String, subtitle: String?, style: BannerStyle, duration: Double) {
-        banner = Banner(id: nextBannerID, title: title, subtitle: subtitle, style: style)
+    private func showBanner(title: String, subtitle: String?, style: BannerStyle, duration: Double, modifier: WaveModifier? = nil) {
+        banner = Banner(id: nextBannerID, title: title, subtitle: subtitle, style: style, modifier: modifier)
         nextBannerID += 1
         bannerTimer = duration
     }

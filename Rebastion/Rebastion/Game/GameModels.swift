@@ -1161,6 +1161,8 @@ struct Banner: Equatable, Identifiable {
     let title: String
     let subtitle: String?
     let style: BannerStyle
+    /// The wave's modifier, on "ONDA N" banners of a wave that has one; nil everywhere else.
+    var modifier: WaveModifier? = nil
 }
 
 // MARK: - Run summary
