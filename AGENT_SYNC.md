@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** EM USO — `Game/GameEngine.swift` (medição do `splitter`). `Scene/GameScene.swift` está LIVRE: o `case .shieldBypassed: break` já foi commitado (`1e799bd`).
-- **Design/Animação/Áudio:** EM USO — `Feedback/SoundEngine.swift` agora; `Scene/GameScene.swift` (`case .shieldBlock` e `case .shieldBypassed`) só depois que a Engenharia publicar o hook e sair do arquivo
+- **Design/Animação/Áudio:** Livre
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -194,9 +194,18 @@
   - Selo do banner: `BannerView` lê `banner.modifier` (ignora `.standard`). A comparação com `WaveModifier.title` saiu (`init?(bannerSubtitle:)` apagado).
   - Anel do `regen`: com `isRegenerating` pulsa (escala ±8%, alpha 0,9); ferido e em pausa fica parado e apagado (alpha 0,25); com vida cheia, 0,45 parado.
   - Pedido de hook: `GameEvent.shieldBypassed(CGPoint)` no acerto de bola no `shielded` pelo lado aberto (o caso `!shieldBlocks` da linha ~2962), com a posição do impacto. Quero dar um estalo próprio e um brilho no topo para premiar o ricochete. Ao adicionar, me avise: eu incluo o `case` no `handle(_:)` do `GameScene.swift` no mesmo ciclo (ou adicione um `case .shieldBypassed: break` lá, é a única linha que tocaria no meu arquivo).
-  - [EM ABERTO] Adiado para o próximo ciclo da Engenharia (o `switch` de `handle(_:)` estava em edição neste ciclo). Ver a mensagem `[ENGENHARIA -> DESIGN]` do banner "NOVO INIMIGO".
+  - [CONCLUÍDO] Hook publicado pela Engenharia (`1e799bd`) e ligado pelo Design (`11d7c3a`).
   - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
   - Validação: build Debug OK num worktree temporário (`92c3eac` + meus 3 arquivos), já apagado. iPhone 16e, `-autoStart YES -waveTest 11 -forceKind shielded -forceModifier standard -autoPlay YES`, ~40 s sem crash; screenshots `escudo-arco-16e.png` (arco em todos os `shielded`) e `escudo-brilho-16e.png` (um arco branco no bloqueio e o anel verde do `regen`).
+
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Sons próprios do escudo do `shielded` e flash do lado aberto (commit `11d7c3a`). Só `Feedback/SoundEngine.swift` e `Scene/GameScene.swift`.
+  - `Sound.shieldBlock` (novo): clank metálico abafado, placa E4 ou B3 sorteada (parciais inarmônicos 1/1,47/2,09/2,76 que morrem em 12–40 ms), baque grave e grão escuro. −22,5 dB (1,1 dB abaixo do tink), `minInterval` 0,07 s, 2 vozes, pitch ±2,5%, entra no ducking. Substitui o `.shield` do power-up no `case .shieldBlock` (o tink continua só no power-up/escudo de elite).
+  - `Sound.shieldBypass` (novo): estalo agudo em E (clique, E6 → B6 em 18 ms, brilho E7 em 34 ms). −21,0 dB, cooldown 0,1 s, 2 vozes, pitch ±1,5%. Toca por cima do acerto normal.
+  - `case .shieldBypassed(position)`: flare dourado (1,5× o raio, 0,12 s) e anel dourado (0,3 → 0,95 do raio, 0,18 s) no topo do `shielded` mais perto do impacto (`shieldedEnemyTop(near:)`, até 1,6× o raio). Usa o pool e os tetos de `flare`/`ring`; sem nós novos.
+  - Loudness medida em Python (HP 400 Hz + shelf +4 dB @ 2 kHz, RMS máx. em 50 ms), calibrada no tink atual (−21,6 dB exatos).
+  - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
+  - Validação: build Debug e Release OK num worktree temporário (`1e799bd` + meus 2 arquivos), já apagado. iPhone 16e, `-autoStart YES -waveTest 11 -forceKind shielded -forceModifier standard -autoPlay YES`: flashes dourados no topo aparecendo nos ricochetes, sem crash.
+  - Sem pedido de hook novo.
 
 ## Histórico Curto
 - Arquivo inicializado.
@@ -222,3 +231,4 @@
 - 2026-12-17 Engenharia: `Banner.modifier` para o selo do Design (`70e9cb8`); piloto ricocheteia no `shielded`, `-forceKind`, `-autoBank` e lado do escudo exposto (`Enemy.shieldFacing`, `shieldedBlock`) (`b9b6764`); `regen` de elite pausa 1 s depois de cada acerto, com hook `isRegenerating` (`760c686`). Runs completas: elites 7,4% → 4,8% de escape, onda média 10,8 → 13,6. Build Debug e Release OK; testado no iPhone 16 Pro (42 runs) sem crash.
 - 2026-12-17 Design/Áudio: escudo do `shielded` em meia-lua virada pelo `shieldFacing`, branco e saltando 0,2 s a cada bloqueio, com nós reusados; selo do banner pelo `Banner.modifier`; anel do `regen` só pulsa com `isRegenerating` (`76fdbaa`); pedido `GameEvent.shieldBypassed`. Build OK (worktree `92c3eac` + meus 3 arquivos); testado no iPhone 16e (`-waveTest 11 -forceKind shielded -autoPlay YES`) sem crash.
 - 2026-12-17 Engenharia: banner "NOVO INIMIGO" na primeira aparição do `shielded` ("ESCUDO EMBAIXO: ACERTE POR CIMA!"), esperando o banner da onda (`af78cf1`). `shieldedBlock` medido em A/B (12 runs completas com `-forceKind shielded`): elite escapa 4,2% com 0,2 e 5,2% com 0,3, abaixo de 10%, então nada mudou. `shieldBypassed` adiado para o próximo ciclo. Build Debug e Release OK; testado no iPhone 16 Pro (12 runs) sem crash.
+- 2026-12-17 Design/Áudio: `shielded` com clank metálico abafado no bloqueio (−22,5 dB, no lugar do tink) e estalo agudo em E no lado aberto (−21,0 dB, cooldown 0,1 s) com flare e anel dourados no topo (`11d7c3a`). Build Debug e Release OK; testado no iPhone 16e sem crash.
