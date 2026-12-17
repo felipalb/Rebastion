@@ -622,22 +622,33 @@ final class GameScene: SKScene {
         }
     }
 
+    /// Whether this run's balls gain damage per wall banked (Tabela Perfeita, or the Ricochete
+    /// character's built-in bonus): mirrors the engine's `mods.bankShot > 0`.
+    private var bankShotActive: Bool {
+        (engine.passiveLevels[.bankShot] ?? 0) > 0 || engine.config.character == .ricochet
+    }
+
     private func syncBalls(_ dt: Double) {
         var alive = Set<Int>()
+        let banking = bankShotActive
         for ball in engine.balls {
             alive.insert(ball.id)
             let node: BallNode
+            let fresh: Bool
             if let existing = ballNodes[ball.id] {
                 node = existing
+                fresh = false
                 if node.type != ball.type { node.setType(ball.type, radius: ball.radius) }
             } else {
                 node = ballPool.popLast() ?? BallNode()
                 node.configure(ball: ball, trailTarget: fxLayer)
                 ballNodes[ball.id] = node
                 ballLayer.addChild(node)
+                fresh = true
             }
             if node.radius != ball.radius { node.setType(ball.type, radius: ball.radius) }
             node.setHot(ball.isHot)
+            node.setBank(banking ? ball.wallBounces : 0, animated: !fresh)
             node.setSword(ball.swordUntil > engine.time)
             node.setArming(ball.mineTimer != nil)
             node.position = point(ball.position)
@@ -2215,11 +2226,15 @@ final class GameScene: SKScene {
                 heroDidShoot(color: type.uiColor)
                 // The shared "thup" coloured by the ball's family, so a mixed volley reads by ear.
                 sound.playLaunch(type.gearSlot, volume: 0.3)
-            case let .wallBounce(position, _):
-                wallImpact(at: position)
+            case let .wallBounce(position, bounces):
+                // Tiro de Tabela: walls 1…5 of this flight each add damage, so each gets a step
+                // more flourish and a ting a step higher; past the cap the knock is plain again.
+                let walls = bankShotActive && bounces <= BankCharge.maxLevel ? bounces : 0
+                let banked = wallImpact(at: position, bankWalls: walls)
                 // Side walls knock a "tok" that climbs with the impact height; the ceiling has its
                 // own brighter "tonk", so a bank shot reads apart by ear.
                 sound.playBounce(ceiling: isCeiling(position), height: 1 - Double(position.y / max(1, engine.heroY)), volume: 0.25)
+                if banked { sound.playBankCharge(walls: walls, volume: 0.25) }
             case let .hit(enemyID, position, damage, critical, type, combo):
                 let p = point(position)
                 hitImpact(at: p, enemy: enemyNodes[enemyID], color: type.uiColor, critical: critical)
@@ -2715,7 +2730,11 @@ final class GameScene: SKScene {
         position.x >= 14 && position.x <= size.width - 14
     }
 
-    private func wallImpact(at position: CGPoint) {
+    /// Wall knock flash. `bankWalls` 1…5 adds the Tiro de Tabela step (magenta ring that grows
+    /// per wall, a burst and white ring at the cap). Returns whether that step showed: it is
+    /// skipped on heated balls, which keep their own warning look.
+    @discardableResult
+    private func wallImpact(at position: CGPoint, bankWalls: Int = 0) -> Bool {
         let p = point(position)
         let inward: CGFloat
         if position.x < 14 {
@@ -2731,6 +2750,14 @@ final class GameScene: SKScene {
         flare(at: p, color: color, size: 22, duration: 0.08, rotation: inward)
         burst(at: p, color: color, count: 4, speed: 120, lifetime: 0.16, scale: 0.25, angle: inward, spread: 1.2)
         ring(at: p, color: color, from: 3, to: 12, duration: 0.12, width: 1.5)
+        guard bankWalls > 0, ball?.isHot != true else { return false }
+        let step = CGFloat(bankWalls)
+        ring(at: p, color: BankCharge.color, from: 4, to: 12 + 3 * step, duration: 0.14 + 0.02 * Double(step), width: 1.5 + 0.3 * step)
+        if bankWalls >= BankCharge.maxLevel {
+            ring(at: p, color: .white, from: 6, to: 32, duration: 0.24, width: 2.5)
+            burst(at: p, color: BankCharge.color, count: 8, speed: 170, lifetime: 0.22, scale: 0.3, angle: inward, spread: 2.4)
+        }
+        return true
     }
 
     /// Spinning star flash. Pooled like `ring(...)`: a mass clear used to spawn hundreds of

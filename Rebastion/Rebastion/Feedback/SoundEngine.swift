@@ -33,6 +33,10 @@ final class SoundEngine {
         /// A ball banking off the ceiling: a brighter glassy "tonk" (B5 or G#5) over a soft E5
         /// body, a step over the side-wall `bounce`. Says "bank shot", the way past a `shielded`.
         case ceilingBounce
+        /// Tiro de Tabela charging: a quiet glassy "ting" over the wall knock, one step of the E
+        /// major pentatonic per wall the ball has banked this flight (variant 0…3 = G#5 B5 C#6 E6),
+        /// and a rolled B5–E6–G#6 at the 5th wall (variant 4), where the bonus stops growing.
+        case bankCharge
         /// The player committing a level-up / chest / pact card: a card snapped onto the table
         /// and a short phrase in E that grows with the card's rarity (variant = `UpgradeRarity`
         /// raw value: wooden B5–E6 tock, glassy E5–B5–E6 roll, E major bells over an E4 glow,
@@ -61,6 +65,7 @@ final class SoundEngine {
             case .shieldBypass: 0.1
             case .splitterSplit: 0.12
             case .ceilingBounce: 0.07
+            case .bankCharge: 0.06
             case .tally: 0.06
             default: 0.05
             }
@@ -102,7 +107,7 @@ final class SoundEngine {
         /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
         var isDuckable: Bool {
             switch self {
-            case .hit, .kill, .bounce, .ceilingBounce, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
+            case .hit, .kill, .bounce, .ceilingBounce, .bankCharge, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -215,6 +220,11 @@ final class SoundEngine {
         /// Record stamps (first chip, second chip): −24.3 and −25.3 dB, level with the legendary
         /// card pick and 5 dB under the game-over cadence they answer.
         static let recordStampPeaks: [Float] = [0.266, 0.240]
+        /// Tiro de Tabela charge, walls 1–4: −38.0, −37.5, −37.0, −36.5 dB, 2–4 dB under the side
+        /// knock it rides on (−34.4 dB, same scene volume), so it colours the knock instead of
+        /// doubling it and climbs a hair with each wall. 5th wall (the cap): −33.5 dB, the one
+        /// that should be noticed.
+        static let bankChargePeaks: [Float] = [0.042, 0.043, 0.050, 0.047, 0.053]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -320,6 +330,12 @@ final class SoundEngine {
             let semitones = BounceMix.lowSemitones + (BounceMix.highSemitones - BounceMix.lowSemitones) * h
             play(.bounce, volume: volume, pitch: pow(2, semitones / 12))
         }
+    }
+
+    /// Tiro de Tabela charging on a wall knock. `walls` = walls banked this flight (1…5).
+    func playBankCharge(walls: Int, volume: Float) {
+        guard walls > 0 else { return }
+        play(.bankCharge, variant: min(walls, CueMix.bankChargePeaks.count) - 1, volume: volume)
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
@@ -582,6 +598,19 @@ final class SoundEngine {
                 tone(0.05, from: Note.e5, to: Note.e5 * 0.9, wave: .sine, gain: 0.25, attack: 0.0015),
             ]), peak: peak)
         }
+        // Tiro de Tabela charge: a short glassy ting (sine, a quick inharmonic 2.76× and an
+        // octave) climbing the E major pentatonic per wall banked; the cap is a rolled E major.
+        let bankGlass: [Partial] = [(1, 1, 0), (2.76, 0.16, 0.01), (2, 0.1, 0.03)]
+        buffers[.bankCharge] = [4.0, 7, 9, 12].enumerated().map { step, semitones in
+            normalized(mix([
+                noise(0.003, gain: 0.12, cutoff: 0.8, seed: 0xBA01 + UInt32(step), attack: 0.001),
+                partialTone(0.1, f: Note.e5 * pow(2, semitones / 12), partials: bankGlass, gain: 0.3, attack: 0.0015),
+            ]), peak: CueMix.bankChargePeaks[step])
+        } + [normalized(mix([
+            noise(0.004, gain: 0.16, cutoff: 0.85, seed: 0xBA05, attack: 0.001),
+            strikes([(0, Note.b5, 0.22, 0.14), (0.035, Note.e6, 0.2, 0.16), (0.07, Note.gs6, 0.18, 0.32)],
+                    partials: bankGlass, attack: 0.0015),
+        ]), peak: CueMix.bankChargePeaks[4])]
         // Ball hit: three short impact timbres (no square wave). Each streak tier opens the
         // click's filter and adds a "glint" overtone; from tier 2 a faint inharmonic ping rings.
         // Pitch rises at play time (`playHit`), so the buffers stay level-matched.

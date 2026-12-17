@@ -77,6 +77,39 @@ enum SceneTextures {
         return SKTexture(image: image)
     }()
 
+    /// Tiro de Tabela charge around a ball: the stroke's center sits at `bankPipRadiusRatio` of
+    /// the half-size. Index n (1…4) has 5 short arcs, the first n lit and the rest faint, so the
+    /// player counts walls banked against the cap; index 5 is the closed ring (cap reached).
+    /// Index 0 is the empty frame (all faint), unused while the charge is hidden.
+    static let bankPipRadiusRatio: CGFloat = 22 / 32
+    static let bankPips: [SKTexture] = (0...5).map { lit in
+        let size = CGSize(width: 64, height: 64)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let c = CGPoint(x: 32, y: 32)
+            let r: CGFloat = 22
+            cg.setLineCap(.round)
+            cg.setLineWidth(3.5)
+            if lit >= 5 {
+                cg.setShadow(offset: .zero, blur: 4, color: UIColor.white.cgColor)
+                cg.setStrokeColor(UIColor.white.cgColor)
+                cg.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+                return
+            }
+            let slot = CGFloat.pi * 2 / 5
+            let gap: CGFloat = 0.3
+            for i in 0..<5 {
+                let start = -.pi / 2 + CGFloat(i) * slot + gap / 2
+                let on = i < lit
+                cg.setShadow(offset: .zero, blur: on ? 4 : 0, color: on ? UIColor.white.cgColor : nil)
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(on ? 1 : 0.28).cgColor)
+                cg.addArc(center: c, radius: r, startAngle: start, endAngle: start + slot - gap, clockwise: false)
+                cg.strokePath()
+            }
+        }
+        return SKTexture(image: image)
+    }
+
     /// Soft horizontal beam: a white core fading out to the top and bottom edges. Stretched and
     /// rotated into lightning bolt segments.
     static let beam: SKTexture = {

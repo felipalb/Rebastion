@@ -789,7 +789,7 @@ final class EnemyNode: SKNode {
             let a = dizzyAngle + CGFloat(i) * 2 * .pi / CGFloat(DizzyStars.count)
             let depth = sin(a)   // -1 = nearest (front, lower), +1 = farthest
             star.position = CGPoint(x: cos(a) * rx, y: depth * ry)
-            star.zPosition = depth < 0 ? 0.7 : -0.3
+            star.zPosition = depth < 0 ? DizzyStars.frontZ : -0.3
             star.setScale(grow * (0.85 - 0.2 * depth))
             star.alpha = fade * (0.8 - 0.25 * depth)
             star.zRotation = -dizzyAngle * 1.3
@@ -1168,6 +1168,12 @@ final class BallNode: SKNode {
     /// A stuck mine blinking toward its blast.
     private var arming = false
     private var armTime = 0.0
+    /// Tiro de Tabela charge: walls banked this flight (0…`BankCharge.maxLevel`), 0 when the run
+    /// has no bank bonus. Shown as pips around the ball and a bigger, whiter halo.
+    private(set) var bankLevel = 0
+    private let bankRing = SKSpriteNode(texture: SceneTextures.bankPips[0])
+    private var bankTime = 1.0
+    private var bankSpin: CGFloat = 0
     static let hotColor = UIColor(red: 1, green: 0.22, blue: 0.12, alpha: 1)
 
     override init() {
@@ -1208,6 +1214,11 @@ final class BallNode: SKNode {
         embers.zPosition = -1
         addChild(embers)
         addChild(glow)
+        bankRing.color = BankCharge.color
+        bankRing.colorBlendFactor = 1
+        bankRing.blendMode = .add
+        bankRing.isHidden = true
+        addChild(bankRing)
         addChild(shot)
     }
 
@@ -1227,6 +1238,21 @@ final class BallNode: SKNode {
         spawnTime = 0
         squashTime = 1
         setHot(ball.isHot)
+        bankLevel = 0
+        bankTime = 1
+        bankRing.isHidden = true
+    }
+
+    /// Walls banked this flight with the Tiro de Tabela bonus on (0 = hide). `animated` pops the
+    /// pips when the level climbs; Prisma copies and fresh nodes take their level silently.
+    func setBank(_ level: Int, animated: Bool) {
+        let level = max(0, min(BankCharge.maxLevel, level))
+        guard level != bankLevel else { return }
+        let climbed = level > bankLevel
+        bankLevel = level
+        bankRing.texture = SceneTextures.bankPips[level]
+        if animated && climbed { bankTime = 0 }
+        applyTint()
     }
 
     func setType(_ newType: BallType, radius: CGFloat) {
@@ -1262,9 +1288,16 @@ final class BallNode: SKNode {
     private func applyTint() {
         let color = isHot ? Self.hotColor : (hasSword ? Neon.magenta : type.uiColor)
         let big = isHot || hasSword
-        glow.color = color
-        glow.size = CGSize(width: radius * (big ? 6 : 4), height: radius * (big ? 6 : 4))
-        glow.alpha = big ? 0.9 : 0.6
+        // A banked ball's halo swells and whitens a step per wall; heated balls keep their own
+        // warning look (and hide the pips), since a hot ball is a threat first.
+        let bank = big ? 0 : CGFloat(bankLevel)
+        glow.color = color.mixed(with: .white, by: BankCharge.glowWhitenPerWall * bank)
+        let halo = radius * (big ? 6 : 4 + BankCharge.glowGrowPerWall * bank)
+        glow.size = CGSize(width: halo, height: halo)
+        glow.alpha = big ? 0.9 : 0.6 + BankCharge.glowAlphaPerWall * bank
+        bankRing.isHidden = bankLevel == 0 || isHot
+        let ringSide = 2 * radius * BankCharge.ringRadius / SceneTextures.bankPipRadiusRatio
+        bankRing.size = CGSize(width: ringSide, height: ringSide)
         // New balls borrow another shot's art; a tint in their own color sets them apart.
         shot.color = isHot ? Self.hotColor : (hasSword ? Neon.magenta : type.uiColor)
         shot.colorBlendFactor = isHot ? 0.7 : (hasSword ? 0.45 : (type.tintsArt ? 0.55 : 0))
@@ -1311,11 +1344,51 @@ final class BallNode: SKNode {
             throb = 1 + 0.45 * CGFloat(abs(sin(armTime * (10 + 14 * armTime))))
         }
         glow.setScale(pop * throb)
+
+        if !bankRing.isHidden {
+            bankTime += dt
+            let capped = bankLevel >= BankCharge.maxLevel
+            bankSpin += BankCharge.spin * (capped ? BankCharge.cappedSpinBoost : 1) * CGFloat(dt)
+            bankRing.zRotation = -bankSpin
+            // Spring pop on each new wall, with a bright flash that settles to the level's alpha.
+            let t = bankTime
+            let spring = BankCharge.pop * CGFloat(exp(-t * 12) * cos(t * 30))
+            let breathe = capped ? BankCharge.cappedBreathe * CGFloat(sin(t * 7)) : 0
+            bankRing.setScale(pop * (1 + spring + breathe))
+            let base = BankCharge.ringAlpha(level: bankLevel)
+            bankRing.alpha = base + (1 - base) * CGFloat(exp(-t * 9))
+            bankRing.colorBlendFactor = 1 - 0.8 * CGFloat(exp(-t * 14))
+        }
     }
 
     /// Impact squash (flattens along the travel direction, then springs back).
     func squash() {
         squashTime = 0
+    }
+}
+
+/// Tiro de Tabela (bank shot) charge on a ball, presentation only: the rule lives in
+/// `GameEngine` (damage × 1 + bankShot · min(5, wall bounces)). One pip lights per wall, the
+/// ring closes at the cap, and the halo grows with it, so the bonus reads before the hit lands.
+enum BankCharge {
+    static let maxLevel = 5
+    /// The Tabela Perfeita card's colour, so the pips read as that upgrade.
+    static let color = Neon.magenta
+    /// Pip ring radius, in ball radii.
+    static let ringRadius: CGFloat = 2.4
+    /// Halo growth per wall (in ball radii on a 4-radius halo), alpha and whitening per wall.
+    static let glowGrowPerWall: CGFloat = 0.3
+    static let glowAlphaPerWall: CGFloat = 0.06
+    static let glowWhitenPerWall: CGFloat = 0.07
+    /// Ring turn rate (rad/s); it spins faster once closed.
+    static let spin: CGFloat = 1.6
+    static let cappedSpinBoost: CGFloat = 2.2
+    static let pop: CGFloat = 0.45
+    static let cappedBreathe: CGFloat = 0.06
+
+    /// Resting alpha of the pips: faint at 1 wall, bright when closed.
+    static func ringAlpha(level: Int) -> CGFloat {
+        level >= maxLevel ? 0.85 : 0.45 + 0.07 * CGFloat(level - 1)
     }
 }
 
@@ -1343,6 +1416,10 @@ private enum DizzyStars {
     /// Wing animation speed lost at full daze (0.6 = beats at 40%).
     static let wingSlowdown: CGFloat = 0.6
     static let wakeSquash: CGFloat = 0.16
+    /// Near-half stars draw over the aim reticle (fx layer 5 + reticle 2 = global 7; enemies
+    /// sit at 1): its line and ticks ran right through the orbit (auto ring at radius + 8,
+    /// orange lock at + 14), hiding the very cue that says "shoot it now". Under the text layer.
+    static let frontZ: CGFloat = 6.4
     static let scatterTime = 0.16
 }
 
