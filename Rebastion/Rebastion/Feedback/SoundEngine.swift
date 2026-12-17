@@ -48,6 +48,40 @@ final class SoundEngine {
             default: false
             }
         }
+
+        /// Sounds whose `variant` picks a tier made of several timbres; one timbre of that tier
+        /// is drawn at random on each play (buffers laid out tier by tier).
+        var timbresPerVariant: Int {
+            switch self {
+            case .hit: HitMix.timbres.count
+            default: 1
+            }
+        }
+    }
+
+    /// Tuning for the ball-hits-enemy sound, the most frequent sound in the game. The streak
+    /// brightens it (a tier per `comboPerTier`) and lifts it slowly (`semitonesPerCombo`, capped
+    /// like the kill pop). Peaks are matched to the old hit's speaker-weighted loudness
+    /// (≈ −24 dB over 40 ms), so a long streak gets brighter, not louder.
+    fileprivate enum HitMix {
+        /// (body pitch Hz, peak, noise seed) per timbre: round "thock", tight "knock", dusty "snap".
+        static let timbres: [(f: Double, peak: Float, seed: UInt32)] = [
+            (330, 0.44, 0x2D1A), (370, 0.4, 0x7C33), (300, 0.37, 0xB0E5),
+        ]
+        static let tiers = 4
+        static let comboPerTier = 6
+        static let semitonesPerCombo: Float = 0.25
+        static let maxSemitones: Float = 6
+        /// Brighter tiers sit a hair lower so the added glint does not read as a volume jump.
+        static let peakTrimPerTier: Float = 0.015
+    }
+
+    /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
+    func playHit(combo: Int, volume: Float) {
+        let streak = max(0, combo)
+        let tier = min(HitMix.tiers - 1, streak / HitMix.comboPerTier)
+        let semitones = min(HitMix.maxSemitones, Float(streak) * HitMix.semitonesPerCombo)
+        play(.hit, variant: tier, volume: volume, pitch: pow(2, semitones / 12))
     }
 
     var isEnabled = true
@@ -136,7 +170,14 @@ final class SoundEngine {
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
 
-        let index = sound.picksRandomVariant ? Int.random(in: 0..<variants.count) : min(max(variant, 0), variants.count - 1)
+        let index: Int
+        if sound.picksRandomVariant {
+            index = Int.random(in: 0..<variants.count)
+        } else {
+            let timbres = max(1, sound.timbresPerVariant)
+            let tier = min(max(variant, 0), variants.count / timbres - 1)
+            index = tier * timbres + Int.random(in: 0..<timbres)
+        }
         let buffer = variants[index]
         let jitter = sound.pitchJitter
         let rate = max(0.25, min(4, pitch * (1 + Float.random(in: -jitter...jitter))))
@@ -225,9 +266,33 @@ final class SoundEngine {
                 tone(0.03, from: f * 2.4, to: f * 1.9, wave: .triangle, gain: 0.12),
             ]), peak: peak)
         }
-        buffers[.hit] = (0..<12).map { i in
-            let f = 330 * pow(2, Double(i) / 12)
-            return mix([tone(0.07, from: f, to: f * 0.8, wave: .triangle, gain: 0.32), noise(0.03, gain: 0.12, cutoff: 0.5)])
+        // Ball hit: three short impact timbres (no square wave). Each streak tier opens the
+        // click's filter and adds a "glint" overtone; from tier 2 a faint inharmonic ping rings.
+        // Pitch rises at play time (`playHit`), so the buffers stay level-matched.
+        buffers[.hit] = (0..<HitMix.tiers).flatMap { tier in
+            HitMix.timbres.enumerated().map { timbre, spec in
+                let f = spec.f
+                let t = Double(tier)
+                var parts: [AVAudioPCMBuffer] = [timbre == 2
+                    ? noise(0.018, gain: 0.35, cutoff: 0.6 + 0.12 * t, seed: spec.seed)
+                    : noise(0.004, gain: 0.5, cutoff: 0.6 + 0.12 * t, seed: spec.seed)]
+                switch timbre {
+                case 0:
+                    parts += [tone(0.06, from: f, to: f * 0.62, wave: .sine, gain: 0.5),
+                              tone(0.035, from: f * 2, to: f * 1.6, wave: .triangle, gain: 0.12)]
+                case 1:
+                    parts += [tone(0.05, from: f, to: f * 0.7, wave: .sine, gain: 0.5),
+                              noise(0.03, gain: 0.22, cutoff: 0.3, seed: spec.seed ^ 0x5555)]
+                default:
+                    parts += [tone(0.065, from: f, to: f * 0.55, wave: .sine, gain: 0.45),
+                              tone(0.04, from: f * 1.5, to: f * 1.2, wave: .triangle, gain: 0.1)]
+                }
+                parts.append(tone(0.03, from: f * 3, to: f * 2.7, wave: .sine, gain: 0.04 + 0.05 * t))
+                if tier >= 2 {
+                    parts.append(tone(0.05, from: f * 4.3, to: f * 4.2, wave: .sine, gain: 0.03 * (t - 1)))
+                }
+                return normalized(mix(parts), peak: spec.peak * (1 - HitMix.peakTrimPerTier * Float(tier)))
+            }
         }
         buffers[.crit] = [mix([tone(0.12, from: 880, to: 1500, wave: .square, gain: 0.16), noise(0.06, gain: 0.2, cutoff: 0.7)])]
         // Kill "pop": bright transient, a falling body thump and a dusty tail. Three timbres,
@@ -343,11 +408,11 @@ final class SoundEngine {
         makeBuffer(toneSamples(duration, from: f0, to: f1, wave: wave, gain: gain))
     }
 
-    private func noise(_ duration: Double, gain: Double, cutoff: Double) -> AVAudioPCMBuffer {
+    private func noise(_ duration: Double, gain: Double, cutoff: Double, seed start: UInt32 = 0x1234_5678) -> AVAudioPCMBuffer {
         let count = Int(duration * sampleRate)
         var out = [Float](repeating: 0, count: count)
         var last = 0.0
-        var seed: UInt32 = 0x1234_5678
+        var seed = start
         for i in 0..<count {
             seed = seed &* 1_664_525 &+ 1_013_904_223
             let white = Double(seed) / Double(UInt32.max) * 2 - 1

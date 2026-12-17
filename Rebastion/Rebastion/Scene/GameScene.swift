@@ -140,6 +140,11 @@ final class GameScene: SKScene {
     private var activeRings = 0
     private var ringPool: [SKSpriteNode] = []
     private static let maxActiveRings = 40
+    private var activeFlares = 0
+    private var flarePool: [SKSpriteNode] = []
+    private static let maxActiveFlares = 48
+    /// Flares this big are rare, deliberate moments (boss, ultimate, nova): they skip the cap.
+    private static let flareCapExemptSize: CGFloat = 100
     private var activeBoltSegments = 0
     private var boltPool: [SKSpriteNode] = []
     private static let maxBoltSegments = 96
@@ -1912,7 +1917,7 @@ final class GameScene: SKScene {
                     haptics.impact(.rigid, intensity: 0.7, minInterval: 0.08)
                     addTrauma(0.06)
                 } else {
-                    sound.play(.hit, variant: min(11, combo / 3), volume: 0.55)
+                    sound.playHit(combo: combo, volume: 0.55)
                     haptics.impact(.light, intensity: 0.45, minInterval: 0.07)
                 }
             case let .dot(position, damage, type):
@@ -2369,22 +2374,36 @@ final class GameScene: SKScene {
         ring(at: p, color: color, from: 3, to: 12, duration: 0.12, width: 1.5)
     }
 
+    /// Spinning star flash. Pooled like `ring(...)`: a mass clear used to spawn hundreds of
+    /// fresh sprites per frame. Past the cap small flares are skipped (sparks and rings still
+    /// mark the spot); big showcase flares always play.
     private func flare(at position: CGPoint, color: UIColor, size side: CGFloat, duration: Double, rotation: CGFloat = 0) {
-        let flare = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: side, height: side))
+        guard activeFlares < Self.maxActiveFlares || side >= Self.flareCapExemptSize else { return }
+        let flare = flarePool.popLast() ?? {
+            let node = SKSpriteNode(texture: SceneTextures.flare)
+            node.blendMode = .add
+            return node
+        }()
+        flare.size = CGSize(width: side, height: side)
         flare.color = color
         flare.colorBlendFactor = color == .white ? 0 : 0.65
-        flare.blendMode = .add
+        flare.alpha = 1
         flare.position = position
         flare.zRotation = rotation
         flare.setScale(0.3)
         fxLayer.addChild(flare)
+        activeFlares += 1
         let pop = SKAction.scale(to: 1.1, duration: duration * 0.35)
         pop.timingMode = .easeOut
         flare.run(.sequence([
             .group([pop, .rotate(byAngle: 0.6, duration: duration)]),
             .group([.scale(to: 0.5, duration: duration * 0.65), .fadeOut(withDuration: duration * 0.65)]),
             .removeFromParent(),
-        ]))
+        ])) { [weak self, weak flare] in
+            guard let self else { return }
+            self.activeFlares -= 1
+            if let flare, self.flarePool.count < Self.maxActiveFlares { self.flarePool.append(flare) }
+        }
     }
 
     private func fadeGhost(at position: CGPoint, color: UIColor, size side: CGFloat) {
