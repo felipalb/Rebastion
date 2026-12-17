@@ -158,6 +158,10 @@ final class GameScene: SKScene {
     private var activeFlares = 0
     private var flarePool: [SKSpriteNode] = []
     private static let maxActiveFlares = 48
+    /// Muzzle glows, one per launch (up to ~7 a second, more with Sobrecarga), reused instead
+    /// of a fresh sprite each shot. Each lives 0.1 s, so a handful covers any fire rate.
+    private var muzzleGlowPool: [SKSpriteNode] = []
+    private static let maxMuzzleGlowPool = 12
     /// Live everyday flares, so a new flash on the same spot boosts the one already there
     /// instead of stacking into a white blob. Showcase flares are not listed.
     private var mergeableFlares: [SKSpriteNode] = []
@@ -2209,7 +2213,8 @@ final class GameScene: SKScene {
             case let .ballLaunched(type, origin, angle):
                 muzzleFlash(at: point(origin), angle: -angle, color: type.uiColor)
                 heroDidShoot(color: type.uiColor)
-                sound.play(.launch, volume: 0.3)
+                // The shared "thup" coloured by the ball's family, so a mixed volley reads by ear.
+                sound.playLaunch(type.gearSlot, volume: 0.3)
             case let .wallBounce(position):
                 wallImpact(at: position)
                 sound.play(.bounce, volume: 0.25)
@@ -2633,16 +2638,24 @@ final class GameScene: SKScene {
         heroRecoilSquash = 0.08
 
         flare(at: tip, color: color, size: 34, duration: 0.09, rotation: angle)
-        let glow = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 30, height: 30))
+        let glow = muzzleGlowPool.popLast() ?? {
+            let node = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: 30, height: 30))
+            node.colorBlendFactor = 1
+            node.blendMode = .add
+            return node
+        }()
         glow.color = color
-        glow.colorBlendFactor = 1
-        glow.blendMode = .add
+        glow.setScale(1)
+        glow.alpha = 1
         glow.position = tip
         fxLayer.addChild(glow)
         glow.run(.sequence([
             .group([.scale(to: 1.5, duration: 0.1), .fadeOut(withDuration: 0.1)]),
             .removeFromParent(),
-        ]))
+        ])) { [weak self, weak glow] in
+            guard let self, let glow, self.muzzleGlowPool.count < Self.maxMuzzleGlowPool else { return }
+            self.muzzleGlowPool.append(glow)
+        }
         burst(at: tip, color: color, count: 6, speed: 160, lifetime: 0.16, scale: 0.28, angle: angle, spread: 0.55)
     }
 

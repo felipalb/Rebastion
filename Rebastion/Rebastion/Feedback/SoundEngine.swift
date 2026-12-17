@@ -100,6 +100,7 @@ final class SoundEngine {
             switch self {
             case .hit: HitMix.timbres.count
             case .gem: 2
+            case .launch: LaunchMix.timbresPerFamily
             default: 1
             }
         }
@@ -209,6 +210,37 @@ final class SoundEngine {
         static func pitch(combo: Int) -> Float {
             pow(2, min(maxSemitones, Float(max(0, combo)) * semitonesPerCombo) / 12)
         }
+    }
+
+    /// Tuning for the launch, the most frequent sound in the game (one per ball fired, up to
+    /// ~7 a second, more with Sobrecarga). It used to be a bare 900→1400 Hz sine "beep" for
+    /// every ball. Now every launch shares one soft pneumatic "thup" (a low-passed air puff and
+    /// a falling body thump), and each ball family adds its own quiet colour on top, so a mixed
+    /// volley tells the balls apart by ear. Families follow the hero gear slot each ball powers.
+    /// Two timbres per family, one drawn per play. Peaks put every buffer at the old beep's
+    /// speaker-weighted loudness (−27.5 dB, HP 400 Hz + shelf +4 dB @ 2 kHz, max RMS over
+    /// 50 ms), measured in Python: same level in the mix, rounder and less piercing.
+    fileprivate enum LaunchMix {
+        static let timbresPerFamily = 2
+        /// Variant order of the buffers (family by family).
+        static let families: [HeroGearSlot] = [.starCore, .shoulderPods, .ionCrown, .reactorHalo, .voidCape, .plasmaOrbit]
+        /// Body thump start pitch (Hz) per family (in `families` order), per timbre: E4 and a
+        /// lighter ~D4; fire drops to B3 and ~A3, the void family sits a little lower.
+        static let bodies: [[Double]] = [
+            [Note.e4, Note.b3 * 1.2], [Note.b3, Note.e3 * 1.33], [Note.e4, Note.b3 * 1.2],
+            [Note.e4, Note.b3 * 1.2], [Note.e4 * 0.9, Note.b3], [Note.e4, Note.b3 * 1.2],
+        ]
+        /// Peaks per family (in `families` order), per timbre.
+        static let peaks: [[Float]] = [
+            [0.388, 0.362], [0.458, 0.435], [0.312, 0.386], [0.365, 0.391], [0.285, 0.324], [0.403, 0.466],
+        ]
+
+        static func variant(for slot: HeroGearSlot) -> Int { families.firstIndex(of: slot) ?? 0 }
+    }
+
+    /// A ball leaving the hero: the shared "thup" coloured by the ball's family.
+    func playLaunch(_ slot: HeroGearSlot, volume: Float) {
+        play(.launch, variant: LaunchMix.variant(for: slot), volume: volume)
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
@@ -442,7 +474,7 @@ final class SoundEngine {
     // MARK: Synthesis
 
     private func buildBuffers() {
-        buffers[.launch] = [tone(0.05, from: 900, to: 1400, wave: .sine, gain: 0.16)]
+        buffers[.launch] = launchBuffers()
         // Wall knock: short woody "tok" (click + falling sine), two timbres so long rallies breathe.
         buffers[.bounce] = [(620.0, 0.12), (760.0, 0.1)].map { f, peak in
             normalized(mix([
@@ -763,6 +795,50 @@ final class SoundEngine {
         ]), peak: CueMix.gameOverPeak)]
     }
 
+    /// Launch "thup" per ball family (see `LaunchMix`), laid out family by family.
+    private func launchBuffers() -> [AVAudioPCMBuffer] {
+        LaunchMix.families.enumerated().flatMap { family, slot in
+            (0..<LaunchMix.timbresPerFamily).map { timbre -> AVAudioPCMBuffer in
+                let body = LaunchMix.bodies[family][timbre]
+                let first = timbre == 0
+                let seed = UInt32(0x1A01 + 0x1100 * family + timbre)
+                // Shared pneumatic "thup": a low-passed puff of air and a body thump falling ~7 semitones.
+                // Fire is darker and longer (a "fwump"); the void family breathes in a little slower.
+                let attack = slot == .voidCape ? 0.006 : 0.002
+                let fire = slot == .shoulderPods
+                var parts = [
+                    noise(fire ? 0.055 : 0.035, gain: 0.45, cutoff: fire ? 0.07 : 0.12, seed: seed, attack: attack),
+                    tone(0.045, from: body, to: body * 0.66, wave: .sine, gain: 0.5, attack: attack),
+                ]
+                switch slot {
+                case .starCore:
+                    // Clean kinetic tap with a faint E5→B5 lift (the old chirp, far under the thump).
+                    parts += [noise(0.003, gain: 0.2, cutoff: 0.6, seed: seed ^ 0x77),
+                              tone(0.03, from: Note.e5, to: Note.b5, wave: .sine, gain: 0.05)]
+                case .shoulderPods:
+                    // A few embers popping off the muzzle.
+                    parts.append(crackles(0.05, rate: 260, seed: seed ^ 0x33, gain: 0.12))
+                case .ionCrown:
+                    // A tiny electric arc.
+                    parts.append(arc(0.03, low: 1400, high: 2800, hop: 0.004, seed: seed ^ 0x99, gain: 0.07, edge: 0.3))
+                case .reactorHalo:
+                    // A short glassy ping (E6, or B5 on the second timbre).
+                    parts.append(partialTone(0.06, f: first ? Note.e6 : Note.b5,
+                                             partials: [(1, 1, 0.02), (2.76, 0.3, 0.008)], gain: 0.09, attack: 0.002))
+                case .voidCape:
+                    // A hollow B4→E4 "whoo" with a slow beat between two detuned sines.
+                    parts += [tone(0.07, from: Note.b4, to: Note.e4, wave: .sine, gain: 0.14, attack: 0.012),
+                              tone(0.07, from: Note.b4 * 1.007, to: Note.e4 * 1.007, wave: .sine, gain: 0.1, attack: 0.012)]
+                case .plasmaOrbit:
+                    // An upward octave "bloop" (E4→E5; the second timbre starts a few cents sharper).
+                    let f = first ? Note.e4 : Note.b3 * 1.34
+                    parts.append(tone(0.04, from: f, to: f * 2, wave: .sine, gain: 0.16, attack: 0.003))
+                }
+                return normalized(mix(parts), peak: LaunchMix.peaks[family][timbre])
+            }
+        }
+    }
+
     /// No square wave on purpose: every cue is built from sines and soft triangles.
     private enum Wave { case sine, triangle }
 
@@ -792,7 +868,7 @@ final class SoundEngine {
         }
     }
 
-    private func toneSamples(_ duration: Double, from f0: Double, to f1: Double, wave: Wave, gain: Double) -> [Float] {
+    private func toneSamples(_ duration: Double, from f0: Double, to f1: Double, wave: Wave, gain: Double, attack: Double = 0.004) -> [Float] {
         let count = Int(duration * sampleRate)
         var phase = 0.0
         var out = [Float](repeating: 0, count: count)
@@ -801,13 +877,13 @@ final class SoundEngine {
             let progress = t / duration
             let f = f0 * pow(f1 / f0, progress)
             phase += 2 * .pi * f / sampleRate
-            out[i] = Float(oscillator(wave, phase) * envelope(t, duration) * gain)
+            out[i] = Float(oscillator(wave, phase) * envelope(t, duration, attack: attack) * gain)
         }
         return out
     }
 
-    private func tone(_ duration: Double, from f0: Double, to f1: Double, wave: Wave, gain: Double) -> AVAudioPCMBuffer {
-        makeBuffer(toneSamples(duration, from: f0, to: f1, wave: wave, gain: gain))
+    private func tone(_ duration: Double, from f0: Double, to f1: Double, wave: Wave, gain: Double, attack: Double = 0.004) -> AVAudioPCMBuffer {
+        makeBuffer(toneSamples(duration, from: f0, to: f1, wave: wave, gain: gain, attack: attack))
     }
 
     /// A note made of sine partials, each fading on its own (`decay` seconds, 0 = only the
@@ -849,7 +925,7 @@ final class SoundEngine {
         return makeBuffer(out)
     }
 
-    private func noise(_ duration: Double, gain: Double, cutoff: Double, seed start: UInt32 = 0x1234_5678) -> AVAudioPCMBuffer {
+    private func noise(_ duration: Double, gain: Double, cutoff: Double, seed start: UInt32 = 0x1234_5678, attack: Double = 0.004) -> AVAudioPCMBuffer {
         let count = Int(duration * sampleRate)
         var out = [Float](repeating: 0, count: count)
         var last = 0.0
@@ -859,7 +935,7 @@ final class SoundEngine {
             let white = Double(seed) / Double(UInt32.max) * 2 - 1
             last += cutoff * (white - last)
             let t = Double(i) / sampleRate
-            out[i] = Float(last * envelope(t, duration) * gain * (1 / max(0.3, sqrt(cutoff))))
+            out[i] = Float(last * envelope(t, duration, attack: attack) * gain * (1 / max(0.3, sqrt(cutoff))))
         }
         return makeBuffer(out)
     }
