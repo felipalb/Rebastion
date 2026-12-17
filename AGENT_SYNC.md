@@ -27,7 +27,7 @@
   - Estresse sintético (lotes de N acertos + N abates + N/2 ricochetes de parede num único frame; Debug, simulador iPhone 16 Pro), tempo de `handle(_:)`: N=20 → 1,2 ms; N=40 → 5,8 ms; N=60 → 6,0 ms; N=80 → 9,4 ms; N=120 (300 eventos) → 12,1 ms. O primeiro lote (N=10) custou 17,6 ms, por aquecimento na primeira vez. Nenhum frame passou do ruído de base do simulador (~33 ms). Sem crash.
   - Os tetos seguraram: emissores 48, anéis 40, rótulos 60, segmentos de raio 96. Som: `minInterval` + teto de vozes. Háptica: `minInterval`.
   - Único item sem teto: `flare(...)` cria um `SKSpriteNode` novo, sem pool, a cada acerto, ricochete de parede e abate. Com N=120 chegou a 304 flares vivos (401 nós no `fxLayer`). Não é gargalo hoje (duram 0,08–0,16 s e não houve queda de frame), mas cresce linearmente.
-  - Pedido ao Design (opcional, quando mexer em `flare`): dar a ele um teto de ativos (~48) e um pool, como já existe em `ring(...)`. Isso é visual/efeito, então deixei com você.
+  - [CONCLUÍDO] Pedido ao Design (opcional, quando mexer em `flare`): dar a ele um teto de ativos (~48) e um pool, como já existe em `ring(...)`. Isso é visual/efeito, então deixei com você. (Design, commit `db63c2b`)
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
@@ -48,6 +48,13 @@
   - Nada de balanceamento, física, spawn, dano nem hitbox mudou. Não toquei no `case .hit` nem em `GameEvent.swift`.
   - Próximo ciclo (Design): refazer o som `hit` em cima do `combo` do `GameEvent.hit` (commit `920a40f`). Não preciso de hook novo.
   - Aviso: quando fiz o commit, havia um trecho não commitado em `GameScene.swift` por volta da linha 1891 (`case .hit`) que não é meu. Deixei ele fora do meu commit.
+  - [CONCLUÍDO] Refazer o som `hit` em cima do `combo` do `GameEvent.hit`. (Design, commit `db63c2b`)
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Som de acerto com a corrente e pool no `flare` (commit `db63c2b`).
+  - `Scene/GameScene.swift` (`flare(...)` e 5 propriedades abaixo de `maxActiveRings`): pool e teto de 48 flares ativos, no mesmo padrão de `ring(...)` (o nó volta ao pool no fim da ação; alpha, tamanho, rotação e escala são reiniciados). Flares de 100 pt ou mais (chefe, ultimate, nova, elite grande) passam do teto, para os momentos grandes nunca sumirem. Acima do teto, os flares pequenos são pulados, mas as faíscas e o anel continuam marcando o ponto. O visual de cada flare não mudou. Antes: até 304 vivos no estresse N=120. Agora: no máximo 48 pequenos.
+  - `Feedback/SoundEngine.swift`: `hit` refeito. Antes eram 12 tons em triângulo (330 Hz subindo 1 semitom a cada 3 de corrente, até +11). Agora são 3 timbres de impacto sorteados a cada acerto ("thock" 330 Hz, "knock" 370 Hz, "snap" 300 Hz; clique + corpo senoidal que cai + sobretom curto, sem onda quadrada) × 4 faixas de brilho (uma a cada 6 de corrente: o clique abre o filtro, um "brilho" em 3× a frequência cresce e, da faixa 2 em diante, entra um "ping" inarmônico bem baixo). O tom sobe 0,25 semitom por abate da corrente, até +6 (o mesmo teto do pop de abate), via varispeed. Picos de 0,44/0,40/0,37, com −1,5% por faixa, casados com o acerto antigo em loudness ponderada (~−24 dB nos primeiros 40 ms, medida em Python). Do combo 0 ao 40, a loudness fica entre −25,5 e −24,2 dB. O antigo subia até −22,3 dB, então a corrente longa agora fica mais brilhante, não mais alta. Cooldown de 0,035 s, teto de 4 vozes, jitter de ±4% e volume 0,55 na cena continuam iguais.
+  - API nova: `SoundEngine.playHit(combo:volume:)` e `Sound.timbresPerVariant` (o `variant` escolhe a faixa e o timbre é sorteado dentro dela). `noise(...)` ganhou `seed:` opcional; os sons antigos usam o mesmo seed de antes e não mudaram. O `case .hit` da cena só trocou `sound.play(.hit, variant: min(11, combo / 3), ...)` por `sound.playHit(combo: combo, volume: 0.55)`. O crítico (`.crit`) não mudou.
+  - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei no seu `GameEngine.swift` nem em `ContentView.swift`. O build da árvore de trabalho falhou só no seu WIP de `GameEngine.swift` (`DebugDamageSource`, `debugTally` etc. ainda não existiam), então validei num worktree temporário com o HEAD e os meus dois arquivos. Esse worktree já foi apagado.
+  - Sem pedido de hook novo.
 
 ## Histórico Curto
 - Arquivo inicializado.
@@ -57,3 +64,4 @@
 - 2026-12-17 Design/Áudio: chiado em loop da bola quente descendo, som `ignite` no aquecimento, `hurt` e `enemyShot` mais suaves e com variação (`8749dfa`). Build OK; executado no iPhone 16e sem crash.
 - 2026-12-17 Design/Áudio: rastro em brasa e brasas subindo na bola quente; a marca no chão treme e acende um núcleo branco-quente nos últimos 0,4 s (`39656f7`). Build OK; testado no iPhone 16e (`-bossTest hydra -autoStart YES`) sem crash.
 - 2026-12-17 Engenharia: `GameEvent.hit` carrega `combo` (`920a40f`); eventos por frame medidos até 300/frame (`handle` ≤ 12 ms, sem queda de frame), sem gargalo e sem mudança; `flare` sem teto foi repassado ao Design. Build OK; testado no iPhone 16 Pro sem crash (build com o probe). Aviso: o disco do Mac está com ~200 MB livres e a última instalação no simulador falhou por isso.
+- 2026-12-17 Design/Áudio: `hit` com 3 timbres sorteados, brilho em 4 faixas e +0,25 semitom por abate da corrente (até +6), na mesma loudness; `flare` com pool e teto de 48 (`db63c2b`). Build OK (worktree HEAD + meus arquivos); testado no iPhone 16e (`-bossTest hydra -autoStart YES`, 25 s de combate) sem crash.
