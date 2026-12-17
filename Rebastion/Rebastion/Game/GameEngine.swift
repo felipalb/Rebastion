@@ -252,6 +252,11 @@ struct Enemy: Identifiable {
     var cannonHealth: [Double] = []
 
     var isAlive: Bool { health > 0 }
+    /// Where a shielded enemy's shield faces, in engine radians (y down): straight down (π/2),
+    /// toward the hero, and it never turns. A ball moving up that hits its lower half deals
+    /// `GameEngine.shieldedBlock` of its damage; from above or the sides it takes full damage.
+    /// Nil for every other kind (the elite `shield` affix is `shieldAngle`).
+    var shieldFacing: Double? { kind == .shielded ? .pi / 2 : nil }
 }
 
 struct Ball: Identifiable {
@@ -473,6 +478,8 @@ final class GameEngine {
     static let stuckSwordRadius: CGFloat = 18
     /// Half-width of the rotating shield, in radians.
     static let shieldArc = 0.8
+    /// Share of a ball's damage that gets through a shielded enemy's shield (see `shieldFacing`).
+    static let shieldedBlock = 0.2
     /// Muralha barrier line, a little above the hero.
     var barrierY: CGFloat { heroY - 78 }
     var isOverclocked: Bool { overclockTimer > 0 }
@@ -748,6 +755,7 @@ final class GameEngine {
             debugSpawns = [:]
             debugEscapes = [:]
             debugWaveEscapes = (0, 0)
+            debugShieldHits = (0, 0)
             if let first = Self.waveTest {
                 debugStartAtWave(first)
                 return
@@ -1083,6 +1091,8 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugEscapes: [String: Int] = [:]
     /// Escapes in the current wave: all of them, and the ones that cost a life.
     @ObservationIgnored fileprivate var debugWaveEscapes = (all: 0, costly: 0)
+    /// Ball hits on shielded enemies this run: into the shield (from below) or on the open side.
+    @ObservationIgnored fileprivate var debugShieldHits = (blocked: 0, open: 0)
     #endif
 
     // MARK: Update loop
@@ -1300,6 +1310,9 @@ final class GameEngine {
 
     private func rollKind() -> EnemyKind {
         let roll = rng.range(0...100.0)
+        #if DEBUG
+        if let forced = Self.forcedKind { return forced }
+        #endif
         // Thresholds creep up with the threat, so grunts give way to tougher kinds over the run.
         let level = threat
         let late = min(level, 30)
@@ -2935,10 +2948,16 @@ final class GameEngine {
 
         let enemy = enemies[index]
         // Shielded enemies block shots coming from below (ball travelling upward).
-        if enemy.kind == .shielded, ball.velocity.dy < 0, ball.position.y > enemy.position.y {
-            damage *= 0.2
+        let shieldBlocks = enemy.kind == .shielded && ball.velocity.dy < 0 && ball.position.y > enemy.position.y
+        if shieldBlocks {
+            damage *= Self.shieldedBlock
             events.append(.shieldBlock(CGPoint(x: enemy.position.x, y: enemy.position.y + enemy.radius)))
         }
+        #if DEBUG
+        if enemy.kind == .shielded {
+            if shieldBlocks { debugShieldHits.blocked += 1 } else { debugShieldHits.open += 1 }
+        }
+        #endif
 
         damageEnemy(at: index, amount: damage, type: ball.type)
         events.append(.hit(enemyID: enemy.id, position: ball.position, damage: damage, critical: critical, type: ball.type, combo: combo))
@@ -3885,6 +3904,16 @@ extension GameEngine {
         let seed = UserDefaults.standard.integer(forKey: "seed")
         return seed > 0 ? UInt64(seed) : nil
     }()
+    /// `-forceKind shielded` (or grunt, runner, tank, splitter, shooter, bomber): every regular
+    /// spawn is that kind (elite rolls unchanged), to measure one kind with a big sample.
+    static let forcedKind: EnemyKind? = {
+        guard let name = UserDefaults.standard.string(forKey: "forceKind")?.lowercased() else { return nil }
+        return EnemyKind.allCases.first { "\($0)" == name && $0 != .boss }
+    }()
+    /// `-autoBank NO`: the autopilot shoots shielded enemies straight from below, as it used to,
+    /// instead of banking off the top wall onto their open side.
+    static let autoBank = UserDefaults.standard.object(forKey: "autoBank") == nil
+        || UserDefaults.standard.bool(forKey: "autoBank")
 
     fileprivate func debugLog(_ line: String) {
         FileHandle.standardOutput.write(Data("[AUTOPLAY] \(line)\n".utf8))
@@ -3962,6 +3991,7 @@ extension GameEngine {
         guard Self.autoPlay else { return }
         debugLog("  pico da última onda: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
         debugLog("escapes/spawns por tipo: \(debugEscapeSummary)")
+        debugLog("acertos no shielded: no escudo \(debugShieldHits.blocked), lado aberto \(debugShieldHits.open)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
@@ -3977,10 +4007,42 @@ extension GameEngine {
             .min { autopilotTimeToLine($0) < autopilotTimeToLine($1) } ?? visible.first
         manualAimPoint = nil
         manualTargetID = target?.id
+        var standX = target?.position.x ?? arenaSize.width / 2
+        // A shield faces down: bank off the top wall so the ball comes down on its open side.
+        if Self.autoBank, let target, target.kind == .shielded, let bank = autopilotBankShot(on: target) {
+            manualTargetID = nil
+            manualAimPoint = bank.aim
+            standX = bank.standX
+        }
         if canPulse, autopilotWantsUltimate(visible) { activatePulse() }
         // Stand under the target (straight shots), firmly so when it is about to get through.
         let pull: CGFloat = target.map { autopilotTimeToLine($0) < 2.5 ? 0.03 : 0.006 } ?? 0.006
-        heroTargetX = autopilotSafestX(preferring: target?.position.x ?? arenaSize.width / 2, pull: pull)
+        heroTargetX = autopilotSafestX(preferring: standX, pull: pull)
+    }
+
+    /// A top-wall bank onto a shielded enemy: where to tap (the spot on the top wall) and where
+    /// to stand so the way up passes beside it. Aims at the enemy's mirror image above the wall,
+    /// leading its descent. Nil when it's too high up for the way up to clear it.
+    private func autopilotBankShot(on enemy: Enemy) -> (aim: CGPoint, standX: CGFloat)? {
+        let ballRadius: CGFloat = 7
+        let wall = ballRadius
+        let speed = mods.ballSpeed * CGFloat((ammo.first ?? .basic).traits(level: ballLevels[ammo.first ?? .basic] ?? 1).speed)
+        let origin = CGPoint(x: heroX, y: heroY - 18)
+        var target = enemy.position
+        for _ in 0..<2 {
+            let unfolded = hypot(target.x - origin.x, origin.y + target.y - 2 * wall)
+            let flight = Double(max(0, unfolded - enemy.radius - ballRadius) / max(speed, 1))
+            target.y = enemy.position.y + enemy.speed * CGFloat(flight)
+        }
+        guard target.y > wall + 50, target.y < origin.y - 60 else { return nil }
+        // The way up crosses the enemy's row (|hero − enemy| · 2(y − wall) / span) from its x.
+        let clearance = enemy.radius + ballRadius + 16
+        let need = clearance * (origin.y + target.y - 2 * wall) / (2 * (target.y - wall))
+        let sides = [target.x - need, target.x + need].filter { $0 >= 24 && $0 <= arenaSize.width - 24 }
+        guard let standX = sides.min(by: { abs($0 - heroX) < abs($1 - heroX) }) else { return nil }
+        let reach = (origin.y - wall) / (origin.y + target.y - 2 * wall)
+        let aim = CGPoint(x: origin.x + (target.x - origin.x) * reach, y: wall)
+        return (aim, standX)
     }
 
     /// A plain player's taste: fusions, then new balls, then ball levels, then passives.
