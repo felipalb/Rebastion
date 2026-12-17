@@ -986,13 +986,22 @@ final class GameEngine {
         return true
     }
 
+    #if DEBUG
+    var appstoreSlowMo = false
+    #endif
+
     // MARK: Update loop
 
     func update(deltaTime rawDelta: Double) {
+        #if DEBUG
+        let effectiveRaw = appstoreSlowMo ? rawDelta * 0.05 : rawDelta
+        #else
+        let effectiveRaw = rawDelta
+        #endif
         if phase == .choosingUpgrade, upgradeLockRemaining > 0 {
-            upgradeLockRemaining = max(0, upgradeLockRemaining - rawDelta)
+            upgradeLockRemaining = max(0, upgradeLockRemaining - effectiveRaw)
         }
-        let dt = min(rawDelta, 1.0 / 30.0)
+        let dt = min(effectiveRaw, 1.0 / 30.0)
         if phase == .playing, let beat = levelUpBeat {
             // No slow motion here: slowing the action reads as dying. The hero just can't be hit.
             levelUpBeat = beat - dt
@@ -3295,4 +3304,368 @@ final class GameEngine {
     private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
         hypot(a.x - b.x, a.y - b.y)
     }
+
+    #if DEBUG
+    func configureAppStoreShot(_ mode: String) {
+        var cfg = RunConfig(
+            character: mode == "boss_mecha" ? .vanguard : .glacius,
+            ultimate: mode == "boss_seraph" ? .overclock : .singularity,
+            lab: [.vitality: 1, .power: 3, .arsenal: 1],
+            seed: 42,
+            coachUltimate: false
+        )
+        if mode == "combat" { cfg.character = .vanguard; cfg.ultimate = .storm }
+        start(config: cfg)
+        events.removeAll()
+        runIntroElapsed = nil
+        bossIntroElapsed = nil
+        spellCutInElapsed = nil
+        banner = nil
+        spawnRemaining = 0
+        bossPending = false
+        enemies.removeAll()
+        balls.removeAll()
+        bullets.removeAll()
+
+        let w = max(390, arenaSize.width)
+        let h = max(640, arenaSize.height)
+        heroX = w * 0.52
+        heroTargetX = heroX
+        appstoreSlowMo = true
+        launchTimer = 0.01
+
+        switch mode {
+        case "combat":
+            wave = 9
+            level = 9
+            experience = Int(Double(experienceNeeded) * 0.68)
+            score = 74_850
+            combo = 34
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 1.0
+            basicBallCount = 3
+            ballLevels = [.glacier: 1, .rainbowLaser: 1, .fire: 3, .gravity: 2, .poison: 2]
+            passiveLevels = [.criticalMass: 2, .overdrive: 2, .bankShot: 2]
+            for (slot, rar) in [
+                (HeroGearSlot.ionCrown, UpgradeRarity.legendary),
+                (.shoulderPods, .legendary),
+                (.voidCape, .rare),
+                (.plasmaOrbit, .rare),
+                (.reactorHalo, .rare),
+                (.starCore, .legendary)
+            ] {
+                heroGear[slot] = rar
+            }
+            recomputeModifiers()
+            syncRoster()
+
+            let roster: [(EnemyKind, Bool, CGFloat, CGFloat)] = [
+                (.shooter, true,  w * 0.22, h * 0.16),
+                (.shooter, false, w * 0.78, h * 0.18),
+                (.tank,    true,  w * 0.50, h * 0.24),
+                (.splitter,false, w * 0.30, h * 0.31),
+                (.shielded,false, w * 0.70, h * 0.33),
+                (.bomber,  false, w * 0.18, h * 0.40),
+                (.grunt,   false, w * 0.46, h * 0.43),
+                (.bomber,  true,  w * 0.82, h * 0.44),
+                (.runner,  false, w * 0.35, h * 0.52),
+                (.runner,  false, w * 0.63, h * 0.50)
+            ]
+            for (kind, elite, x, y) in roster {
+                let id = spawn(kind: kind, elite: elite, at: CGPoint(x: x, y: y))
+                if let idx = enemies.firstIndex(where: { $0.id == id }) {
+                    enemies[idx].holdY = y
+                    enemies[idx].health = enemies[idx].maxHealth * 0.72
+                }
+            }
+            vortices.append(Vortex(
+                id: makeID(),
+                position: CGPoint(x: w * 0.48, y: h * 0.34),
+                radius: 86,
+                timeLeft: 4.0,
+                duration: 4.5,
+                pull: 40,
+                dps: 5,
+                type: .gravity
+            ))
+            let shotTypes: [(BallType, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+                (.glacier,      w * 0.48, h * 0.68, -90, -460),
+                (.rainbowLaser, w * 0.56, h * 0.58,  120, -450),
+                (.fire,         w * 0.36, h * 0.48, -140, -430),
+                (.gravity,      w * 0.66, h * 0.42,  80,  -440),
+                (.glacier,      w * 0.25, h * 0.36,  160, -390),
+                (.poison,       w * 0.74, h * 0.62, -110, -450)
+            ]
+            for (bType, bx, by, vx, vy) in shotTypes {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: vx, dy: vy), pierceLeft: 2))
+            }
+
+        case "fusion", "pact":
+            wave = 11
+            level = 12
+            experience = Int(Double(experienceNeeded) * 0.25)
+            score = 112_400
+            combo = 27
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 0.78
+            ballLevels = [.ice: 3, .lightning: 3, .gravity: 3, .explosive: 3]
+            for slot in HeroGearSlot.allCases { heroGear[slot] = .rare }
+            heroGear[.ionCrown] = .legendary
+            heroGear[.shoulderPods] = .legendary
+            recomputeModifiers()
+            syncRoster()
+            for (kind, elite, x, y) in [
+                (EnemyKind.tank, true, w * 0.30, h * 0.18),
+                (.shooter, false, w * 0.72, h * 0.16),
+                (.splitter, true, w * 0.52, h * 0.25),
+                (.bomber, false, w * 0.22, h * 0.30),
+                (.shielded, false, w * 0.78, h * 0.29)
+            ] {
+                _ = spawn(kind: kind, elite: elite, at: CGPoint(x: x, y: y))
+            }
+            for (bType, bx, by) in [(BallType.ice, w * 0.38, h * 0.24), (.lightning, w * 0.64, h * 0.22), (.explosive, w * 0.50, h * 0.33)] {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: 40, dy: -320), pierceLeft: 1))
+            }
+            if mode == "fusion" {
+                upgradeContext = .levelUp
+                upgradeChoices = [
+                    .fuse(.supernova),
+                    .fuse(.glacier),
+                    .passive(.lifeSteal)
+                ]
+            } else {
+                upgradeContext = .pact
+                upgradeChoices = [
+                    .pact(.swiftHorde),
+                    .pact(.trigger),
+                    .refusePact
+                ]
+            }
+            upgradeLockRemaining = 0
+            phase = .choosingUpgrade
+
+        case "boss_seraph":
+            wave = 20
+            bossVariant = .seraph
+            level = 16
+            experience = Int(Double(experienceNeeded) * 0.74)
+            score = 218_640
+            combo = 48
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 0.86
+            basicBallCount = 3
+            ballLevels = [.supernova: 1, .rainbowLaser: 1, .glacier: 1, .specter: 1]
+            for slot in HeroGearSlot.allCases { heroGear[slot] = .fusion }
+            gearSetRarity = .fusion
+            recomputeModifiers()
+            syncRoster()
+
+            let id = spawn(kind: .boss, elite: false, at: CGPoint(x: w * 0.5, y: h * 0.20))
+            if let idx = enemies.firstIndex(where: { $0.id == id }) {
+                enemies[idx].holdY = h * 0.20
+                enemies[idx].bossVariant = .seraph
+                enemies[idx].bossPhase = 3
+                enemies[idx].health = enemies[idx].maxHealth * 0.31
+                var fin = BossFinale(action: .throwSword(1))
+                fin.time = 0.22
+                enemies[idx].finale = fin
+            }
+            updateBossBar()
+            heroX = w * 0.44
+            heroTargetX = heroX
+            manualAimPoint = CGPoint(x: w * 0.50, y: h * 0.30)
+            bullets.append(Bullet(id: makeID(), kind: .sword, position: CGPoint(x: w * 0.28, y: h * 0.44), velocity: CGVector(dx: 65, dy: 340), radius: BulletKind.sword.radius, health: 1, art: BulletKind.sword.art, cruise: 480))
+            bullets.append(Bullet(id: makeID(), kind: .sword, position: CGPoint(x: w * 0.74, y: h * 0.52), velocity: CGVector(dx: -70, dy: 350), radius: BulletKind.sword.radius, health: 1, art: BulletKind.sword.art, cruise: 480))
+            for i in 0..<6 {
+                let ang = CGFloat(i) * (.pi / 3) + 0.3
+                bullets.append(Bullet(id: makeID(), kind: i.isMultiple(of: 2) ? .standard : .armored, position: CGPoint(x: w * 0.5 + cos(ang) * 95, y: h * 0.24 + sin(ang) * 75), velocity: CGVector(dx: cos(ang) * 140, dy: abs(sin(ang)) * 160 + 60), radius: 8, health: 1, art: BossVariant.seraph.shotArt))
+            }
+            for (bType, bx, by, vx, vy) in [
+                (BallType.supernova,    w * 0.45, h * 0.62,  35, -480),
+                (.rainbowLaser,         w * 0.58, h * 0.50, -55, -490),
+                (.glacier,              w * 0.36, h * 0.40,  95, -460),
+                (.specter,              w * 0.64, h * 0.68, -40, -470)
+            ] {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: vx, dy: vy), pierceLeft: 3))
+            }
+
+        case "boss_mecha":
+            wave = 15
+            bossVariant = .mecha
+            level = 14
+            experience = Int(Double(experienceNeeded) * 0.55)
+            score = 156_920
+            combo = 31
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 0.92
+            ultimateJammed = false
+            basicBallCount = 3
+            ballLevels = [.napalm: 1, .plasma: 1, .cryoField: 1, .prism: 3]
+            for slot in HeroGearSlot.allCases { heroGear[slot] = .legendary }
+            gearSetRarity = .legendary
+            recomputeModifiers()
+            syncRoster()
+
+            let id = spawn(kind: .boss, elite: false, at: CGPoint(x: w * 0.5, y: h * 0.20))
+            if let idx = enemies.firstIndex(where: { $0.id == id }) {
+                enemies[idx].holdY = h * 0.20
+                enemies[idx].bossVariant = .mecha
+                enemies[idx].bossPhase = 3
+                enemies[idx].health = enemies[idx].maxHealth * 0.28
+                let armor = enemies[idx].maxHealth * 0.07
+                enemies[idx].cannonHealth = [armor, armor * 0.65]
+                var fin = BossFinale(action: .turretFire)
+                fin.time = 0.8
+                enemies[idx].finale = fin
+            }
+            updateBossBar()
+            heroX = w * 0.46
+            heroTargetX = heroX
+            manualAimPoint = CGPoint(x: w * 0.50, y: h * 0.31)
+            _ = spawn(kind: .runner, elite: false, at: CGPoint(x: w * 0.18, y: h * 0.36))
+            _ = spawn(kind: .runner, elite: false, at: CGPoint(x: w * 0.82, y: h * 0.38))
+            for (cx, cy, vx) in [(w * 0.36, h * 0.38, CGFloat(-25)), (w * 0.64, h * 0.44, CGFloat(20)), (w * 0.44, h * 0.54, CGFloat(15)), (w * 0.58, h * 0.61, CGFloat(-18))] {
+                bullets.append(Bullet(id: makeID(), kind: .cannonball, position: CGPoint(x: cx, y: cy), velocity: CGVector(dx: vx, dy: 220), radius: BulletKind.cannonball.radius, health: 1, art: BulletKind.cannonball.art))
+            }
+            for (bType, bx, by, vx, vy) in [
+                (BallType.napalm,    w * 0.48, h * 0.64,  20, -470),
+                (.plasma,            w * 0.38, h * 0.48,  75, -460),
+                (.cryoField,         w * 0.62, h * 0.52, -65, -450),
+                (.prism,             w * 0.52, h * 0.36, -30, -480)
+            ] {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: vx, dy: vy), pierceLeft: 2))
+            }
+
+        case "combat_storm":
+            wave = 14
+            level = 13
+            experience = Int(Double(experienceNeeded) * 0.82)
+            score = 184_920
+            combo = 52
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 1.0
+            brokenGround = [1]
+            heroX = w * 0.38
+            heroTargetX = w * 0.62
+            basicBallCount = 3
+            ballLevels = [.supernova: 1, .glacier: 1, .rainbowLaser: 1, .plasma: 1, .napalm: 1]
+            for slot in HeroGearSlot.allCases { heroGear[slot] = .fusion }
+            gearSetRarity = .fusion
+            recomputeModifiers()
+            syncRoster()
+
+            let stormRoster: [(EnemyKind, Bool, CGFloat, CGFloat)] = [
+                (.tank,     true,  w * 0.25, h * 0.17),
+                (.tank,     false, w * 0.75, h * 0.19),
+                (.shooter,  true,  w * 0.50, h * 0.15),
+                (.splitter, true,  w * 0.36, h * 0.28),
+                (.shielded, false, w * 0.66, h * 0.27),
+                (.bomber,   true,  w * 0.18, h * 0.36),
+                (.bomber,   false, w * 0.82, h * 0.37),
+                (.grunt,    false, w * 0.48, h * 0.38),
+                (.runner,   true,  w * 0.30, h * 0.48),
+                (.runner,   false, w * 0.68, h * 0.46),
+                (.shooter,  false, w * 0.54, h * 0.53)
+            ]
+            for (kind, elite, x, y) in stormRoster {
+                let eid = spawn(kind: kind, elite: elite, at: CGPoint(x: x, y: y))
+                if let idx = enemies.firstIndex(where: { $0.id == eid }) {
+                    enemies[idx].holdY = y
+                    enemies[idx].health = enemies[idx].maxHealth * 0.62
+                }
+            }
+            vortices.append(Vortex(
+                id: makeID(),
+                position: CGPoint(x: w * 0.50, y: h * 0.33),
+                radius: 135,
+                timeLeft: 2.8,
+                duration: 3.0,
+                pull: 140,
+                dps: 12,
+                type: .gravity,
+                eatsBullets: true,
+                isUltimate: true
+            ))
+            for (bType, bx, by, vx, vy) in [
+                (BallType.supernova,    w * 0.46, h * 0.66, -30, -490),
+                (.glacier,              w * 0.33, h * 0.56, -75, -460),
+                (.rainbowLaser,         w * 0.60, h * 0.58,  80, -470),
+                (.plasma,               w * 0.42, h * 0.44, -60, -460),
+                (.napalm,               w * 0.58, h * 0.42,  65, -460),
+                (.supernova,            w * 0.26, h * 0.31,  90, -430),
+                (.glacier,              w * 0.72, h * 0.32, -85, -430)
+            ] {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: vx, dy: vy), pierceLeft: 3))
+            }
+            for enemy in enemies.prefix(6) {
+                events.append(.chain(from: CGPoint(x: enemy.position.x + 18, y: 10), to: enemy.position, type: .lightning))
+                events.append(.hit(enemyID: enemy.id, position: enemy.position, damage: 420, critical: true, type: .supernova))
+            }
+
+        case "boss_hydra":
+            wave = 10
+            bossVariant = .hydra
+            level = 11
+            experience = Int(Double(experienceNeeded) * 0.64)
+            score = 128_450
+            combo = 39
+            comboTimer = 99
+            lives = 4
+            specialEnergy = 0.94
+            basicBallCount = 3
+            ballLevels = [.glacier: 1, .plasma: 1, .fire: 3, .lightning: 3]
+            for slot in HeroGearSlot.allCases { heroGear[slot] = .rare }
+            heroGear[.ionCrown] = .legendary
+            heroGear[.shoulderPods] = .legendary
+            recomputeModifiers()
+            syncRoster()
+
+            let hid = spawn(kind: .boss, elite: false, at: CGPoint(x: w * 0.5, y: h * 0.22))
+            if let idx = enemies.firstIndex(where: { $0.id == hid }) {
+                enemies[idx].holdY = h * 0.22
+                enemies[idx].bossVariant = .hydra
+                enemies[idx].bossPhase = 3
+                enemies[idx].health = enemies[idx].maxHealth * 0.46
+                var hy = HydraState()
+                hy.form = .split
+                hy.heads = [
+                    CGPoint(x: w * 0.24, y: h * 0.26),
+                    CGPoint(x: w * 0.52, y: h * 0.36),
+                    CGPoint(x: w * 0.78, y: h * 0.28)
+                ]
+                hy.poses = [.strike, .strike, .coil]
+                hy.headings = [-0.18, 0.05, 0.22]
+                hy.ambush = [.striking, .striking, .warning]
+                hy.edge = [
+                    CGPoint(x: w * 0.16, y: 18),
+                    CGPoint(x: w * 0.50, y: 18),
+                    CGPoint(x: w * 0.84, y: 18)
+                ]
+                hy.ambushTime = [0.25, 0.35, 0.55]
+                hy.warnDuration = [0.8, 0.8, 0.9]
+                enemies[idx].hydra = hy
+            }
+            updateBossBar()
+            heroX = w * 0.48
+            heroTargetX = heroX
+            manualAimPoint = CGPoint(x: w * 0.52, y: h * 0.36)
+            for (bType, bx, by, vx, vy) in [
+                (BallType.glacier,   w * 0.48, h * 0.62,  18, -480),
+                (.plasma,            w * 0.34, h * 0.50, -55, -470),
+                (.fire,              w * 0.64, h * 0.52,  65, -470),
+                (.lightning,         w * 0.50, h * 0.44,  10, -490)
+            ] {
+                balls.append(Ball(id: makeID(), type: bType, position: CGPoint(x: bx, y: by), velocity: CGVector(dx: vx, dy: vy), pierceLeft: 2))
+            }
+
+        default:
+            break
+        }
+    }
+    #endif
 }
