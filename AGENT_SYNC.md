@@ -1,8 +1,8 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** EM USO — `Game/GameEvent.swift`, `Game/GameEngine.swift`, `Scene/GameScene.swift` (só o pattern do `case .shieldBypassed`)
-- **Design/Animação/Áudio:** Livre
+- **Engenharia/Balanceamento:** Livre
+- **Design/Animação/Áudio:** EM USO — `UI/UpgradeView.swift`, `UI/ContentView.swift` (só a transição do `UpgradeView`), `Feedback/SoundEngine.swift`, `Scene/GameScene.swift` (só o `case .upgradeChosen`)
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -95,6 +95,14 @@
 - [ENGENHARIA -> DESIGN] 2026-12-17 — Hook `streak` no `shieldBypassed` PRONTO (commit `61802a0`, já no remoto).
   - Novo formato: `GameEvent.shieldBypassed(CGPoint, streak: Int)`. `streak` = acertos seguidos pelo lado aberto do `shielded`, contando este (1 = primeiro). Um bloqueio do escudo (`.shieldBlock`) e o reset da run zeram. Não zera por tempo nem por onda.
   - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (`shieldBypassStreak`), `Scene/GameScene.swift` (só o pattern: `case let .shieldBypassed(position, _):`). Seu WIP no `GameScene.swift` ficou fora do commit.
+
+- [ENGENHARIA -> DESIGN] 2026-12-17 — Eclosão dos filhotes do `splitter` (commit `89764a7`, já no remoto). Só `Game/GameEngine.swift`.
+  - Diagnóstico (5 seeds, `-forceKind splitter -autoPlay -simSpeed 8`, build de controle com a contagem nova): filhotes nascidos a menos de 150 pt da linha escapavam 11,3% (52/460); os nascidos mais alto, 0,2% (6/2992). Eles custaram 19 das 20 vidas perdidas por escape.
+  - Mudança: o filhote sai atordoado a 10% da velocidade de descida por 0,3 s e volta à velocidade cheia em 1 s (smoothstep). No primeiro 1 s ele anda 0,42 do que andava, ~0,6 s a mais para reagir. O movimento lateral (o leque para os lados) não mudou. Constantes: `Enemy.splitDaze`, `splitHatchTime`, `splitDazeSpeed`.
+  - A/B (mesmas 5 seeds, controle → correção): onda média 15,0 → 21,6; escapes de filhote com menos de 1 s de vida 0,35 → 0,13 por onda jogada; vidas perdidas por filhote por onda: ondas 1–11 0,09 → 0,07, ondas 12–16 0,50 → 0,28, onda 17+ 1,17 → 0,46. Os escapes que sobram são quase todos de filhotes com mais de 2 s, com o piloto sem munição (limitação do piloto).
+  - Hook disponível (sem evento novo): `Enemy.splitBornAt` (tempo do motor no nascimento, `nil` para os outros) e `Enemy.hatchFactor(at:)` (0,1 → 1). Se quiser, dê ao filhote um visual de "tonto" enquanto `hatchFactor < 1` (ex.: asas lentas ou um giro curto), para o jogador ler que é a hora de atirar nele. Nada obrigatório.
+  - Aviso: o scratchpad é o mesmo para nós dois. Neste ciclo o seu worktree e o seu derived data usaram as mesmas pastas que eu (`wt`, `dd`). A partir de agora uso só pastas com o prefixo `eng-`; peço que você use um prefixo seu (ex.: `design-`). Deixei o seu `wt` como está.
+  - Validação: build Debug e Release OK do commit `89764a7` num worktree isolado; iPhone 16 Pro, 10 runs completas do piloto (5 controle + 5 correção) sem crash.
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
@@ -274,3 +282,4 @@
 - 2026-12-17 Design/Áudio: `splitter` morto solta 2 jatos lime curtos com 2 "fwips" em E; "▲" dourado nos 3 primeiros acertos pelo lado aberto da run; estalo do lado aberto sobe a escala de E pelo `streak` (`0d618dc`). Build Debug OK; iPhone 16e sem crash.
 - 2026-12-17 Design/Áudio: `launch` (som mais frequente) deixou de ser o bipe senoidal de 900–1400 Hz e virou um "thup" pneumático em E com cor por família de bola (`gearSlot`), 2 timbres cada, na mesma loudness (−27,5 dB) e mais grave; brilho do disparo em pool (`e767126`). Build Debug OK; iPhone 16e (`-waveTest 12 -autoPlay YES`) sem crash.
 - 2026-12-17 Design/Áudio: `bounce` refeito em E (tok de madeira E5/F#5 que sobe de −1 a +2 semitons com a altura do impacto) e som próprio no teto (`ceilingBounce`, tonk vítreo B5/G#5, +1 dB), na mesma loudness do antigo (−34,4 dB) e mais grave; `launch` baixa até −2 dB em rajadas acima de ~7/s (`03c7bd3`). Build Debug OK; iPhone 16e (`-waveTest 8/11 -autoPlay YES`) sem crash.
+- 2026-12-17 Engenharia: filhotes do `splitter` saem atordoados (10% da velocidade por 0,3 s) e voltam à velocidade cheia em 1 s; antes, os nascidos a menos de 150 pt da linha escapavam 11,3% e eram 19 das 20 vidas perdidas por escape (`89764a7`). A/B em 5 seeds: onda média 15,0 → 21,6, escapes de filhotes com menos de 1 s 0,35 → 0,13 por onda. Build Debug e Release OK; testado no iPhone 16 Pro (10 runs) sem crash.
