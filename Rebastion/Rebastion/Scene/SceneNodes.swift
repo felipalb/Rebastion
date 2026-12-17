@@ -1006,6 +1006,16 @@ final class BallNode: SKNode {
     /// Animated projectile art, nose along the flight path.
     private let shot = SKSpriteNode()
     let trail = SKEmitterNode()
+    /// Heated balls shed slow, rising embers behind them: a second emitter, built once and
+    /// idle (birth rate 0) while the ball is cold, so pooled nodes never spawn emitters.
+    private let embers = SKEmitterNode()
+    /// White-hot to red: the hot trail reads as burning, not as one more red streak.
+    private static let hotTrailColors = SKKeyframeSequence(
+        keyframeValues: [UIColor(red: 1, green: 0.85, blue: 0.45, alpha: 1), BallNode.hotColor, UIColor(red: 0.55, green: 0.05, blue: 0.02, alpha: 1)],
+        times: [0, 0.35, 1])
+    private static let emberColors = SKKeyframeSequence(
+        keyframeValues: [UIColor(red: 1, green: 0.78, blue: 0.3, alpha: 1), UIColor(red: 1, green: 0.32, blue: 0.1, alpha: 1), UIColor(red: 0.6, green: 0.06, blue: 0.02, alpha: 1)],
+        times: [0, 0.4, 1])
     private var squashTime = 1.0
     private var spawnTime = 1.0
     /// Heated by a ricochet: glows red and throbs so the hero sees it coming back.
@@ -1035,6 +1045,27 @@ final class BallNode: SKNode {
         trail.particleBlendMode = .add
         trail.zPosition = -1
         addChild(trail)
+
+        embers.particleTexture = SceneTextures.spark
+        embers.particleBirthRate = 0
+        embers.particleLifetime = 0.5
+        embers.particleLifetimeRange = 0.2
+        embers.particleSpeed = 22
+        embers.particleSpeedRange = 18
+        embers.emissionAngleRange = .pi * 2
+        // Scene space is y-up: embers float up a little as they cool.
+        embers.yAcceleration = 60
+        embers.particlePositionRange = CGVector(dx: 6, dy: 6)
+        embers.particleAlpha = 0.95
+        embers.particleAlphaSpeed = -1.8
+        embers.particleScale = 0.32
+        embers.particleScaleRange = 0.12
+        embers.particleScaleSpeed = -0.5
+        embers.particleColorBlendFactor = 1
+        embers.particleColorSequence = Self.emberColors
+        embers.particleBlendMode = .add
+        embers.zPosition = -1
+        addChild(embers)
         addChild(glow)
         addChild(shot)
     }
@@ -1047,6 +1078,8 @@ final class BallNode: SKNode {
         setType(ball.type, radius: ball.radius)
         trail.targetNode = trailTarget
         trail.resetSimulation()
+        embers.targetNode = trailTarget
+        embers.resetSimulation()
         alpha = 1
         setScale(1)
         removeAllActions()
@@ -1097,11 +1130,14 @@ final class BallNode: SKNode {
         // Every shot leaves a trail: the basic one a thin cyan streak, attribute shots a fuller
         // one in their own cool hue (fusions the richest), and heated ricochets a red warning.
         trail.particleColor = isHot ? Self.hotColor : type.trailColor
-        trail.particleColorSequence = nil
-        trail.particleBirthRate = isHot ? 70 : (type == .basic ? 60 : (type.isFusion ? 110 : 90))
-        trail.particleLifetime = type == .basic || isHot ? 0.22 : (type.isFusion ? 0.34 : 0.28)
-        trail.particleScale = radius / 12 * (isHot ? 1.3 : (type == .basic ? 0.9 : (type.isFusion ? 1.25 : 1.1)))
-        trail.particleAlpha = type == .basic || isHot ? 0.75 : 0.85
+        trail.particleColorSequence = isHot ? Self.hotTrailColors : nil
+        trail.particleBirthRate = isHot ? 80 : (type == .basic ? 60 : (type.isFusion ? 110 : 90))
+        trail.particleLifetime = isHot ? 0.3 : (type == .basic ? 0.22 : (type.isFusion ? 0.34 : 0.28))
+        trail.particleScale = radius / 12 * (isHot ? 1.4 : (type == .basic ? 0.9 : (type.isFusion ? 1.25 : 1.1)))
+        trail.particleAlpha = type == .basic && !isHot ? 0.75 : 0.85
+        // ~26 embers/s per hot ball (at most 3 hot at once): sparse enough not to hide threats.
+        embers.particleBirthRate = isHot ? 26 : 0
+        embers.particleScale = 0.32 * radius / 7
     }
 
     /// Velocity is in engine space (y-down).

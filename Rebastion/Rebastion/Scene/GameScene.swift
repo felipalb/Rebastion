@@ -519,6 +519,10 @@ final class GameScene: SKScene {
         syncHotLandingMarks()
     }
 
+    private static let hotCoreName = "hotCore"
+    /// How long before a hot ball lands its floor mark starts to quicken and shimmer.
+    private static let hotMarkUrgentTime = 0.4
+
     /// Telegraphs each heated ball on its way down: a red glow on the floor at the predicted
     /// landing spot (side-wall bounces folded in), brighter and wider as the ball closes in.
     private func syncHotLandingMarks() {
@@ -534,6 +538,16 @@ final class GameScene: SKScene {
                 node.color = BallNode.hotColor
                 node.colorBlendFactor = 1
                 node.blendMode = .add
+                if node.childNode(withName: Self.hotCoreName) == nil {
+                    // White-hot core that lights up only in the last moments before impact.
+                    let core = SKSpriteNode(texture: SceneTextures.glow)
+                    core.name = Self.hotCoreName
+                    core.color = UIColor(red: 1, green: 0.78, blue: 0.4, alpha: 1)
+                    core.colorBlendFactor = 1
+                    core.blendMode = .add
+                    core.zPosition = 0.1
+                    node.addChild(core)
+                }
                 fxLayer.addChild(node)
                 hotLandingMarks[ball.id] = node
                 return node
@@ -549,10 +563,22 @@ final class GameScene: SKScene {
             let near = CGFloat(1 - min(1, timeToLand / 1.2))
             falling += 1
             closest = max(closest, near)
-            let pulse = 1 + 0.12 * CGFloat(sin(sceneTime * 16))
-            mark.position = CGPoint(x: r + u, y: groundTopY + 4)
-            mark.size = CGSize(width: (26 + 22 * near) * pulse, height: 10 + 4 * near)
-            mark.alpha = 0.3 + 0.6 * near
+            // 0 until the last 0.4 s, 1 on impact: the mark quickens and shimmers like heat.
+            let urgent = CGFloat(max(0, 1 - timeToLand / Self.hotMarkUrgentTime))
+            let phase = sceneTime + Double(ball.id) * 0.37
+            // Crossfade two fixed rates (16 → 30 rad/s) so the beat quickens without phase jumps.
+            let wave = CGFloat(sin(phase * 16)) * (1 - urgent) + CGFloat(sin(phase * 30)) * urgent
+            let pulse = 1 + (0.12 + 0.1 * urgent) * wave
+            // Small heat tremor (≤ 1.5 pt sideways): never moves the mark off the landing spot.
+            let tremor = 1.5 * urgent * CGFloat(sin(phase * 53) * 0.6 + sin(phase * 31) * 0.4)
+            let shimmer = 1 + 0.2 * urgent * CGFloat(sin(phase * 41))
+            mark.position = CGPoint(x: r + u + tremor, y: groundTopY + 4)
+            mark.size = CGSize(width: (26 + 22 * near) * pulse, height: (10 + 4 * near) * shimmer)
+            mark.alpha = 0.3 + 0.6 * near + 0.1 * urgent
+            if let core = mark.childNode(withName: Self.hotCoreName) as? SKSpriteNode {
+                core.alpha = 0.85 * urgent
+                core.size = CGSize(width: (10 + 8 * urgent) * pulse, height: 5 + 2 * urgent)
+            }
         }
         for (id, node) in hotLandingMarks where !alive.contains(id) {
             node.removeFromParent()
