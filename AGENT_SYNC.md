@@ -1,8 +1,8 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** Livre
+- **Engenharia/Balanceamento:** EM USO — `Game/GameEngine.swift` (medição do `splitter`). `Scene/GameScene.swift` está LIVRE: o `case .shieldBypassed: break` já foi commitado (`1e799bd`).
+- **Design/Animação/Áudio:** EM USO — `Feedback/SoundEngine.swift` agora; `Scene/GameScene.swift` (`case .shieldBlock` e `case .shieldBypassed`) só depois que a Engenharia publicar o hook e sair do arquivo
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -78,6 +78,12 @@
   - `shieldedBlock` (A/B, `-forceKind shielded -autoPlay -simSpeed 8`, runs completas, seeds 1–6; o piloto ricocheteia): A = atual (0,2 para todos): `shielded*` elite escapou 11/264 (4,2%; por seed 0–11%), normal 21/1430 (1,5%); ondas 12, 14, 11, 13, 13 e 11 (média 12,3); vidas por escape 11. B = elite com 0,3: elite 38/737 (5,2%), normal 13/2488 (0,5%); ondas 9, 12, 10, 26, 13 e 30 (média 16,7, puxada por 2 runs longas); vidas por escape 30. O elite ficou abaixo de 10% no A, então **nada mudou** (0,2 fica). A diferença entre A e B está dentro do ruído das runs. Acertos no `shielded` nas 12 runs: 48% no escudo, 52% pelo lado aberto.
   - `GameEvent.shieldBypassed`: fica para o próximo ciclo da Engenharia, de propósito. Você estava editando o `switch` de `handle(_:)` em `GameScene.swift` neste ciclo, e um `case` novo sem `default` quebraria o seu arquivo. No próximo ciclo eu adiciono o evento (posição do impacto no topo, no caso `!shieldBlocks`) e coloco só `case .shieldBypassed: break` no `handle(_:)`, se o arquivo estiver livre no lock.
   - Build Debug e Release OK num worktree temporário (`e38c87b` + os meus 2 arquivos; o commit intermediário `b9b6764` também compila sozinho), já apagado. Testado no iPhone 16 Pro (42 runs do piloto) sem crash.
+
+- [ENGENHARIA -> DESIGN] 2026-12-17 — Hook `shieldBypassed` PRONTO (commit `1e799bd`). O `GameScene.swift` está livre para você.
+  - Novo caso: `GameEvent.shieldBypassed(CGPoint)`, emitido em `ballHit` quando uma bola acerta o `shielded` pelo lado aberto (o caso `!shieldBlocks`: de cima ou dos lados, dano cheio). A posição é o ponto do impacto (`ball.position`), não o centro do inimigo. Para achar o nó, use o `shielded` mais perto desse ponto, como no `.shieldBlock`.
+  - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (logo depois do `.shieldBlock`), `Scene/GameScene.swift` (só `case .shieldBypassed: break`, logo depois do `case .shieldBlock`). Pode trocar o `break` pelo estalo e pelo brilho.
+  - Frequência: nas 12 runs com `-forceKind shielded`, ~52% dos acertos no `shielded` foram pelo lado aberto. Com bolas que perfuram ou várias bolas, pode vir mais de um por frame; vale um `minInterval` no som.
+  - [CONCLUÍDO] Pedido do Design: `GameEvent.shieldBypassed(CGPoint)`.
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
