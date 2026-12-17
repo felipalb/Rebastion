@@ -2085,7 +2085,7 @@ final class GameScene: SKScene {
                 haptics.notify(.warning)
             case .pactSealed:
                 screenFlash(color: Neon.coral, alpha: 0.3)
-                sound.play(.bossAlarm, volume: 0.6)
+                sound.play(.bossWarn, volume: 0.6)
                 haptics.notify(.warning)
             case .pulseReady:
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
@@ -2159,7 +2159,7 @@ final class GameScene: SKScene {
                 addTrauma(0.18)
                 haptics.impact(.light, intensity: 0.6)
             case .hydraWarning:
-                sound.play(.bossAlarm, volume: 0.3)
+                sound.play(.bossWarn, variant: 1, volume: 0.3)
                 haptics.impact(.light, intensity: 0.5)
             case let .hydraStrike(position):
                 let p = point(position)
@@ -2171,7 +2171,7 @@ final class GameScene: SKScene {
             case let .bossCharge(position):
                 let p = point(position)
                 ring(at: p, color: Neon.coral, from: 60, to: 14, duration: 0.3, width: 3)
-                sound.play(.bossAlarm, volume: 0.45)
+                sound.play(.bossWarn, volume: 0.45)
                 haptics.impact(.medium, intensity: 0.6)
             case let .bossSlam(position):
                 let p = point(position)
@@ -2186,7 +2186,7 @@ final class GameScene: SKScene {
                 ring(at: p, color: .white, from: 120, to: 20, duration: 0.45, width: 2)
                 screenFlash(color: color, alpha: 0.3)
                 addTrauma(0.3)
-                sound.play(.bossAlarm)
+                sound.play(.bossWarn)
                 haptics.notify(.warning)
             case let .bossEvolved(position):
                 let p = point(position)
@@ -2201,7 +2201,7 @@ final class GameScene: SKScene {
             case let .turretSpin(position):
                 let p = point(position)
                 ring(at: p, color: .orange, from: 110, to: 24, duration: 0.6, width: 3)
-                sound.play(.bossAlarm, volume: 0.5)
+                sound.play(.bossWarn, volume: 0.5)
                 haptics.impact(.medium, intensity: 0.7)
             case let .cannonShot(position):
                 let p = point(position)
@@ -2276,7 +2276,7 @@ final class GameScene: SKScene {
                     self.heroRecoil = CGVector(dx: 0, dy: 8)
                     self.heroRecoilSquash = -0.14
                     self.spawnHeroSurprisedAlert()
-                    self.feedback.sound.play(.bossAlarm, volume: 0.45)
+                    self.feedback.sound.play(.bossWarn, volume: 0.45)
                     self.feedback.haptics.notify(.warning)
                     self.addTrauma(0.22)
                 }
@@ -2316,7 +2316,7 @@ final class GameScene: SKScene {
         case .splitting:
             addTrauma(0.3)
             haptics.impact(.medium)
-            sound.play(.bossAlarm, volume: 0.6)
+            sound.play(.bossWarn, volume: 0.6)
         case .split:
             ring(at: p, color: Neon.lime, from: 20, to: 200, duration: 0.45, width: 6)
             burst(at: p, color: Neon.lime, count: 36, speed: 260, lifetime: 0.6, scale: 0.55)
@@ -2333,7 +2333,7 @@ final class GameScene: SKScene {
             burst(at: p, color: Neon.magenta, count: 28, speed: 240, lifetime: 0.5, scale: 0.5)
             addTrauma(0.45)
             haptics.impact(.heavy)
-            sound.play(.bossAlarm, volume: 0.5)
+            sound.play(.bossWarn, variant: 1, volume: 0.5)
         }
     }
 
