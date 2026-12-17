@@ -73,6 +73,8 @@ final class GameScene: SKScene {
     /// time from the bottom up: the upward swipe that fires it.
     private let ultimateArrows = SKNode()
     private var ultimateArrowAmount: CGFloat = 0
+    /// Open-side hits of this run that already floated the gold "▲" ricochet hint.
+    private var ricochetHintsShown = 0
     /// Seconds since the ultimate became ready; past the attention window the chevrons calm down.
     private var ultimateReadyTime = 0.0
     private var ultimateArrowPhase = 0.0
@@ -2156,6 +2158,47 @@ final class GameScene: SKScene {
         label.run(.sequence([.wait(forDuration: 0.7), .fadeOut(withDuration: 0.4)]))
     }
 
+    /// Splitter death: two short lime jets fanning down-left and down-right (where the two fast
+    /// runners head), so the player learns a splitter killed low drops runners right on top of them.
+    private func splitterSplitCue(at p: CGPoint) {
+        for side: CGFloat in [-1, 1] {
+            burst(at: CGPoint(x: p.x + side * 8, y: p.y), color: Neon.lime, count: 7, speed: 320,
+                  lifetime: 0.2, scale: 0.32, angle: -.pi / 2 + side * 0.55, spread: 0.18)
+        }
+        feedback.sound.play(.splitterSplit, volume: 0.5)
+    }
+
+    /// The ricochet hint: a gold "▲" that rises off the top of a `shielded` hit from above and fades.
+    private func ricochetChevron(at top: CGPoint, radius: CGFloat) {
+        let w = RicochetHint.width
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: -w / 2, y: -w * 0.32))
+        path.addLine(to: CGPoint(x: 0, y: w * 0.42))
+        path.addLine(to: CGPoint(x: w / 2, y: -w * 0.32))
+        path.closeSubpath()
+        let chevron = SKShapeNode(path: path)
+        chevron.fillColor = Neon.gold
+        chevron.strokeColor = UIColor.white.withAlphaComponent(0.85)
+        chevron.lineWidth = 1.5
+        chevron.glowWidth = 2
+        chevron.position = CGPoint(x: top.x, y: top.y + radius * 0.4)
+        chevron.alpha = 0
+        chevron.setScale(0.6)
+        textLayer.addChild(chevron)
+        let rise = SKAction.moveBy(x: 0, y: RicochetHint.rise, duration: RicochetHint.duration)
+        rise.timingMode = .easeOut
+        let pop = SKAction.scale(to: 1, duration: 0.12)
+        pop.timingMode = .easeOut
+        chevron.run(.sequence([
+            .group([rise, pop, .sequence([
+                .fadeIn(withDuration: 0.08),
+                .wait(forDuration: RicochetHint.duration - 0.38),
+                .fadeOut(withDuration: 0.3),
+            ])]),
+            .removeFromParent(),
+        ]))
+    }
+
     // MARK: Events → juice
 
     private func handle(_ events: [GameEvent]) {
@@ -2188,14 +2231,23 @@ final class GameScene: SKScene {
                 burst(at: point(position), color: Neon.cyan, count: 6, speed: 140, lifetime: 0.2, scale: 0.3)
                 shieldedEnemyNode(blockingAt: position)?.shieldBlocked()
                 sound.play(.shieldBlock, volume: 0.6)
-            case let .shieldBypassed(position, _):
+            case let .shieldBypassed(position, streak):
                 // Open side: a quick gold flash on top of the enemy (away from its blue plate) and
                 // a bright snap, so a ricochet from above reads as the right answer.
                 if let top = shieldedEnemyTop(near: position) {
                     flare(at: top.point, color: Neon.gold, size: top.radius * 1.5, duration: 0.12)
                     ring(at: top.point, color: Neon.gold, from: top.radius * 0.3, to: top.radius * 0.95, duration: 0.18, width: 2)
+                    // Teach the ricochet without text: only the first few open-side hits of a run
+                    // float a gold "▲" up from the top, saying "from above".
+                    if ricochetHintsShown < RicochetHint.limit {
+                        ricochetHintsShown += 1
+                        ricochetChevron(at: top.point, radius: top.radius)
+                    }
                 }
-                sound.play(.shieldBypass, volume: 0.55)
+                // Hits in a row climb the E major scale (E F# G# A B, capped), like the combo,
+                // a touch softer per step so the higher snaps don't get louder.
+                let step = RicochetHint.snapSteps[min(max(streak, 1), RicochetHint.snapSteps.count) - 1]
+                sound.play(.shieldBypass, volume: 0.55 * (1 - 0.03 * Float(step) / 2), pitch: pow(2, Float(step) / 12))
             case let .chain(from, to, type):
                 lightning(from: point(from), to: point(to), color: type.uiColor)
                 sound.play(.zap, volume: 0.5)
@@ -2216,6 +2268,7 @@ final class GameScene: SKScene {
                 ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3 + CGFloat(comboTier) * 0.3)
                 // White core pop: a brief flash that sells the burst without hiding the arena.
                 flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)), showcase: kind == .boss)
+                if kind == .splitter { splitterSplitCue(at: p) }
                 if elite || kind == .boss {
                     sound.play(.eliteKill)
                     haptics.impact(.heavy, minInterval: 0.08)
@@ -2545,6 +2598,7 @@ final class GameScene: SKScene {
                 addTrauma(0.6)
             case .runStarted:
                 resetGround(animated: false)
+                ricochetHintsShown = 0
                 // The hero jumps in a startled "!!" reaction before Wave 1 enemies drop in.
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
                 let tint = engine.config.character.tint
@@ -3101,4 +3155,15 @@ final class GameScene: SKScene {
         engine.endDrag()
         touchStart = nil
     }
+}
+
+/// Timing of the gold "▲" ricochet hint and of the open-side snap's climb.
+private enum RicochetHint {
+    /// Open-side hits per run that float the chevron (the first few only, then it trusts you).
+    static let limit = 3
+    static let width: CGFloat = 14
+    static let rise: CGFloat = 26
+    static let duration = 0.6
+    /// Semitones of the E major scale (E F# G# A B) per open-side hit in a row; caps at B.
+    static let snapSteps: [Float] = [0, 2, 4, 5, 7]
 }

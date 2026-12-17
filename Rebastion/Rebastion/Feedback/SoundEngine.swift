@@ -28,6 +28,8 @@ final class SoundEngine {
         /// A ball hitting a `shielded` enemy on its open side: a bright, sharp E6–B6 snap with
         /// an E7 glint. Says "this is the way", on top of the normal hit.
         case shieldBypass
+        /// A splitter dying: two quick downward "fwip"s, one per fast runner it drops.
+        case splitterSplit
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -40,6 +42,7 @@ final class SoundEngine {
             case .heroTick: 0.08
             case .shieldBlock: 0.07
             case .shieldBypass: 0.1
+            case .splitterSplit: 0.12
             default: 0.05
             }
         }
@@ -51,6 +54,7 @@ final class SoundEngine {
             case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
             case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill, .shieldBlock: 0.025
             case .shieldBypass: 0.015
+            case .splitterSplit: 0.03
             case .bossWarn: 0.015
             default: 0
             }
@@ -165,6 +169,8 @@ final class SoundEngine {
         static let shieldBlockPeaks: [Float] = [0.738, 0.899]
         /// Open-side snap: −21.0 dB, a hair over the tink, so the reward reads over the hit.
         static let shieldBypassPeak: Float = 0.397
+        /// Splitter jets: two soft triangle "fwip"s, under the kill pop that plays with them.
+        static let splitterSplitPeak: Float = 0.3
         static let freezePeak: Float = 0.162 // −24.6 dB
         static let gameOverPeak: Float = 0.438 // −19.3 dB
         /// Blast, one per timbre ("boom", "crunch", "whump"): −16.7 dB each, the old blast's
@@ -621,6 +627,13 @@ final class SoundEngine {
             delayed(partialTone(0.12, f: Note.b6, partials: [(1, 1, 0.04), (2, 0.2, 0.015)], gain: 0.18, attack: 0.001), by: 0.018),
             delayed(partialTone(0.06, f: Note.e6 * 2, partials: [(1, 1, 0.02)], gain: 0.06, attack: 0.001), by: 0.034),
         ]), peak: CueMix.shieldBypassPeak)]
+        // Splitter: two downward triangle flicks (B5 → E5, then G#5 → E5 35 ms later) with a
+        // breath of air, like two small things shooting off. Short, light, in the home key.
+        buffers[.splitterSplit] = [normalized(mix([
+            noise(0.03, gain: 0.08, cutoff: 0.5, seed: 0x5711),
+            tone(0.055, from: Note.b5, to: Note.e5, wave: .triangle, gain: 0.3),
+            delayed(tone(0.055, from: Note.gs5, to: Note.e5, wave: .triangle, gain: 0.26), by: 0.035),
+        ]), peak: CueMix.splitterSplitPeak)]
         // Freeze: glassy E-major-seventh bells (E6 B6 D#7) struck a hair apart with ice crackle,
         // under a fast shiver (the old freeze's tremolo).
         buffers[.freeze] = [normalized(tremolo(mix([
