@@ -1954,7 +1954,7 @@ final class GameScene: SKScene {
                     sound.play(.kill, volume: 0.6, pitch: pow(2, Float(comboTier) / 12))
                     haptics.impact(.medium, intensity: 0.5, minInterval: 0.06)
                 }
-            case let .enemyEscaped(position):
+            case let .enemyEscaped(position, _):
                 breakGround(at: position)
                 screenFlash(color: Neon.coral, alpha: 0.35)
                 burst(at: point(position), color: Neon.coral, count: 20, speed: 200, lifetime: 0.5, scale: 0.6)

@@ -16,7 +16,9 @@ enum GameEvent {
     /// `combo` is the chain length counting this kill (1 = first kill of a chain), captured
     /// when the enemy dies, so several kills in one step each carry their own value.
     case enemyKilled(position: CGPoint, kind: EnemyKind, elite: Bool, radius: CGFloat, experience: Int, combo: Int)
-    case enemyEscaped(CGPoint)
+    /// `costLife` is false when the escape fell inside the grace window (or behind another
+    /// escape in the same step): the ground still breaks and the combo resets, but no life is lost.
+    case enemyEscaped(CGPoint, costLife: Bool)
     case enemyShot(CGPoint)
     case bulletBlocked(CGPoint)
     /// A trick shot forked or a mortar blew; `ring` is true for the mortar.

@@ -1405,17 +1405,17 @@ final class GameEngine {
             enemies[index] = enemy
         }
         if !escaped.isEmpty {
-            for id in escaped {
-                if let enemy = enemies.first(where: { $0.id == id }) {
-                    events.append(.enemyEscaped(enemy.position))
-                    brokenGround.insert(groundSegment(forX: enemy.position.x))
-                }
-            }
-            enemies.removeAll { escaped.contains($0.id) }
             // One life at most per grace window: a pack slipping through together (or right
             // behind) costs one life, not one each. The ground still breaks under every one.
             let lost = escapeGrace > 0 ? 0 : 1
             if lost > 0 { escapeGrace = Self.escapeGraceDuration }
+            for (order, id) in escaped.enumerated() {
+                if let enemy = enemies.first(where: { $0.id == id }) {
+                    events.append(.enemyEscaped(enemy.position, costLife: lost > 0 && order == 0))
+                    brokenGround.insert(groundSegment(forX: enemy.position.x))
+                }
+            }
+            enemies.removeAll { escaped.contains($0.id) }
             #if DEBUG
             debugTally(.escaped, lost)
             if Self.autoPlay, escaped.count > lost {
