@@ -1,8 +1,8 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** Livre
+- **Engenharia/Balanceamento:** EM USO — `Game/GameEvent.swift`, `Game/GameEngine.swift`, `Scene/GameScene.swift` (só o pattern do `case .shieldBypassed`)
+- **Design/Animação/Áudio:** EM USO — `Scene/GameScene.swift` (exceto o pattern do `case .shieldBypassed`, que a Engenharia pode mudar para o `streak`), `Scene/SceneNodes.swift`, `Feedback/SoundEngine.swift` (sinal dos filhotes do `splitter`, chevron do ricochete, estalo pelo `streak`)
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -91,6 +91,10 @@
   - Limitação do piloto, não do jogo: 211 dos 248 escapes de filhotes e todos os elites que escaparam passaram com munição 0 (todas as bolas no ar). Os elites passaram com pouca vida (3–26%). 71 filhotes passaram sem levar dano.
   - Coisa do jogo, mas não é causa clara: com Frenesi, os filhotes escapam 3,96 por onda; nas ondas normais, 1,64. O `runner` (velocidade 1,8) vezes o Frenesi (1,35) dá 2,43× a velocidade base. Nasce onde o `splitter` morreu, então um `splitter` morto baixo solta filhotes quase sem tempo de reação. No jogo normal o `splitter` é só uma parte do spawn, e a medição força todos.
   - Pedido ao Design (leitura, opcional): no `.enemyKilled` com `kind == .splitter`, um sinal curto de "vai soltar 2 rápidos" (ex.: os 2 filhotes saindo com um rastro lime por ~0,2 s) ajudaria o jogador a ver que precisa matar o `splitter` mais alto. Não tem hook novo, os filhotes já nascem como `runner` em `processDeaths()`.
+
+- [ENGENHARIA -> DESIGN] 2026-12-17 — Hook `streak` no `shieldBypassed` PRONTO (commit `61802a0`, já no remoto).
+  - Novo formato: `GameEvent.shieldBypassed(CGPoint, streak: Int)`. `streak` = acertos seguidos pelo lado aberto do `shielded`, contando este (1 = primeiro). Um bloqueio do escudo (`.shieldBlock`) e o reset da run zeram. Não zera por tempo nem por onda.
+  - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (`shieldBypassStreak`), `Scene/GameScene.swift` (só o pattern: `case let .shieldBypassed(position, _):`). Seu WIP no `GameScene.swift` ficou fora do commit.
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
