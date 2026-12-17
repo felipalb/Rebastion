@@ -520,6 +520,9 @@ final class GameEngine {
         #endif
     }
     /// Boss test god mode: damage multiplier and extra basic balls. Tune to taste.
+    #if DEBUG
+    static let autoPick = UserDefaults.standard.bool(forKey: "autoPick")
+    #endif
     static let bossTestDamage = 5.0
     static let bossTestExtraBalls = 2
     /// 1 for the first boss (wave 5), 2 for the second, and so on.
@@ -1017,6 +1020,14 @@ final class GameEngine {
         if phase == .choosingUpgrade, upgradeLockRemaining > 0 {
             upgradeLockRemaining = max(0, upgradeLockRemaining - effectiveRaw)
         }
+        #if DEBUG
+        // `-autoPick YES`: validation runs take the first non-pact choice on their own, so a
+        // simulator run can reach the game-over screen without taps.
+        if Self.autoPick, phase == .choosingUpgrade, upgradeLockRemaining <= 0,
+           let option = upgradeChoices.first(where: { !$0.isPact }) ?? upgradeChoices.first {
+            choose(option)
+        }
+        #endif
         let dt = min(effectiveRaw, 1.0 / 30.0)
         if phase == .playing, let beat = levelUpBeat {
             // No slow motion here: slowing the action reads as dying. The hero just can't be hit.
