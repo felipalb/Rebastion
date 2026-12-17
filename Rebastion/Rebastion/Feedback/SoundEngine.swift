@@ -33,6 +33,11 @@ final class SoundEngine {
         /// A ball banking off the ceiling: a brighter glassy "tonk" (B5 or G#5) over a soft E5
         /// body, a step over the side-wall `bounce`. Says "bank shot", the way past a `shielded`.
         case ceilingBounce
+        /// The player committing a level-up / chest / pact card: a card snapped onto the table
+        /// and a short phrase in E that grows with the card's rarity (variant = `UpgradeRarity`
+        /// raw value: wooden B5–E6 tock, glassy E5–B5–E6 roll, E major bells over an E4 glow,
+        /// and the bells with a detuned shimmer and a B6 glint for fusions).
+        case upgradePick
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -187,6 +192,10 @@ final class SoundEngine {
         /// Grace-escape thud, one per timbre ("thud", "crumble"): −23.1 dB each, so at the
         /// scene's 0.8 it sits ~5 dB under `hurt` (−19.8 dB) and a little over the hit stream.
         static let breachPeaks: [Float] = [0.465, 0.441]
+        /// Card pick, one per rarity (common, rare, legendary, fusion): 3, 4, 5.5 and 6 dB over
+        /// the `select` tick it replaces (−27.8, −26.8, −25.3, −24.8 dB), all well under
+        /// `levelUp` (−17.9 dB) and the gear cue that can follow it.
+        static let upgradePickPeaks: [Float] = [0.164, 0.143, 0.184, 0.179]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -303,6 +312,11 @@ final class SoundEngine {
     /// Critical hit: a random "clank" timbre that climbs with the chain exactly like `playHit`.
     func playCrit(combo: Int, volume: Float) {
         play(.crit, volume: volume, pitch: HitMix.pitch(combo: combo))
+    }
+
+    /// The player committing an upgrade card: the pick phrase for the card's rarity.
+    func playUpgradePick(_ rarity: UpgradeRarity) {
+        play(.upgradePick, variant: rarity.rawValue)
     }
 
     var isEnabled = true
@@ -844,6 +858,37 @@ final class SoundEngine {
         }
         // "+N ITENS": four soft clicks getting darker (cards riffled together), then the tick's
         // timbre on an E5–B5 fifth that rings a little longer. Says "and more", not "level up".
+        // Card pick: every tier opens with the card snapped down (a bright click and a short
+        // papery slap), then a phrase in E that grows with rarity instead of getting louder.
+        let cardSnap = { (seed: UInt32) -> [AVAudioPCMBuffer] in
+            [self.noise(0.004, gain: 0.22, cutoff: 0.85, seed: seed),
+             self.noise(0.03, gain: 0.22, cutoff: 0.22, seed: seed ^ 0x55)]
+        }
+        let glass: [Partial] = [(1, 1, 0), (2.76, 0.22, 0.012), (2, 0.1, 0.03)]
+        let pickBells: [(at: Double, f: Double, gain: Double, ring: Double)] = [
+            (0.01, Note.e5, 0.22, 0.16), (0.04, Note.gs5, 0.19, 0.16), (0.07, Note.b5, 0.17, 0.18),
+        ]
+        buffers[.upgradePick] = zip([
+            // Common: a wooden tock on the fifth, B5, resolving up to E6.
+            cardSnap(0x9C01) + [delayed(chimes([(Note.b5, 0.26), (Note.e6, 0.2)], step: 0.045, tail: 0.09,
+                                               partials: tickPartials, lastRing: 1.6, attack: 0.002), by: 0.004)],
+            // Rare: a glassy E5–B5–E6 roll.
+            cardSnap(0x9C02) + [delayed(chimes([(Note.e5, 0.24), (Note.b5, 0.2), (Note.e6, 0.16)], step: 0.035, tail: 0.12,
+                                               partials: glass, lastRing: 1.8, attack: 0.003), by: 0.004)],
+            // Legendary: an E4 glow and a quick swell under an E major bell roll up to E6.
+            cardSnap(0x9C03) + [
+                partialTone(0.22, f: Note.e4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
+                sweptNoise(0.14, from: 0.05, to: 0.5, gain: 0.12),
+                strikes(pickBells + [(0.1, Note.e6, 0.13, 0.3)], partials: ChainMusic.chime, attack: 0.004),
+            ],
+            // Fusion: the legendary roll with a detuned E6 twin that shimmers and a B6 glint.
+            cardSnap(0x9C04) + [
+                partialTone(0.24, f: Note.e4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
+                sweptNoise(0.16, from: 0.05, to: 0.6, gain: 0.14),
+                strikes(pickBells + [(0.1, Note.e6, 0.13, 0.32), (0.1, Note.e6 * 1.006, 0.09, 0.32), (0.13, Note.b6, 0.06, 0.2)],
+                        partials: ChainMusic.chime, attack: 0.004),
+            ],
+        ], CueMix.upgradePickPeaks).map { parts, peak in normalized(mix(parts), peak: peak) }
         buffers[.heroMore] = [normalized(mix([0.9, 0.75, 0.6, 0.45].enumerated().map { k, cutoff in
             delayed(noise(0.004, gain: 0.12, cutoff: cutoff, seed: 0x3A00 + UInt32(k)), by: Double(k) * 0.022)
         } + [

@@ -207,8 +207,9 @@ struct GameView: View {
         .overlay {
             switch engine.phase {
             case .choosingUpgrade:
-                UpgradeView(engine: engine)
-                    .transition(.opacity)
+                // Leaves by sinking a little as it fades, so the last pick reads as "put away".
+                UpgradeView(engine: engine, feedback: session.feedback)
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .offset(y: 48))))
             case .paused:
                 PauseView(session: session)
                     .transition(.opacity)

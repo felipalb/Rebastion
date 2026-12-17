@@ -2587,8 +2587,8 @@ final class GameScene: SKScene {
                 slowMotion = 0.9
                 addTrauma(0.9)
             case .upgradeChosen:
-                sound.play(.select)
-                haptics.impact(.light)
+                // The card's pick sound and haptic play in `UpgradeView` on the tap itself.
+                break
             case let .fusion(type):
                 ring(at: hero.position, color: type.uiColor, from: 10, to: 220, duration: 0.7, width: 8)
                 ring(at: hero.position, color: .white, from: 10, to: 160, duration: 0.5, width: 4)

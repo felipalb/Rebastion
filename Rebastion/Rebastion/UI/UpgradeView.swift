@@ -1,11 +1,31 @@
 import SwiftUI
 
+/// Timing of the pick beat: the tapped card lights up and the others step back for `hold`
+/// seconds before the engine takes the choice, so the decision lands instead of vanishing.
+private enum PickBeat {
+    static let hold = 0.24
+    /// With Reduce Motion: no scaling or sliding, only the fade, and a shorter hold.
+    static let holdReduced = 0.12
+    static let spring = Animation.spring(duration: 0.28, bounce: 0.45)
+    static let fade = Animation.easeOut(duration: 0.12)
+    /// The chosen card's white flash fades over this.
+    static let flashFade = 0.3
+    static let chosenScale: CGFloat = 1.04
+    static let passedScale: CGFloat = 0.94
+    static let passedOpacity = 0.3
+    static let passedDrop: CGFloat = 6
+}
+
 /// The level-up choice. It opens with a burst of sparkles, then slides up
 /// as a bottom sheet over a barely tinted arena, so it reads as a reward and never as a loss.
 struct UpgradeView: View {
     let engine: GameEngine
+    let feedback: FeedbackHub
 
     @State private var appeared = false
+    /// The card the player just committed, held for `PickBeat.hold` before the engine takes it.
+    @State private var picked: UpgradeOption?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isChest: Bool { engine.upgradeContext == .bossChest || engine.upgradeContext == .pactReward }
     private var isPact: Bool { engine.upgradeContext == .pact }
@@ -19,10 +39,12 @@ struct UpgradeView: View {
                         SparkleBurst(colors: isPact ? [GamePalette.coral, GamePalette.magenta] : isChest ? [GamePalette.gold, .white] : [GamePalette.primary, GamePalette.accent, .white])
                     }
                 ForEach(Array(engine.upgradeChoices.enumerated()), id: \.element.id) { index, option in
-                    UpgradeCard(option: option, detail: detail(for: option), levelText: levelText(for: option)) {
-                        engine.choose(option)
+                    UpgradeCard(option: option, detail: detail(for: option), levelText: levelText(for: option),
+                                pick: pickState(for: option), reduceMotion: reduceMotion) {
+                        commit(option)
                     }
                     .disabled(engine.upgradeLockRemaining > 0)
+                    .allowsHitTesting(picked == nil)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .animation(.spring(duration: 0.35, bounce: 0.3).delay(Double(index) * 0.06), value: engine.upgradeChoices)
                 }
@@ -55,6 +77,31 @@ struct UpgradeView: View {
         }
         .onAppear {
             withAnimation(.spring(duration: 0.45, bounce: 0.3)) { appeared = true }
+        }
+    }
+
+    private func pickState(for option: UpgradeOption) -> UpgradeCard.PickState {
+        guard let picked else { return .idle }
+        return picked == option ? .chosen : .passed
+    }
+
+    /// Tap → the card's own sound and haptic right away, the highlight for `PickBeat.hold`,
+    /// then the engine. Chained choices (several level-ups, chest, pact) reset the beat.
+    private func commit(_ option: UpgradeOption) {
+        guard picked == nil, engine.upgradeLockRemaining <= 0 else { return }
+        feedback.sound.playUpgradePick(option.rarity)
+        switch option.rarity {
+        case .common: feedback.haptics.impact(.rigid, intensity: 0.7)
+        case .rare: feedback.haptics.impact(.medium)
+        case .legendary, .fusion: feedback.haptics.impact(.heavy)
+        }
+        withAnimation(reduceMotion ? PickBeat.fade : PickBeat.spring) { picked = option }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(reduceMotion ? PickBeat.holdReduced : PickBeat.hold))
+            engine.choose(option)
+            // Still choosing = the next card set is up; otherwise keep the highlight while the
+            // sheet leaves.
+            if engine.phase == .choosingUpgrade { picked = nil }
         }
     }
 
@@ -176,12 +223,19 @@ private struct SparkleBurst: View {
 }
 
 struct UpgradeCard: View {
+    /// Where the card stands in the pick beat.
+    enum PickState { case idle, chosen, passed }
+
     let option: UpgradeOption
     let detail: String
     let levelText: String?
+    var pick: PickState = .idle
+    var reduceMotion = false
     let action: () -> Void
 
     @State private var shimmer = false
+    /// Bumped when this card is chosen, to fire the white flash once.
+    @State private var flashes = 0
 
     var body: some View {
         Button(action: action) {
@@ -226,13 +280,52 @@ struct UpgradeCard: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(borderStyle, lineWidth: option.rarity >= .legendary ? 2 : 1)
             }
-            .shadow(color: option.rarity >= .legendary ? option.rarity.color.opacity(shimmer ? 0.7 : 0.25) : .clear, radius: 14)
+            // Chosen: the border lights in the card's own color, a white flash fades off the
+            // face and a check pops in where the eye already is.
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.white)
+                    .keyframeAnimator(initialValue: 0.0, trigger: flashes) { face, value in
+                        face.opacity(value)
+                    } keyframes: { _ in
+                        MoveKeyframe(reduceMotion ? 0.2 : 0.45)
+                        CubicKeyframe(0, duration: PickBeat.flashFade)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(option.color, lineWidth: 2.5)
+                            .opacity(pick == .chosen ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .topTrailing) {
+                if pick == .chosen {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 22, weight: .black))
+                        .foregroundStyle(.black, option.color)
+                        .padding(10)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
+                        .accessibilityHidden(true)
+                }
+            }
+            .shadow(color: shadowColor, radius: pick == .chosen ? 18 : 14)
         }
         .buttonStyle(CardPressStyle())
+        .scaleEffect(reduceMotion ? 1 : pick == .chosen ? PickBeat.chosenScale : pick == .passed ? PickBeat.passedScale : 1)
+        .offset(y: reduceMotion || pick != .passed ? 0 : PickBeat.passedDrop)
+        .opacity(pick == .passed ? PickBeat.passedOpacity : 1)
         .onAppear {
             guard option.rarity >= .legendary else { return }
             withAnimation(.easeInOut(duration: 0.9).repeatForever()) { shimmer = true }
         }
+        .onChange(of: pick) { _, state in
+            if state == .chosen { flashes += 1 }
+        }
+    }
+
+    private var shadowColor: Color {
+        if pick == .chosen { return option.color.opacity(0.65) }
+        return option.rarity >= .legendary ? option.rarity.color.opacity(shimmer ? 0.7 : 0.25) : .clear
     }
 
     private var borderStyle: AnyShapeStyle {
