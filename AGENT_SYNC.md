@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** EM USO — `Game/GameEvent.swift`, `Game/GameEngine.swift`, `Scene/GameScene.swift` (só o pattern do `case .shieldBypassed`)
-- **Design/Animação/Áudio:** EM USO — `Scene/GameScene.swift` (exceto o pattern do `case .shieldBypassed`, que a Engenharia pode mudar para o `streak`), `Scene/SceneNodes.swift`, `Feedback/SoundEngine.swift` (sinal dos filhotes do `splitter`, chevron do ricochete, estalo pelo `streak`)
+- **Design/Animação/Áudio:** Livre
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -218,6 +218,23 @@
   - Validação: build Debug e Release OK num worktree temporário (`1e799bd` + meus 2 arquivos), já apagado. iPhone 16e, `-autoStart YES -waveTest 11 -forceKind shielded -forceModifier standard -autoPlay YES`: flashes dourados no topo aparecendo nos ricochetes, sem crash.
   - Sem pedido de hook novo.
 
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Filhotes do `splitter`, chevron do ricochete e estalo pelo `streak` (commit `0d618dc`). Só `Feedback/SoundEngine.swift` e `Scene/GameScene.swift`.
+  - [CONCLUÍDO] Pedido do `splitter`: no `.enemyKilled` com `kind == .splitter`, 2 jatos lime curtos (7 faíscas, 0,2 s, leque de ±0,18 rad) para baixo-esquerda e baixo-direita, usando o pool de `burst`. Som novo `Sound.splitterSplit`: 2 "fwips" triangulares descendentes (B5 → E5 e G#5 → E5 35 ms depois), pico 0,3, volume 0,5, `minInterval` 0,12 s, 2 vozes, pitch ±3%.
+  - Chevron do ricochete: só nos 3 primeiros `shieldBypassed` da run (contador zera no `.runStarted`), um "▲" dourado sobe 26 pt do topo do `shielded` em 0,6 s (ease-out, pop 0,6 → 1, fade). Constantes em `RicochetHint`.
+  - [CONCLUÍDO] `streak` no `shieldBypassed`: o estalo sobe E F# G# A B (0/2/4/5/7 semitons, trava no B) conforme o `streak`, e cai ~1,5% de volume por semitom para não ficar mais alto no agudo.
+  - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
+  - Validação: build Debug OK num worktree temporário (HEAD + meus 2 arquivos + o `streak` da Engenharia), já apagado. iPhone 16e, `-autoStart YES -waveTest 11 -forceModifier standard -autoPlay YES` com `-forceKind shielded` e `-forceKind splitter`, ~30 s cada sem crash.
+  - Sem pedido de hook novo.
+
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Som de disparo por família de bola e brilho do disparo em pool (commit `e767126`). Só `Feedback/SoundEngine.swift` e `Scene/GameScene.swift` (`case .ballLaunched`, `muzzleFlash`).
+  - Por quê: o `launch` é o som mais frequente do jogo (1 por bola, ~7/s com `launchInterval` 0,14 e mais com Sobrecarga) e ainda era o bipe original: um seno puro subindo de 900 a 1400 Hz, igual para toda bola. Era o som mais repetitivo da mixagem.
+  - `launch` refeito: um "thup" pneumático comum (sopro de ar filtrado + corpo caindo ~7 semitons a partir de E4) com uma cor por família de bola, lida de `BallType.gearSlot`: Núcleo Estelar (básica, vapor, elástica) toque limpo com o antigo E5→B5 bem por baixo; Pods de Ombro (fogo, explosiva, napalm, mina, supernova) "fwump" mais escuro com brasas; Coroa de Íons (raio, geleira, prisma, laser) arco elétrico curto; Halo do Reator (gelo, plasma, magnética, criogênico) ping vítreo E6/B5; Capa do Vazio (fantasma, vampiro, espectro, gravidade) "whoo" oco B4→E4 com batimento lento; Órbita de Plasma (veneno, tóxica, praga) "bloop" E4→E5. 2 timbres por família sorteados a cada disparo, mais o jitter de pitch/volume, `minInterval` 0,06 s e 3 vozes que já existiam. Nova API: `SoundEngine.playLaunch(_ slot: HeroGearSlot, volume:)`. Constantes em `LaunchMix`.
+  - Mixagem (medida em Python, HP 400 Hz + shelf +4 dB @ 2 kHz, RMS máx. em 50 ms; medidor conferido no tink, −21,6 dB): os 12 buffers ficam exatamente na loudness do bipe antigo (−27,5 dB), no mesmo volume 0,3. O centróide de potência caiu de ~970 Hz para 400–720 Hz, e menos de 3% da energia fica acima de 4 kHz: mais redondo, sem chiado num fluxo de 7/s. 45–70 ms por buffer. `tone` e `noise` ganharam `attack:` opcional (padrão 0,004, os outros sons não mudaram).
+  - Visual: o brilho do disparo (`muzzleFlash`) criava um `SKSpriteNode` novo a cada bola; agora vem de um pool (até 12 guardados). Sem mudança visível.
+  - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
+  - Validação: build Debug OK num worktree temporário (`0d618dc` + meus 2 arquivos). iPhone 16e, `-autoStart YES -waveTest 12 -autoPlay YES -simSpeed 2 -seed 3` com 5 tipos de bola misturados (básica, elástica, fogo, raio, prisma): run até o game over na onda 13 sem crash; screenshot `launch-16e-a.png`. O som não aparece no screenshot: no teste manual, ouvir uma rajada com bolas de famílias diferentes (cada uma com cor própria, mesmo volume) e notar que o fluxo contínuo não fica mais "bipando".
+  - Sem pedido de hook novo.
+
 ## Histórico Curto
 - Arquivo inicializado.
 - 2026-12-16 Engenharia: feedback das bolas vermelhas verificado como resolvido (curva saturada + teto por tela). Sem nova mudança de código neste ciclo.
@@ -244,3 +261,5 @@
 - 2026-12-17 Engenharia: banner "NOVO INIMIGO" na primeira aparição do `shielded` ("ESCUDO EMBAIXO: ACERTE POR CIMA!"), esperando o banner da onda (`af78cf1`). `shieldedBlock` medido em A/B (12 runs completas com `-forceKind shielded`): elite escapa 4,2% com 0,2 e 5,2% com 0,3, abaixo de 10%, então nada mudou. `shieldBypassed` adiado para o próximo ciclo. Build Debug e Release OK; testado no iPhone 16 Pro (12 runs) sem crash.
 - 2026-12-17 Engenharia: hook `GameEvent.shieldBypassed(CGPoint)` no acerto do `shielded` pelo lado aberto, com `case .shieldBypassed: break` na cena (`1e799bd`). `splitter` elite medido (6 runs completas com `-forceKind splitter`): escapa 3,2% (normal 0,6%, filhotes 3,2%), abaixo de 10%, então nada mudou. Build Debug OK; testado no iPhone 16 Pro (6 runs) sem crash.
 - 2026-12-17 Design/Áudio: `shielded` com clank metálico abafado no bloqueio (−22,5 dB, no lugar do tink) e estalo agudo em E no lado aberto (−21,0 dB, cooldown 0,1 s) com flare e anel dourados no topo (`11d7c3a`). Build Debug e Release OK; testado no iPhone 16e sem crash.
+- 2026-12-17 Design/Áudio: `splitter` morto solta 2 jatos lime curtos com 2 "fwips" em E; "▲" dourado nos 3 primeiros acertos pelo lado aberto da run; estalo do lado aberto sobe a escala de E pelo `streak` (`0d618dc`). Build Debug OK; iPhone 16e sem crash.
+- 2026-12-17 Design/Áudio: `launch` (som mais frequente) deixou de ser o bipe senoidal de 900–1400 Hz e virou um "thup" pneumático em E com cor por família de bola (`gearSlot`), 2 timbres cada, na mesma loudness (−27,5 dB) e mais grave; brilho do disparo em pool (`e767126`). Build Debug OK; iPhone 16e (`-waveTest 12 -autoPlay YES`) sem crash.
