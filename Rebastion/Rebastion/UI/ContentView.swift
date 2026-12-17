@@ -201,8 +201,11 @@ struct GameView: View {
                 PauseView(session: session)
                     .transition(.opacity)
             case .gameOver:
-                GameOverView(session: session)
-                    .transition(.opacity)
+                GameOverView(session: session) {
+                    session.engine.returnToMenu()
+                    sheet = .lab
+                }
+                .transition(.opacity)
             default:
                 EmptyView()
             }

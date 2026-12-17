@@ -110,6 +110,14 @@ final class ProfileStore {
         )
     }
 
+    /// Lab upgrades the player can buy right now with the cores they hold.
+    var affordableLabUpgrades: Int {
+        LabUpgrade.allCases.filter { upgrade in
+            let level = labLevel(upgrade)
+            return level < upgrade.maxLevel && profile.cores >= upgrade.cost(forLevel: level)
+        }.count
+    }
+
     @discardableResult
     func purchase(_ upgrade: LabUpgrade) -> Bool {
         let level = labLevel(upgrade)

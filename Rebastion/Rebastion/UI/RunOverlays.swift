@@ -109,6 +109,8 @@ struct FlowLayout: Layout {
 
 struct GameOverView: View {
     let session: GameSession
+    /// Back to the menu with the Lab open, offered when the cores already buy an upgrade.
+    var openLab: () -> Void = {}
 
     @State private var shownCores = 0
 
@@ -120,20 +122,23 @@ struct GameOverView: View {
                 Text("RUN ENCERRADA")
                     .font(.system(size: 30, weight: .black, design: .rounded))
                     .foregroundStyle(GamePalette.coral)
-                if reward?.newBestScore == true {
-                    Text("NOVO RECORDE!")
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(GamePalette.gold, in: Capsule())
-                        .shadow(color: GamePalette.gold, radius: 10)
+                HStack(spacing: 8) {
+                    if reward?.newBestScore == true { RecordChip(title: "NOVO RECORDE!", color: GamePalette.gold) }
+                    if reward?.newBestWave == true { RecordChip(title: "ONDA MÁXIMA!", color: GamePalette.primary) }
                 }
             }
 
-            Text(stats.score, format: .number)
-                .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(.white)
+            VStack(spacing: 2) {
+                Text(stats.score, format: .number)
+                    .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white)
+                // Without a new record, the best run is the target for the next one.
+                if reward != nil, reward?.newBestScore != true {
+                    Text("Recorde: \(session.profile.profile.bestScore.formatted()) · onda \(session.profile.profile.bestWave)")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Grid(horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
@@ -157,6 +162,20 @@ struct GameOverView: View {
             }
 
             VStack(spacing: 10) {
+                let affordable = session.profile.affordableLabUpgrades
+                if reward != nil, affordable > 0 {
+                    Button(action: openLab) {
+                        Label(affordable == 1 ? "1 melhoria disponível no Laboratório" : "\(affordable) melhorias disponíveis no Laboratório",
+                              systemImage: "flask.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(GamePalette.gold)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(GamePalette.gold.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(GamePalette.gold.opacity(0.5), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button("JOGAR DE NOVO") { session.restart() }
                     .buttonStyle(PrimaryButtonStyle())
                 Button("Menu") { session.engine.returnToMenu() }
@@ -171,6 +190,21 @@ struct GameOverView: View {
                 shownCores = stats.coresEarned
             }
         }
+    }
+}
+
+private struct RecordChip: View {
+    let title: String
+    let color: Color
+
+    var body: some View {
+        Text(title)
+            .font(.headline.weight(.black))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(color, in: Capsule())
+            .shadow(color: color, radius: 10)
     }
 }
 
