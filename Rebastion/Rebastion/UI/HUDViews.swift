@@ -407,6 +407,28 @@ struct UltimateReadyHint: View {
     }
 }
 
+/// First run only: enemies are in view but out of the auto-aim lane and the player hasn't
+/// touched the arena yet. Gone for good on the first drag or tap.
+struct MoveHint: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "hand.draw.fill")
+            Text("ARRASTE PARA MOVER · TOQUE PARA MIRAR")
+        }
+        .font(.system(size: 12, weight: .black))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(GamePalette.ink.opacity(0.85), in: Capsule())
+        .overlay(Capsule().stroke(GamePalette.primary, lineWidth: 1.5))
+        .foregroundStyle(GamePalette.primary)
+        .shadow(color: GamePalette.primary.opacity(0.6), radius: 8)
+        .phaseAnimator([1.0, 1.06]) { content, scale in
+            content.scaleEffect(scale)
+        } animation: { _ in .easeInOut(duration: 0.5) }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Red pulsing edges over the arena when the player is down to their last life.
 struct LastLifeVignette: View {
     var body: some View {

@@ -136,6 +136,13 @@ struct GameView: View {
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
+                if engine.showsMoveHint, !engine.canPulse {
+                    MoveHint()
+                        .padding(.bottom, 124)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
+                        .transition(.scale(scale: 0.5, anchor: .bottom).combined(with: .opacity))
+                }
                 if engine.canPulse, engine.config.coachUltimate {
                     UltimateReadyHint(kind: engine.config.ultimate)
                         .padding(.bottom, 124)
@@ -165,6 +172,7 @@ struct GameView: View {
                 .settlesHidden(!showsMenu)
             }
             .animation(.spring(duration: 0.35, bounce: 0.4), value: engine.canPulse)
+            .animation(.spring(duration: 0.35, bounce: 0.4), value: engine.showsMoveHint)
             .animation(.easeInOut(duration: 0.3), value: engine.lives == 1)
             .clipped()
             ZStack {

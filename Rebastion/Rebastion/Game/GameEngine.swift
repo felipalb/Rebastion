@@ -380,6 +380,11 @@ final class GameEngine {
     private(set) var config = RunConfig()
     /// Times the player free-aimed this run. The boss aim tip watches it to know it was learned.
     private(set) var manualAimCount = 0
+    /// First run only: enemies are on screen but none in the auto-aim lane, and the player has
+    /// not dragged or tapped yet. The HUD spells out "drag to move, tap to aim".
+    private(set) var showsMoveHint = false
+    @ObservationIgnored private var playerSteered = false
+    @ObservationIgnored private var laneEmptyTime = 0.0
     /// The evolved Seraph swaps the hero's left and right while it lives.
     private(set) var controlsInverted = false
     /// The evolved Mecha jams the reactor: the ultimate gains no charge while it lives.
@@ -696,6 +701,9 @@ final class GameEngine {
         manualTargetID = nil
         manualAimPoint = nil
         manualAimCount = 0
+        showsMoveHint = false
+        playerSteered = false
+        laneEmptyTime = 0
         levelUpBeat = nil
         syncRoster()
         phase = .playing
@@ -777,6 +785,7 @@ final class GameEngine {
 
     func beginDrag(at x: CGFloat) {
         guard phase == .playing || phase == .menu else { return }
+        if phase == .playing { markSteered() }
         dragAnchor = (x, heroTargetX)
         lastTouchX = x
     }
@@ -800,6 +809,7 @@ final class GameEngine {
     /// focus again hands control back to auto-aim.
     func selectTarget(at point: CGPoint) {
         guard phase == .playing else { return }
+        markSteered()
         let hit = enemies
             .filter { $0.position.y + $0.radius > 0 && $0.position.y < heroY }
             .map { (enemy: $0, distance: hypot($0.position.x - point.x, $0.position.y - point.y)) }
@@ -829,6 +839,20 @@ final class GameEngine {
         manualAimPoint = aim
         manualAimCount += 1
         events.append(.aimPointSet(aim))
+    }
+
+    private func markSteered() {
+        playerSteered = true
+        if showsMoveHint { showsMoveHint = false }
+    }
+
+    /// Times how long the auto-aim has had nothing to shoot while enemies are in view, and
+    /// raises the first-run move hint after a moment of that.
+    private func updateMoveHint(_ dt: Double, laneEmpty: Bool) {
+        guard config.coachUltimate, !playerSteered else { return }
+        laneEmptyTime = laneEmpty ? laneEmptyTime + dt : 0
+        let show = laneEmptyTime > 1.5
+        if show != showsMoveHint { showsMoveHint = show }
     }
 
     private func releaseAimPoint() {
@@ -2346,7 +2370,9 @@ final class GameEngine {
         let manual = manualTargetID.flatMap { id in visible.first { $0.id == id } }
         if manual == nil { manualTargetID = nil }
         // Auto-aim only covers the hero's own lane: to hit the rest, move or tap.
-        guard let target = manual ?? visible.filter(isInLane).max(by: { $0.position.y < $1.position.y }) else {
+        let target = manual ?? visible.filter(isInLane).max(by: { $0.position.y < $1.position.y })
+        updateMoveHint(dt, laneEmpty: target == nil && !visible.isEmpty)
+        guard let target else {
             aimTargetID = nil
             aimAngle = -.pi / 2
             guard launchTimer <= 0, !ammo.isEmpty, !visible.isEmpty else { return }

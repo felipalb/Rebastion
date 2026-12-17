@@ -219,7 +219,8 @@ struct RunConfig: Equatable {
     var ultimate: UltimateKind = .pulse
     var lab: [LabUpgrade: Int] = [:]
     var seed: UInt64 = UInt64.random(in: 1...UInt64.max)
-    /// First run ever: spell out how to fire the ultimate. Later runs rely on the hero's aura alone.
+    /// First run ever: spell out how to move, aim and fire the ultimate. Later runs rely on the
+    /// hero's aura alone.
     var coachUltimate = false
 
     func labLevel(_ upgrade: LabUpgrade) -> Int { lab[upgrade] ?? 0 }
