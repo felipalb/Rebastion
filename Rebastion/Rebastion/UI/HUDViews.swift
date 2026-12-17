@@ -233,7 +233,9 @@ struct BannerView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .shadow(color: color.opacity(0.9), radius: 12)
-            if let subtitle = banner.subtitle {
+            if let modifier {
+                WaveModifierLine(modifier: modifier)
+            } else if let subtitle = banner.subtitle {
                 Text(subtitle)
                     .font(.headline.weight(.heavy))
                     .foregroundStyle(.white)
@@ -244,6 +246,155 @@ struct BannerView: View {
         .padding(.horizontal, 16)
         .padding(.top, 22)
         .multilineTextAlignment(.center)
+    }
+
+    /// A wave banner's subtitle is the modifier's name ("FRENESI"); it gets a badge and a hint.
+    private var modifier: WaveModifier? {
+        banner.style == .wave ? WaveModifier(bannerSubtitle: banner.subtitle) : nil
+    }
+}
+
+// MARK: - Wave modifier on the banner
+
+/// How a wave modifier reads on the banner: a two-to-three word hint and a wordless badge.
+/// Presentation only: the rules live in `GameEngine` (`descentSpeed`, `healthScale`, spawn).
+extension WaveModifier {
+    /// The modifier whose `title` the engine put in a wave banner's subtitle; nil for plain waves.
+    init?(bannerSubtitle: String?) {
+        guard let match = Self.allCases.first(where: { $0 != .standard && $0.title == bannerSubtitle }) else { return nil }
+        self = match
+    }
+
+    var bannerHint: String {
+        switch self {
+        case .standard: ""
+        case .frenzy: "rápidos e frágeis"
+        case .armored: "duros e lentos"
+        case .swarm: "muitos e sem trégua"
+        }
+    }
+
+    var bannerTint: Color {
+        switch self {
+        case .standard: GamePalette.primary
+        case .frenzy: GamePalette.coral
+        case .armored: Color(red: 0.66, green: 0.76, blue: 0.95)
+        case .swarm: GamePalette.lime
+        }
+    }
+}
+
+/// Badge, then the modifier's name over its hint. The badge pops in a beat after the title.
+private struct WaveModifierLine: View {
+    let modifier: WaveModifier
+    @State private var shown = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            WaveModifierBadge(modifier: modifier)
+                .scaleEffect(shown ? 1 : 0.2)
+                .rotationEffect(.degrees(shown ? 0 : -40))
+                .opacity(shown ? 1 : 0)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(modifier.title)
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(modifier.bannerTint)
+                    .shadow(color: modifier.bannerTint.opacity(0.7), radius: 6)
+                Text(modifier.bannerHint)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .opacity(shown ? 1 : 0)
+                    .offset(x: shown ? 0 : -8)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .multilineTextAlignment(.leading)
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(modifier.title.capitalized): \(modifier.bannerHint)")
+        .onAppear {
+            withAnimation(.spring(duration: 0.4, bounce: 0.5).delay(0.12)) { shown = true }
+        }
+    }
+}
+
+/// Wordless sign of the modifier, drawn with the enemies' own art: a Runner with speed streaks
+/// (frenzy), a Tank behind a shield (armored), a pack of three Grunts (swarm).
+private struct WaveModifierBadge: View {
+    let modifier: WaveModifier
+    private static let side: CGFloat = 46
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(modifier.bannerTint.opacity(0.18))
+            Circle()
+                .strokeBorder(modifier.bannerTint, lineWidth: 2)
+                .shadow(color: modifier.bannerTint.opacity(0.8), radius: 6)
+            art
+        }
+        .frame(width: Self.side, height: Self.side)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var art: some View {
+        switch modifier {
+        case .frenzy:
+            ZStack {
+                // Streaks trail to the left and flicker, the Runner jitters forward.
+                VStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Capsule()
+                            .fill(modifier.bannerTint)
+                            .frame(width: i == 1 ? 14 : 9, height: 2.5)
+                    }
+                }
+                .offset(x: -13)
+                .phaseAnimator([0.35, 1.0]) { content, a in
+                    content.opacity(a)
+                } animation: { _ in .linear(duration: 0.09) }
+                sprite("SpriteRunner_Move_01", side: 44)
+                    .offset(x: 3)
+                    .phaseAnimator([0.0, 2.5]) { content, dx in
+                        content.offset(x: dx)
+                    } animation: { _ in .easeInOut(duration: 0.08) }
+            }
+        case .armored:
+            ZStack(alignment: .bottomTrailing) {
+                // Heavy, slow bob; the shield is the armor.
+                sprite("SpriteTank_Move_01", side: 50)
+                    .phaseAnimator([0.0, 1.5]) { content, dy in
+                        content.offset(y: dy)
+                    } animation: { _ in .easeInOut(duration: 0.55) }
+                Image(systemName: "shield.fill")
+                    .font(.system(size: 15, weight: .black))
+                    .foregroundStyle(modifier.bannerTint)
+                    .shadow(color: .black.opacity(0.8), radius: 1.5)
+                    .offset(x: -3, y: -4)
+            }
+            .frame(width: Self.side, height: Self.side)
+        case .swarm:
+            ZStack {
+                ForEach(0..<3, id: \.self) { i in
+                    let spot: [CGSize] = [CGSize(width: -9, height: 6), CGSize(width: 9, height: 6), CGSize(width: 0, height: -7)]
+                    sprite("SpriteGrunt_Move_01", side: 32)
+                        .offset(spot[i])
+                        .phaseAnimator([0.0, -2.0]) { content, dy in
+                            content.offset(y: dy)
+                        } animation: { _ in .easeInOut(duration: 0.22 + 0.05 * Double(i)) }
+                }
+            }
+        case .standard:
+            EmptyView()
+        }
+    }
+
+    private func sprite(_ name: String, side: CGFloat) -> some View {
+        Image(name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: side, height: side)
     }
 }
 
