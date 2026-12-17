@@ -50,7 +50,23 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield: true
+            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion: true
+            default: false
+            }
+        }
+
+        /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
+        var isDuckable: Bool {
+            switch self {
+            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion: true
+            default: false
+            }
+        }
+
+        /// Big moments that briefly lower the frequent combat sounds, so they read clearly.
+        var ducksOthers: Bool {
+            switch self {
+            case .bossAlarm, .bossDown, .gameOver: true
             default: false
             }
         }
@@ -99,7 +115,7 @@ final class SoundEngine {
 
     /// Note frequencies (Hz) for the run cues, all in the home key (E major; game over in E minor).
     fileprivate enum Note {
-        static let e1 = 41.2, e3 = 164.81, ds4 = 311.13, e4 = 329.63, f4 = 349.23, fs4 = 369.99, g4 = 392.0
+        static let e1 = 41.2, b2 = 123.47, e3 = 164.81, b3 = 246.94, ds4 = 311.13, e4 = 329.63, f4 = 349.23, fs4 = 369.99, g4 = 392.0
         static let gs4 = 415.3, a4 = 440.0, as4 = 466.16, b4 = 493.88, c5 = 523.25, ds5 = 622.25, e5 = 659.26
         static let fs5 = 739.99, gs5 = 830.61, b5 = 987.77, ds6 = 1244.51, e6 = 1318.51, b6 = 1975.53, ds7 = 2489.02
     }
@@ -122,6 +138,10 @@ final class SoundEngine {
         static let shieldPeaks: [Float] = [0.459, 0.348]
         static let freezePeak: Float = 0.162 // −24.6 dB
         static let gameOverPeak: Float = 0.438 // −19.3 dB
+        /// Blast, one per timbre ("boom", "crunch", "whump"): −16.7 dB each, the old blast's
+        /// level (which clipped at 1.0 inside `mix`; the new mixes never do).
+        static let explosionPeaks: [Float] = [0.693, 0.635, 0.695]
+        static let pulsePeak: Float = 0.834 // −19.1 dB
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -173,6 +193,11 @@ final class SoundEngine {
     /// Which sound each voice is playing and when it ends, for voice caps and voice stealing.
     private var voiceSound: [Sound?] = []
     private var voiceEnds: [CFTimeInterval] = []
+    /// Each voice's level before ducking (play volume × wobble), so a duck can be undone exactly.
+    private var voiceBaseVolume: [Float] = []
+    /// When the current duck began (`-infinity` = none) and the duck gain last written to voices.
+    private var duckStart: CFTimeInterval = -.infinity
+    private var appliedDuck: Float = 1
     /// Every effect sums into this bus, then through a peak limiter, so stacked hits never clip.
     private let sfxBus = AVAudioMixerNode()
     private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
@@ -219,6 +244,7 @@ final class SoundEngine {
         }
         voiceSound = Array(repeating: nil, count: Self.voiceCount)
         voiceEnds = Array(repeating: 0, count: Self.voiceCount)
+        voiceBaseVolume = Array(repeating: 1, count: Self.voiceCount)
         engine.mainMixerNode.outputVolume = 0.8
         buildBuffers()
         sizzleCalm = LoopVoice(chunks: chunked(sizzle(seed: 0x51A7, crackleRate: 34, brightness: 0.55, peak: Mix.sizzleCalmPeak)))
@@ -261,11 +287,13 @@ final class SoundEngine {
         let buffer = variants[index]
         let jitter = sound.pitchJitter
         let rate = max(0.25, min(4, pitch * (1 + Float.random(in: -jitter...jitter))))
+        if sound.ducksOthers { startDuck(at: now) }
         let voice = pickVoice(for: sound, now: now)
         let player = players[voice]
         pitchUnits[voice].rate = rate
         // Frequent sounds also wobble a little in level; the ear reads that as "alive".
-        player.volume = volume * (jitter > 0 ? Float.random(in: 0.9...1) : 1)
+        voiceBaseVolume[voice] = volume * (jitter > 0 ? Float.random(in: 0.9...1) : 1)
+        player.volume = voiceBaseVolume[voice] * (sound.isDuckable ? duckGain(at: now) : 1)
         player.scheduleBuffer(buffer, at: nil, options: .interrupts)
         if !player.isPlaying { player.play() }
         voiceSound[voice] = sound
@@ -293,6 +321,44 @@ final class SoundEngine {
         static let sizzleRelease: Double = 0.18
         /// Audio kept queued ahead of the playhead (frames at 44.1 kHz ≈ 0.19 s).
         static let sizzleLead: AVAudioFramePosition = 8_192
+        /// Ducking under a big cue: −3.5 dB, faded in over `duckAttack`, held until `duckHold`
+        /// (from the cue's start), then faded back over `duckRelease`. Fades are linear in dB
+        /// and stepped every frame (≤ 0.75 dB per step at 60 fps), so they never click.
+        static let duckFloor: Float = 0.668
+        static let duckAttack: Double = 0.08
+        static let duckHold: Double = 0.6
+        static let duckRelease: Double = 0.3
+    }
+
+    /// How far down the duck is `now`: 0 = untouched, 1 = at `duckFloor`.
+    private func duckDepth(at now: CFTimeInterval) -> Double {
+        let t = now - duckStart
+        if t < 0 { return 0 }
+        if t < Mix.duckAttack { return t / Mix.duckAttack }
+        if t < Mix.duckHold { return 1 }
+        return max(0, 1 - (t - Mix.duckHold) / Mix.duckRelease)
+    }
+
+    private func duckGain(at now: CFTimeInterval) -> Float {
+        pow(Mix.duckFloor, Float(duckDepth(at: now)))
+    }
+
+    /// A new big cue restarts the hold from the depth already reached, so back-to-back cues
+    /// (phase change right after the alarm) keep the mix down without a jump up and back.
+    private func startDuck(at now: CFTimeInterval) {
+        duckStart = now - Mix.duckAttack * duckDepth(at: now)
+    }
+
+    /// Re-levels the duckable voices still sounding. Time-based and driven by the per-frame
+    /// `updateSizzle`, so there is no timer to outlive anything: once the duck is over the gain
+    /// is back at 1 and this does nothing, and every new play sets its own level anyway.
+    private func applyDuck(at now: CFTimeInterval) {
+        let gain = duckGain(at: now)
+        guard gain != appliedDuck else { return }
+        appliedDuck = gain
+        for voice in players.indices where voiceEnds[voice] > now && voiceSound[voice]?.isDuckable == true {
+            players[voice].volume = voiceBaseVolume[voice] * gain
+        }
     }
 
     /// Call every frame. `hotBalls` = heated balls falling toward the hero (0 silences it);
@@ -300,6 +366,7 @@ final class SoundEngine {
     /// crackling layer takes over and the hiss grows.
     func updateSizzle(hotBalls: Int, nearness: Float) {
         let now = CACurrentMediaTime()
+        applyDuck(at: now)
         let dt = min(0.05, max(0, now - sizzleLastUpdate))
         sizzleLastUpdate = now
         let active = isEnabled && hotBalls > 0
@@ -423,7 +490,18 @@ final class SoundEngine {
             chimes(levelNotes, step: 0.07, tail: 0.3, partials: ChainMusic.chime, lastRing: 1.7),
             partialTone(0.6, f: ChainMusic.home / 2, partials: [(1, 1, 0), (2, 0.3, 0.1)], gain: 0.16, attack: 0.02),
         ]), peak: 0.368)]
-        buffers[.pulse] = [mix([tone(0.6, from: 110, to: 900, wave: .sine, gain: 0.4), noise(0.5, gain: 0.3, cutoff: 0.12)])]
+        // Ultimate pulse: the blast's crack and E3 thump, then an E power-fifth sweeping up three
+        // octaves (E3 → E6 with B on top) over a rising whoosh as the ring flies out, and an E
+        // chord in soft bells struck inside the blast. The blast's big, tuned sibling.
+        buffers[.pulse] = [normalized(mix([
+            noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0x9E15),
+            tone(0.4, from: Note.e3, to: 55, wave: .sine, gain: 0.2),
+            tone(0.6, from: Note.e3, to: Note.e6, wave: .sine, gain: 0.12),
+            tone(0.6, from: Note.b3, to: Note.b6, wave: .sine, gain: 0.048),
+            sweptNoise(0.5, from: 0.05, to: 0.6, gain: 0.12),
+            strikes([(0.03, Note.e4, 0.08, 0.5), (0.04, Note.b4, 0.065, 0.5), (0.05, Note.e5, 0.05, 0.55)],
+                    partials: ChainMusic.chime),
+        ]), peak: CueMix.pulsePeak)]
         // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
         // range (where phone speakers live). No square wave, so it hurts without grating.
         buffers[.hurt] = [1.0, 0.89].map { m in
@@ -434,7 +512,27 @@ final class SoundEngine {
                 noise(0.13, gain: 0.42, cutoff: 0.32),
             ]), peak: 0.5)
         }
-        buffers[.explosion] = [mix([noise(0.42, gain: 0.5, cutoff: 0.08), tone(0.35, from: 100, to: 40, wave: .sine, gain: 0.5)])]
+        // Blast (Supernova, Mine, bombs): frequent, so three timbres drawn per play, each a crack,
+        // a body thump tuned to the home key falling away, a mid "punch" a phone speaker can
+        // carry, debris noise whose filter closes (bright → dark rumble) and a few embers.
+        // "boom" (E3 thump), "crunch" (B3, shorter, gritty), "whump" (E3 → E1, darker, airy).
+        buffers[.explosion] = zip([
+            mix([noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0xB10A),
+                 tone(0.32, from: Note.e3, to: 55, wave: .sine, gain: 0.22),
+                 tone(0.12, from: Note.e4, to: Note.e4 / 2, wave: .triangle, gain: 0.056),
+                 blast(0.42, from: 0.35, to: 0.03, gain: 0.2, seed: 0xB10B),
+                 crackles(0.3, rate: 90, seed: 0xB10C, gain: 0.12)]),
+            mix([noise(0.008, gain: 0.3, cutoff: 0.95, seed: 0xB20A),
+                 tone(0.24, from: Note.b3, to: Note.b2 / 2, wave: .sine, gain: 0.2),
+                 tone(0.09, from: Note.b4, to: Note.b4 / 2, wave: .triangle, gain: 0.056),
+                 blast(0.34, from: 0.55, to: 0.05, gain: 0.18, seed: 0xB20B),
+                 crackles(0.26, rate: 240, seed: 0xB20C, gain: 0.16)]),
+            mix([noise(0.005, gain: 0.15, cutoff: 0.6, seed: 0xB30A),
+                 tone(0.4, from: Note.e3, to: Note.e1, wave: .sine, gain: 0.24),
+                 tone(0.14, from: Note.b3, to: Note.e3, wave: .triangle, gain: 0.056),
+                 blast(0.46, from: 0.22, to: 0.02, gain: 0.22, seed: 0xB30B),
+                 crackles(0.36, rate: 45, seed: 0xB30C, gain: 0.12)]),
+        ], CueMix.explosionPeaks).map { normalized($0, peak: $1) }
         // Chain lightning: three soft electric crackles (no square wave), one drawn per play.
         // A sine arc leaping between pitches with a flickering level, over sparse spark clicks:
         // "snap" (short, bright), "buzz" (lower, with a thin upper arc), "fizz" (high, with hiss).
@@ -737,6 +835,24 @@ final class SoundEngine {
         let loudest = input.map(abs).max() ?? 0
         guard loudest > 0 else { return buffer }
         return makeBuffer(input.map { $0 * peak / loudest })
+    }
+
+    /// Blast debris: noise whose low-pass closes from `c0` to `c1` (exponential glide) under a
+    /// percussive envelope, so a blast starts bright and rolls off into a dark rumble.
+    private func blast(_ duration: Double, from c0: Double, to c1: Double, gain: Double, seed start: UInt32) -> AVAudioPCMBuffer {
+        let count = Int(duration * sampleRate)
+        var out = [Float](repeating: 0, count: count)
+        var last = 0.0
+        var seed = start
+        for i in 0..<count {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let white = Double(seed) / Double(UInt32.max) * 2 - 1
+            let t = Double(i) / sampleRate
+            let cutoff = c0 * pow(c1 / c0, t / duration)
+            last += cutoff * (white - last)
+            out[i] = Float(last * envelope(t, duration, attack: 0.002) * gain / max(0.3, sqrt(cutoff)))
+        }
+        return makeBuffer(out)
     }
 
     /// Noise whose low-pass opens up over time (a "whoosh" of flame catching).
