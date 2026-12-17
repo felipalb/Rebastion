@@ -2688,7 +2688,7 @@ final class GameEngine {
 
     private func ricochet(_ ball: inout Ball) {
         ball.wallBounces += 1
-        events.append(.wallBounce(ball.position))
+        events.append(.wallBounce(ball.position, bounces: ball.wallBounces))
         let traits = ball.type.traits(level: ballLevels[ball.type] ?? 1)
         if mods.sharpCrit > 0 { ball.sharpStacks = min(8, ball.sharpStacks + 1) }
         // Elástico shrinks back on a wall.

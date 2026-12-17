@@ -4,7 +4,9 @@ import CoreGraphics
 /// the scene drains the queue every frame and turns them into particles, sound and haptics.
 enum GameEvent {
     case ballLaunched(type: BallType, origin: CGPoint, angle: CGFloat)
-    case wallBounce(CGPoint)
+    /// `bounces` = wall/ceiling ricochets of this ball in its current flight, counting this one
+    /// (1 = first). It's `Ball.wallBounces`, the count Tiro de Tabela (`bankShot`) scales on, up to 5.
+    case wallBounce(CGPoint, bounces: Int)
     /// `combo` is the kill chain running when the hit lands (0 = no chain), captured per hit
     /// like `enemyKilled.combo`, so the scene never reads `engine.combo` while draining.
     case hit(enemyID: Int, position: CGPoint, damage: Double, critical: Bool, type: BallType, combo: Int)

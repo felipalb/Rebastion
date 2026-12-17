@@ -2215,7 +2215,7 @@ final class GameScene: SKScene {
                 heroDidShoot(color: type.uiColor)
                 // The shared "thup" coloured by the ball's family, so a mixed volley reads by ear.
                 sound.playLaunch(type.gearSlot, volume: 0.3)
-            case let .wallBounce(position):
+            case let .wallBounce(position, _):
                 wallImpact(at: position)
                 // Side walls knock a "tok" that climbs with the impact height; the ceiling has its
                 // own brighter "tonk", so a bank shot reads apart by ear.
