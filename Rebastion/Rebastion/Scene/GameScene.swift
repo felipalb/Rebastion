@@ -910,8 +910,14 @@ final class GameScene: SKScene {
                 // Engine angles grow clockwise on screen (y-down); the scene's grow counter-clockwise.
                 node.zRotation = -CGFloat(enemy.shieldAngle)
             case .regen:
-                node.setScale(1 + 0.08 * CGFloat(sin(powerClock * 5)))
-                node.alpha = enemy.health < enemy.maxHealth ? 0.9 : 0.45
+                // Pulses only while the heal runs; every hit pauses it, and the ring goes dim.
+                if enemy.isRegenerating {
+                    node.setScale(1 + 0.08 * CGFloat(sin(powerClock * 5)))
+                    node.alpha = 0.9
+                } else {
+                    node.setScale(1)
+                    node.alpha = enemy.health < enemy.maxHealth ? 0.25 : 0.45
+                }
             case .reflect:
                 node.alpha = enemy.reflectReady ? CGFloat(0.75 + 0.25 * sin(powerClock * 7)) : max(0, node.alpha - 0.08)
             }
@@ -920,6 +926,19 @@ final class GameScene: SKScene {
             affixNodes[id] = nil
             node.removeFromParent()
         }
+    }
+
+    /// The shielded enemy whose guard absorbed a hit. The engine reports the bottom of the
+    /// enemy (`position.y + radius`, engine space), so the nearest shielded one is the match.
+    private func shieldedEnemyNode(blockingAt position: CGPoint) -> EnemyNode? {
+        var best: (id: Int, distance: CGFloat)?
+        for enemy in engine.enemies where enemy.shieldFacing != nil && enemy.isAlive {
+            let dx = enemy.position.x - position.x
+            let dy = enemy.position.y + enemy.radius - position.y
+            let distance = dx * dx + dy * dy
+            if distance < (best?.distance ?? enemy.radius * enemy.radius) { best = (enemy.id, distance) }
+        }
+        return best.flatMap { enemyNodes[$0.id] }
     }
 
     private func makeAffixNode(_ affix: EliteAffix, radius: CGFloat, id: Int) -> SKShapeNode {
@@ -2152,6 +2171,7 @@ final class GameScene: SKScene {
                 damageLabel(damage, at: point(position), color: type.uiColor, critical: false, small: true)
             case let .shieldBlock(position):
                 burst(at: point(position), color: Neon.cyan, count: 6, speed: 140, lifetime: 0.2, scale: 0.3)
+                shieldedEnemyNode(blockingAt: position)?.shieldBlocked()
                 sound.play(.shield, volume: 0.6)
             case let .chain(from, to, type):
                 lightning(from: point(from), to: point(to), color: type.uiColor)

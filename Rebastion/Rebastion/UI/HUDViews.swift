@@ -248,9 +248,10 @@ struct BannerView: View {
         .multilineTextAlignment(.center)
     }
 
-    /// A wave banner's subtitle is the modifier's name ("FRENESI"); it gets a badge and a hint.
+    /// A wave with a modifier ("FRENESI") gets a badge and a hint; the engine fills `Banner.modifier`.
     private var modifier: WaveModifier? {
-        banner.style == .wave ? WaveModifier(bannerSubtitle: banner.subtitle) : nil
+        guard banner.style == .wave, let modifier = banner.modifier, modifier != .standard else { return nil }
+        return modifier
     }
 }
 
@@ -259,12 +260,6 @@ struct BannerView: View {
 /// How a wave modifier reads on the banner: a two-to-three word hint and a wordless badge.
 /// Presentation only: the rules live in `GameEngine` (`descentSpeed`, `healthScale`, spawn).
 extension WaveModifier {
-    /// The modifier whose `title` the engine put in a wave banner's subtitle; nil for plain waves.
-    init?(bannerSubtitle: String?) {
-        guard let match = Self.allCases.first(where: { $0 != .standard && $0.title == bannerSubtitle }) else { return nil }
-        self = match
-    }
-
     var bannerHint: String {
         switch self {
         case .standard: ""

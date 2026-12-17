@@ -41,7 +41,12 @@ final class EnemyNode: SKNode {
     private let accent: UIColor
     private let radius: CGFloat
     private var aura: SKSpriteNode?
+    /// Shielded enemy's guard, built once per node and reused for every blocked hit.
+    private var shieldPivot: SKNode?
     private var shield: SKShapeNode?
+    private var shieldPlate: SKShapeNode?
+    private var shieldFacing: CGFloat = 0
+    private var shieldFlash: Double = 0
     private var hydraRig: HydraRig?
     private var hydraForm: HydraState.Form = .joined
     private var chargeStage: BossCharge.Stage?
@@ -119,15 +124,39 @@ final class EnemyNode: SKNode {
         body.addChild(sprite)
         sprite.addChild(flashSprite)
 
-        if enemy.kind == .shielded {
-            let path = UIBezierPath(arcCenter: .zero, radius: enemy.radius + 6, startAngle: .pi * 1.15, endAngle: .pi * 1.85, clockwise: true)
-            let shield = SKShapeNode(path: path.cgPath)
-            shield.strokeColor = UIColor(red: 0.45, green: 0.75, blue: 1, alpha: 1)
-            shield.lineWidth = 4
-            shield.glowWidth = 3
+        if let facing = enemy.shieldFacing {
+            // Drawn pointing along +x, then turned to the protected side. Engine angles grow
+            // clockwise on screen (y-down), so the scene angle is the negative one.
+            shieldFacing = -CGFloat(facing)
+            let span = ShieldGuard.halfSpan
+            let outer = enemy.radius + ShieldGuard.outerInset
+            let inner = enemy.radius + ShieldGuard.innerInset
+            let pivot = SKNode()
+            pivot.zRotation = shieldFacing
+            pivot.zPosition = 0.6
+            // Solid plate: a crescent between two radii, so the closed side reads as a wall.
+            let plate = CGMutablePath()
+            plate.addArc(center: .zero, radius: outer, startAngle: -span, endAngle: span, clockwise: false)
+            plate.addArc(center: .zero, radius: inner, startAngle: span, endAngle: -span, clockwise: true)
+            plate.closeSubpath()
+            let plateNode = SKShapeNode(path: plate)
+            plateNode.fillColor = ShieldGuard.color
+            plateNode.strokeColor = .clear
+            plateNode.alpha = ShieldGuard.plateAlpha
+            plateNode.blendMode = .add
+            pivot.addChild(plateNode)
+            let rim = CGMutablePath()
+            rim.addArc(center: .zero, radius: outer, startAngle: -span, endAngle: span, clockwise: false)
+            let shield = SKShapeNode(path: rim)
+            shield.strokeColor = ShieldGuard.color
+            shield.lineWidth = ShieldGuard.lineWidth
+            shield.glowWidth = ShieldGuard.glowWidth
             shield.lineCap = .round
-            body.addChild(shield)
+            pivot.addChild(shield)
+            body.addChild(pivot)
+            shieldPivot = pivot
             self.shield = shield
+            shieldPlate = plateNode
         }
 
         // Everyone drops in with a dash; the boss keeps dashing until it reaches its post.
@@ -168,6 +197,31 @@ final class EnemyNode: SKNode {
         updateState(enemy, dt: dt, lineY: lineY)
         updateBody(enemy, dt: dt)
         updateTint(enemy, dt: dt)
+        updateShield(dt)
+    }
+
+    /// A hit was absorbed by the guard: the arc flashes white and pops out for a moment.
+    func shieldBlocked() {
+        guard shieldPivot != nil, !isDying else { return }
+        shieldFlash = ShieldGuard.flashTime
+    }
+
+    /// Keeps the guard on the protected side (the body tilts and banks) and plays the flash.
+    /// Driven by `dt`, no actions: a blocked hit costs no allocation.
+    private func updateShield(_ dt: Double) {
+        guard let pivot = shieldPivot, let shield, let plate = shieldPlate else { return }
+        pivot.zRotation = shieldFacing - body.zRotation
+        guard shieldFlash > 0 || pivot.xScale != 1 else { return }
+        shieldFlash = max(0, shieldFlash - dt)
+        let t = CGFloat(shieldFlash / ShieldGuard.flashTime)
+        let k = t * t   // fast attack (it starts at full), soft ease-out tail
+        shield.strokeColor = ShieldGuard.color.mixed(with: .white, by: k)
+        shield.lineWidth = ShieldGuard.lineWidth + 2 * k
+        shield.glowWidth = ShieldGuard.glowWidth + 5 * k
+        plate.alpha = ShieldGuard.plateAlpha + (ShieldGuard.plateFlashAlpha - ShieldGuard.plateAlpha) * k
+        // Pops outward along the facing (xScale is the radial axis before the turn).
+        pivot.xScale = 1 + ShieldGuard.pop * k
+        pivot.yScale = 1 + ShieldGuard.pop * 0.5 * k
     }
 
     /// Called for every hit. `direction` points from the impact towards the enemy (scene space, normalized).
@@ -1175,5 +1229,33 @@ final class BallNode: SKNode {
     /// Impact squash (flattens along the travel direction, then springs back).
     func squash() {
         squashTime = 0
+    }
+}
+
+/// Look and timing of the shielded enemy's guard arc (presentation only; the rule is in
+/// `GameEngine`: hits from below the centre while the ball rises deal `shieldedBlock`).
+private enum ShieldGuard {
+    static let color = UIColor(red: 0.45, green: 0.75, blue: 1, alpha: 1)
+    /// Half the arc's opening, in radians (about 130 degrees in total).
+    static let halfSpan: CGFloat = .pi * 0.36
+    static let outerInset: CGFloat = 7
+    static let innerInset: CGFloat = 1
+    static let lineWidth: CGFloat = 4
+    static let glowWidth: CGFloat = 3
+    static let plateAlpha: CGFloat = 0.2
+    static let plateFlashAlpha: CGFloat = 0.65
+    static let flashTime: Double = 0.2
+    static let pop: CGFloat = 0.22
+}
+
+private extension UIColor {
+    /// Linear mix in RGB; `amount` 0 keeps self, 1 gives `other`.
+    func mixed(with other: UIColor, by amount: CGFloat) -> UIColor {
+        var (r1, g1, b1, a1): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        var (r2, g2, b2, a2): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        let t = min(1, max(0, amount))
+        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: a1 + (a2 - a1) * t)
     }
 }
