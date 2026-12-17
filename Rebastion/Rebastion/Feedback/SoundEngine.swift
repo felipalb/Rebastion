@@ -38,6 +38,15 @@ final class SoundEngine {
         /// raw value: wooden B5–E6 tock, glassy E5–B5–E6 roll, E major bells over an E4 glow,
         /// and the bells with a detuned shimmer and a B6 glint for fusions).
         case upgradePick
+        /// Game-over score count, one tick per step of the E minor pentatonic (variant = step,
+        /// E5 G5 A5 B5 D6 E6), so the tally climbs inside the game-over chord still ringing.
+        case tally
+        /// The score count landing on the final number: a soft clack and a glassy B5–E6.
+        case tallyLand
+        /// A new-record chip stamped on the game-over card: a stamp thump, then the home key turns
+        /// back to major (variant 0: E major bell roll to E6 with a B6 glint, for the first chip;
+        /// variant 1: a shorter B5–E6–G#6 answer, for a second chip right after).
+        case recordStamp
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -52,6 +61,7 @@ final class SoundEngine {
             case .shieldBypass: 0.1
             case .splitterSplit: 0.12
             case .ceilingBounce: 0.07
+            case .tally: 0.06
             default: 0.05
             }
         }
@@ -152,7 +162,8 @@ final class SoundEngine {
     fileprivate enum Note {
         static let e1 = 41.2, b2 = 123.47, e3 = 164.81, b3 = 246.94, ds4 = 311.13, e4 = 329.63, f4 = 349.23, fs4 = 369.99, g4 = 392.0
         static let gs4 = 415.3, a4 = 440.0, as4 = 466.16, b4 = 493.88, c5 = 523.25, ds5 = 622.25, e5 = 659.26
-        static let fs5 = 739.99, gs5 = 830.61, b5 = 987.77, ds6 = 1244.51, e6 = 1318.51, b6 = 1975.53, ds7 = 2489.02
+        static let fs5 = 739.99, g5 = 783.99, gs5 = 830.61, a5 = 880.0, b5 = 987.77, d6 = 1174.66, ds6 = 1244.51, e6 = 1318.51
+        static let gs6 = 1661.22, b6 = 1975.53, ds7 = 2489.02
     }
 
     /// Peaks that put each run cue at its old version's speaker-weighted loudness
@@ -196,6 +207,14 @@ final class SoundEngine {
         /// the `select` tick it replaces (−27.8, −26.8, −25.3, −24.8 dB), all well under
         /// `levelUp` (−17.9 dB) and the gear cue that can follow it.
         static let upgradePickPeaks: [Float] = [0.164, 0.143, 0.184, 0.179]
+        /// Score count ticks, one per pentatonic step: −35.8 dB each, 5 dB under `select` and
+        /// 1 dB under the hero tick, so a dozen in a second patter under the game-over chord.
+        static let tallyPeaks: [Float] = [0.070, 0.068, 0.066, 0.065, 0.062, 0.063]
+        /// Count landing: −29.8 dB, 1 dB over `select`.
+        static let tallyLandPeak: Float = 0.098
+        /// Record stamps (first chip, second chip): −24.3 and −25.3 dB, level with the legendary
+        /// card pick and 5 dB under the game-over cadence they answer.
+        static let recordStampPeaks: [Float] = [0.266, 0.240]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -904,6 +923,37 @@ final class SoundEngine {
                      (0.8, Note.e5, 0.08, 1.0)], partials: ChainMusic.lowBell, attack: 0.01),
             delayed(partialTone(1.1, f: Note.e3, partials: [(1, 1, 0), (2, 0.4, 0.3)], gain: 0.2, attack: 0.03), by: 0.7),
         ]), peak: CueMix.gameOverPeak)]
+        // Game-over tally: the hero tick's wooden "tock", shorter, climbing E minor pentatonic.
+        buffers[.tally] = zip([Note.e5, Note.g5, Note.a5, Note.b5, Note.d6, Note.e6].enumerated(), CueMix.tallyPeaks).map { step, peak in
+            normalized(mix([
+                noise(0.002, gain: 0.05, cutoff: 0.75, seed: 0x7A11 + UInt32(step.offset)),
+                partialTone(0.05, f: step.element, partials: tickPartials, gain: 0.3, attack: 0.0015),
+            ]), peak: peak)
+        }
+        buffers[.tallyLand] = [normalized(mix([
+            noise(0.004, gain: 0.18, cutoff: 0.8, seed: 0x7A40),
+            noise(0.02, gain: 0.14, cutoff: 0.25, seed: 0x7A41),
+            delayed(chimes([(Note.b5, 0.22), (Note.e6, 0.2)], step: 0.03, tail: 0.14, partials: glass,
+                           lastRing: 1.7, attack: 0.002), by: 0.003),
+        ]), peak: CueMix.tallyLandPeak)]
+        // Record stamp: a rubber-stamp thump (falling 190→85 Hz body, a click and a short slap),
+        // then major bells: the minor game-over cadence answered by the home key.
+        let stamp = { (seed: UInt32) -> [AVAudioPCMBuffer] in
+            [self.tone(0.09, from: 190, to: 85, wave: .sine, gain: 0.35, attack: 0.002),
+             self.noise(0.004, gain: 0.25, cutoff: 0.85, seed: seed),
+             self.noise(0.035, gain: 0.22, cutoff: 0.3, seed: seed ^ 0x55)]
+        }
+        buffers[.recordStamp] = zip([
+            stamp(0x5C01) + [
+                partialTone(0.3, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.01),
+                strikes([(0.03, Note.e5, 0.22, 0.18), (0.06, Note.gs5, 0.19, 0.18), (0.09, Note.b5, 0.17, 0.2),
+                         (0.12, Note.e6, 0.14, 0.42), (0.15, Note.b6, 0.05, 0.25)], partials: ChainMusic.chime, attack: 0.004),
+            ],
+            stamp(0x5C02) + [
+                strikes([(0.03, Note.b5, 0.2, 0.16), (0.055, Note.e6, 0.16, 0.2), (0.08, Note.gs6, 0.1, 0.34)],
+                        partials: ChainMusic.chime, attack: 0.004),
+            ],
+        ], CueMix.recordStampPeaks).map { parts, peak in normalized(mix(parts), peak: peak) }
     }
 
     /// Launch "thup" per ball family (see `LaunchMix`), laid out family by family.
