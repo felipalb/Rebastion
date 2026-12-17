@@ -83,6 +83,8 @@ enum GameEvent {
     case barrierBlock(CGPoint)
     /// Prisma splits on a wall.
     case prismSplit(CGPoint, type: BallType)
+    /// A ricochet heated the ball: it will hurt the hero on the way back.
+    case ballHeated(CGPoint)
     /// Eco doubled a launch.
     case echoShot(CGPoint)
     /// The boss's spell card starts (before the full-fury transformation).

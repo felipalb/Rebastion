@@ -572,9 +572,19 @@ final class GameEngine {
     /// Enemy projectiles get faster as the run goes on.
     private var bulletSpeedScale: CGFloat { 1 + 0.012 * CGFloat(min(threat, 40)) }
 
-    /// Chance that a wall ricochet heats the ball so it can hurt the hero on the way back.
-    /// None in the opening threat, then fading in so bank shots turn into a real risk.
-    private var ricochetHeatChance: Double { min(0.45, max(0, 0.03 * (threat - 2.5))) }
+    /// Chance that a ball's flight heats up on its first wall ricochet, so it can hurt the hero
+    /// on the way back. None in the opening threat, then easing toward ~24% and flattening out:
+    /// it stays a risk to read, never a wall of red. Rolled once per flight, not per bounce.
+    private var ricochetHeatChance: Double {
+        guard threat > 2.5 else { return 0 }
+        return 0.24 * (1 - exp(-(threat - 2.5) / 8))
+    }
+
+    /// Most heated balls allowed in the air at once: 1, then 2 from threat 8.5, 3 from 14.5.
+    private var maxHotBalls: Int {
+        guard threat > 2.5 else { return 0 }
+        return min(3, 1 + Int((threat - 2.5) / 6))
+    }
 
     /// Tougher threat makes bosses attack more often: multiplies their attack intervals.
     private var bossTempo: Double { max(0.55, 1.2 - 0.03 * threat) }
@@ -2516,8 +2526,14 @@ final class GameEngine {
             }
             events.append(.prismSplit(ball.position, type: ball.type))
         }
-        guard !ball.isHot, rng.chance(ricochetHeatChance) else { return }
+        // Only the player's own balls heat, once per flight (first ricochet), and only while the
+        // screen holds fewer than `maxHotBalls`. Temporary copies (Prisma, Eco, Laser, homing)
+        // never heat: they multiply into dozens and would turn the arena red.
+        guard !ball.isHot, !ball.isTemporary, ball.wallBounces == 1,
+              balls.count(where: \.isHot) < maxHotBalls,
+              rng.chance(ricochetHeatChance) else { return }
         ball.isHot = true
+        events.append(.ballHeated(ball.position))
         if !hotBallsAnnounced {
             hotBallsAnnounced = true
             showBanner(title: "RICOCHETE EM BRASA", subtitle: "Balas vermelhas ferem você na volta", style: .boss, duration: 2.6)

@@ -89,6 +89,14 @@ struct ContentView: View {
         }
         .task {
             session.gameCenter.authenticate(syncing: session.profile.profile)
+            #if DEBUG
+            // Debug only: launching with `-autoStart YES` jumps straight into a run (pairs with
+            // `-bossTest <boss>`), so a change can be checked on the simulator without taps.
+            if UserDefaults.standard.bool(forKey: "autoStart") {
+                try? await Task.sleep(for: .seconds(1.5))
+                session.start()
+            }
+            #endif
         }
     }
 }

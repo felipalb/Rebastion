@@ -130,6 +130,9 @@ final class GameScene: SKScene {
     private var ballNodes: [Int: BallNode] = [:]
     private var bulletNodes: [Int: (node: SKSpriteNode, art: String)] = [:]
     private var ballPool: [BallNode] = []
+    /// Red glow on the floor where a heated ball falling back will land, by ball id.
+    private var hotLandingMarks: [Int: SKSpriteNode] = [:]
+    private var hotLandingPool: [SKSpriteNode] = []
     private var bulletPools: [String: [SKSpriteNode]] = [:]
     private var labelPool: [SKLabelNode] = []
     private var activeLabels = 0
@@ -506,6 +509,45 @@ final class GameScene: SKScene {
             node.removeFromParent()
             ballNodes[id] = nil
             if ballPool.count < 64 { ballPool.append(node) }
+        }
+        syncHotLandingMarks()
+    }
+
+    /// Telegraphs each heated ball on its way down: a red glow on the floor at the predicted
+    /// landing spot (side-wall bounces folded in), brighter and wider as the ball closes in.
+    private func syncHotLandingMarks() {
+        var alive = Set<Int>()
+        let lineY = engine.heroY
+        let width = engine.arenaSize.width
+        for ball in engine.balls where ball.isHot && ball.velocity.dy > 0 && ball.position.y < lineY {
+            alive.insert(ball.id)
+            let mark = hotLandingMarks[ball.id] ?? {
+                let node = hotLandingPool.popLast() ?? SKSpriteNode(texture: SceneTextures.glow)
+                node.color = BallNode.hotColor
+                node.colorBlendFactor = 1
+                node.blendMode = .add
+                fxLayer.addChild(node)
+                hotLandingMarks[ball.id] = node
+                return node
+            }()
+            let timeToLand = Double((lineY - ball.position.y) / ball.velocity.dy)
+            let r = ball.radius
+            let span = max(1, width - 2 * r)
+            var u = (ball.position.x + ball.velocity.dx * CGFloat(timeToLand) - r)
+                .truncatingRemainder(dividingBy: 2 * span)
+            if u < 0 { u += 2 * span }
+            if u > span { u = 2 * span - u }
+            // 0 while far (≥ 1.2 s out), 1 on impact.
+            let near = CGFloat(1 - min(1, timeToLand / 1.2))
+            let pulse = 1 + 0.12 * CGFloat(sin(sceneTime * 16))
+            mark.position = CGPoint(x: r + u, y: groundTopY + 4)
+            mark.size = CGSize(width: (26 + 22 * near) * pulse, height: 10 + 4 * near)
+            mark.alpha = 0.3 + 0.6 * near
+        }
+        for (id, node) in hotLandingMarks where !alive.contains(id) {
+            node.removeFromParent()
+            hotLandingMarks[id] = nil
+            hotLandingPool.append(node)
         }
     }
 
@@ -1980,6 +2022,11 @@ final class GameScene: SKScene {
                     burst(at: p, color: color, count: 2, speed: 110, lifetime: 0.25, scale: 0.3)
                 }
                 sound.play(.zap, volume: 0.35)
+            case let .ballHeated(position):
+                let p = point(position)
+                ring(at: p, color: BallNode.hotColor, from: 6, to: 30, duration: 0.22, width: 2.5)
+                burst(at: p, color: BallNode.hotColor, count: 6, speed: 120, lifetime: 0.28, scale: 0.32)
+                sound.play(.enemyShot, volume: 0.45)
             case let .echoShot(position):
                 ring(at: point(position), color: Neon.cyan, from: 8, to: 34, duration: 0.18, width: 2)
             case .spellCutIn:
