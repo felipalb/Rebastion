@@ -11,7 +11,8 @@ enum GameEvent {
     case dot(position: CGPoint, damage: Double, type: BallType)
     case shieldBlock(CGPoint)
     /// A ball hit a `shielded` enemy on its open side (not from below), at the impact point.
-    case shieldBypassed(CGPoint)
+    /// `streak` counts open-side hits in a row, this one included (1 = first); a shield block resets it.
+    case shieldBypassed(CGPoint, streak: Int)
     case chain(from: CGPoint, to: CGPoint, type: BallType)
     case explosion(position: CGPoint, radius: CGFloat, type: BallType)
     case freeze(CGPoint)

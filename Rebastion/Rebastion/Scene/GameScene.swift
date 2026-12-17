@@ -2188,7 +2188,7 @@ final class GameScene: SKScene {
                 burst(at: point(position), color: Neon.cyan, count: 6, speed: 140, lifetime: 0.2, scale: 0.3)
                 shieldedEnemyNode(blockingAt: position)?.shieldBlocked()
                 sound.play(.shieldBlock, volume: 0.6)
-            case let .shieldBypassed(position):
+            case let .shieldBypassed(position, _):
                 // Open side: a quick gold flash on top of the enemy (away from its blue plate) and
                 // a bright snap, so a ricochet from above reads as the right answer.
                 if let top = shieldedEnemyTop(near: position) {

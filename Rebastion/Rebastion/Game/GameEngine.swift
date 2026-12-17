@@ -453,6 +453,8 @@ final class GameEngine {
     @ObservationIgnored private var introducedTricks: Set<String> = []
     /// Whether this run already showed the "NOVO INIMIGO" banner for the shielded enemy.
     @ObservationIgnored private var shieldedIntroduced = false
+    /// Open-side hits on `shielded` enemies in a row; a shield block resets it.
+    @ObservationIgnored private var shieldBypassStreak = 0
     @ObservationIgnored private var announcedTier = 1
     @ObservationIgnored private var hotBallsAnnounced = false
     @ObservationIgnored private(set) var vortices: [Vortex] = []
@@ -701,6 +703,7 @@ final class GameEngine {
         introducedShots = []
         introducedTricks = []
         shieldedIntroduced = false
+        shieldBypassStreak = 0
         announcedTier = 1
         hotBallsAnnounced = false
         stats = RunStats()
@@ -2965,11 +2968,13 @@ final class GameEngine {
         let shieldBlocks = enemy.kind == .shielded && ball.velocity.dy < 0 && ball.position.y > enemy.position.y
         if shieldBlocks {
             damage *= Self.shieldedBlock
+            shieldBypassStreak = 0
             events.append(.shieldBlock(CGPoint(x: enemy.position.x, y: enemy.position.y + enemy.radius)))
         } else if enemy.kind == .shielded {
             // Open side (from above or the flanks): full damage. The event carries the ball's
             // impact point so the scene can reward the bank shot where it actually landed.
-            events.append(.shieldBypassed(ball.position))
+            shieldBypassStreak += 1
+            events.append(.shieldBypassed(ball.position, streak: shieldBypassStreak))
         }
         #if DEBUG
         if enemy.kind == .shielded {
