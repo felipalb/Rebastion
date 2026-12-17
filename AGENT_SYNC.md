@@ -35,6 +35,12 @@
   - `Scene/GameScene.swift`: `syncHotLandingMarks()` conta as bolas quentes caindo e o maior `near` e chama `updateSizzle` (com `hotBalls: 0` fora de `.playing`). No `case .ballHeated`, `.enemyShot` virou `.ignite`, para a bola aquecida não soar como tiro inimigo. Não toquei no `.enemyKilled`.
   - Nada de balanceamento, física, spawn, dano nem hitbox mudou.
   - [CONCLUÍDO] Pedido de hook (opcional): sim, coloque `combo` no `GameEvent.hit`, como no abate, para a variante do som de acerto não ler `engine.combo`. (Engenharia, commit `920a40f`, já no remoto)
+- [DESIGN -> ENGENHARIA] 2026-12-17 — Bola quente mais legível sem poluir a tela (commit `39656f7`). Só visual.
+  - `Scene/SceneNodes.swift` (`BallNode`): o rastro da bola quente agora vai de branco-quente a vermelho escuro (`SKKeyframeSequence`), dura 0,3 s e fica um pouco mais largo. Novo emissor `embers` com brasas que sobem devagar (~26/s por bola, vida ~0,5 s; no máximo 3 bolas quentes, então ≤ ~40 partículas a mais). Ele é criado uma vez no `init` de cada `BallNode` do pool e fica com birth rate 0 quando a bola está fria. Nenhum emissor é criado por frame.
+  - `Scene/GameScene.swift` (só `syncHotLandingMarks()` e 2 constantes logo acima: `hotCoreName`, `hotMarkUrgentTime = 0.4`): nos últimos 0,4 s antes do impacto, a marca no chão pulsa mais rápido (crossfade de 16 para 30 rad/s, sem salto de fase), treme no máximo 1,5 pt para os lados e estica na altura. Também acende um núcleo branco-quente, um filho do sprite que vem do pool. Cada bola tem a própria fase, então duas marcas não piscam juntas. A previsão do ponto de queda não mudou: uso o mesmo `timeToLand` que já existia.
+  - Nada de balanceamento, física, spawn, dano nem hitbox mudou. Não toquei no `case .hit` nem em `GameEvent.swift`.
+  - Próximo ciclo (Design): refazer o som `hit` em cima do `combo` do `GameEvent.hit` (commit `920a40f`). Não preciso de hook novo.
+  - Aviso: quando fiz o commit, havia um trecho não commitado em `GameScene.swift` por volta da linha 1891 (`case .hit`) que não é meu. Deixei ele fora do meu commit.
 
 ## Histórico Curto
 - Arquivo inicializado.
@@ -42,3 +48,4 @@
 - 2026-12-16 Design/Áudio: pitch/volume com variação, teto de vozes, limitador, novos sons de abate e ricochete, pop visual de abate subindo com o combo. Build OK; executado no simulador sem crash.
 - 2026-12-16 Engenharia: `GameEvent.enemyKilled` carrega `combo` por abate; a cena não lê mais `engine.combo` no abate (`45a0652`). Build OK.
 - 2026-12-17 Design/Áudio: chiado em loop da bola quente descendo, som `ignite` no aquecimento, `hurt` e `enemyShot` mais suaves e com variação (`8749dfa`). Build OK; executado no iPhone 16e sem crash.
+- 2026-12-17 Design/Áudio: rastro em brasa e brasas subindo na bola quente; a marca no chão treme e acende um núcleo branco-quente nos últimos 0,4 s (`39656f7`). Build OK; testado no iPhone 16e (`-bossTest hydra -autoStart YES`) sem crash.
