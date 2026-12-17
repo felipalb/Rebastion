@@ -44,7 +44,7 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot: true
+            case .kill, .bounce, .hurt, .enemyShot, .crit: true
             default: false
             }
         }
@@ -54,10 +54,42 @@ final class SoundEngine {
         var timbresPerVariant: Int {
             switch self {
             case .hit: HitMix.timbres.count
+            case .gem: 2
             default: 1
             }
         }
     }
+
+    /// One partial of a synthesized note: frequency ratio, amplitude, decay time (0 = none).
+    fileprivate typealias Partial = (ratio: Double, amp: Double, decay: Double)
+
+    /// Musical frame shared by the chain sounds. Home key is E major: the hit's body sits on
+    /// E4 (330 Hz), so the level-up arpeggio is in E and every chain cue climbs from there.
+    /// The hit and the kill pop both rise with the chain (up to +6 semitones), so a combo
+    /// sting is built on the very note the chain has reached when it fires.
+    fileprivate enum ChainMusic {
+        /// E5: one octave over the hit's body, where phone speakers ring clearly.
+        static let home = 659.255
+        /// Combo milestones the scene maps to tiers (`.comboMilestone`: 10, 25, 50, 100, 200+).
+        static let milestones = [10, 25, 50, 100, 200]
+        /// Semitones the kill pop has climbed at each milestone (scene: `min(6, combo / 4)`).
+        static func lift(atCombo combo: Int) -> Double { Double(min(Int(HitMix.maxSemitones), combo / 4)) }
+        /// Major-triad stings that grow a note or two per tier instead of getting shriller.
+        static let stingIntervals: [[Double]] = [
+            [0, 4, 7], [0, 4, 7, 12], [-5, 0, 4, 7, 12], [-5, 0, 4, 7, 12, 16], [-12, -5, 0, 4, 7, 12, 16],
+        ]
+        /// Per-tier peaks matched to the old square stings (speaker-weighted, max 50 ms RMS).
+        static let stingPeaks: [Float] = [0.195, 0.206, 0.222, 0.228, 0.242]
+        /// Soft bell: a sine with a quick octave and twelfth that fade, so notes speak and then glow.
+        static let chime: [Partial] = [(1, 1, 0), (2, 0.22, 0.05), (3, 0.08, 0.025)]
+    }
+
+    /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
+    /// detuned twin that beats). (body Hz, ring Hz, seed, peak) per timbre; peaks match the old
+    /// square crit's speaker-weighted loudness, so it is fuller, not louder.
+    fileprivate static let critTimbres: [(body: Double, ring: Double, seed: UInt32, peak: Float)] = [
+        (247, 659, 0xC417, 0.683), (220, 622, 0x3E9B, 0.656), (262, 740, 0x8A21, 0.681),
+    ]
 
     /// Tuning for the ball-hits-enemy sound, the most frequent sound in the game. The streak
     /// brightens it (a tier per `comboPerTier`) and lifts it slowly (`semitonesPerCombo`, capped
@@ -74,14 +106,22 @@ final class SoundEngine {
         static let maxSemitones: Float = 6
         /// Brighter tiers sit a hair lower so the added glint does not read as a volume jump.
         static let peakTrimPerTier: Float = 0.015
+
+        /// Playback rate for a hit (or crit) landing with this chain running.
+        static func pitch(combo: Int) -> Float {
+            pow(2, min(maxSemitones, Float(max(0, combo)) * semitonesPerCombo) / 12)
+        }
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
     func playHit(combo: Int, volume: Float) {
-        let streak = max(0, combo)
-        let tier = min(HitMix.tiers - 1, streak / HitMix.comboPerTier)
-        let semitones = min(HitMix.maxSemitones, Float(streak) * HitMix.semitonesPerCombo)
-        play(.hit, variant: tier, volume: volume, pitch: pow(2, semitones / 12))
+        let tier = min(HitMix.tiers - 1, max(0, combo) / HitMix.comboPerTier)
+        play(.hit, variant: tier, volume: volume, pitch: HitMix.pitch(combo: combo))
+    }
+
+    /// Critical hit: a random "clank" timbre that climbs with the chain exactly like `playHit`.
+    func playCrit(combo: Int, volume: Float) {
+        play(.crit, volume: volume, pitch: HitMix.pitch(combo: combo))
     }
 
     var isEnabled = true
@@ -294,7 +334,15 @@ final class SoundEngine {
                 return normalized(mix(parts), peak: spec.peak * (1 - HitMix.peakTrimPerTier * Float(tier)))
             }
         }
-        buffers[.crit] = [mix([tone(0.12, from: 880, to: 1500, wave: .square, gain: 0.16), noise(0.06, gain: 0.2, cutoff: 0.7)])]
+        // Crit "clank": lower and fuller than the hit, with a short metallic ring (≈ 0.15 s).
+        buffers[.crit] = Self.critTimbres.map { spec in
+            normalized(mix([
+                noise(0.005, gain: 0.26, cutoff: 0.85, seed: spec.seed),
+                tone(0.09, from: spec.body, to: spec.body * 0.6, wave: .sine, gain: 0.33),
+                partialTone(0.15, f: spec.ring, partials: [(1, 1, 0.09), (1.012, 0.6, 0.12), (2.76, 0.5, 0.045), (5.4, 0.28, 0.022)], gain: 0.13),
+                noise(0.03, gain: 0.11, cutoff: 0.35, seed: spec.seed ^ 0x5A5A),
+            ]), peak: spec.peak)
+        }
         // Kill "pop": bright transient, a falling body thump and a dusty tail. Three timbres,
         // plus per-play jitter and combo pitch steps, so a cleared wave never repeats one sample.
         buffers[.kill] = [(560.0, 0.25), (500.0, 0.2), (640.0, 0.3)].map { f, cutoff in
@@ -306,11 +354,26 @@ final class SoundEngine {
             ]), peak: 0.42)
         }
         buffers[.eliteKill] = [mix([tone(0.38, from: 320, to: 60, wave: .sine, gain: 0.5), noise(0.3, gain: 0.35, cutoff: 0.15)])]
-        buffers[.gem] = (0..<12).map { i in
-            let f = 1100 * pow(2, Double(i) / 12)
-            return tone(0.08, from: f, to: f, wave: .sine, gain: 0.14)
+        // Gem: 12 semitone steps from C#6 (in E major), two timbres each, one drawn per play:
+        // a single soft glint, or a quick note-and-fifth sparkle. Fixed gains keep each step at
+        // the old sine's speaker-weighted loudness (within 0.2 dB).
+        buffers[.gem] = (0..<12).flatMap { i -> [AVAudioPCMBuffer] in
+            let f = 1108.73 * pow(2, Double(i) / 12)
+            return [
+                mix([noise(0.003, gain: 0.034, cutoff: 0.9, seed: 0x6E31),
+                     partialTone(0.13, f: f, partials: [(1, 1, 0), (2, 0.18, 0.03), (4.01, 0.12, 0.015)], gain: 0.1136, attack: 0.003)]),
+                chimes([(f, 0.103), (f * 1.5, 0.0708)], step: 0.035, tail: 0.11, partials: [(1, 1, 0), (2, 0.15, 0.03)], attack: 0.003),
+            ]
         }
-        buffers[.levelUp] = [arpeggio([523, 659, 784, 1046, 1318], step: 0.07, tail: 0.25, wave: .square, gain: 0.13)]
+        // Level up: the home key's arpeggio (E5 G#5 B5 E6 G#6) in soft bells over a low E4 glow,
+        // the hit's own note. The last bell rings longer.
+        let levelNotes = [0.0, 4, 7, 12, 16].map { s in
+            (f: ChainMusic.home * pow(2, s / 12), gain: 0.28 * (s >= 12 ? 0.65 : 1))
+        }
+        buffers[.levelUp] = [normalized(mix([
+            chimes(levelNotes, step: 0.07, tail: 0.3, partials: ChainMusic.chime, lastRing: 1.7),
+            partialTone(0.6, f: ChainMusic.home / 2, partials: [(1, 1, 0), (2, 0.3, 0.1)], gain: 0.16, attack: 0.02),
+        ]), peak: 0.368)]
         buffers[.pulse] = [mix([tone(0.6, from: 110, to: 900, wave: .sine, gain: 0.4), noise(0.5, gain: 0.3, cutoff: 0.12)])]
         // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
         // range (where phone speakers live). No square wave, so it hurts without grating.
@@ -351,12 +414,20 @@ final class SoundEngine {
             tone(0.9, from: 392, to: 784, wave: .triangle, gain: 0.18),
             noise(0.9, gain: 0.08, cutoff: 0.4),
         ])]
-        buffers[.combo] = (0..<5).map { i in
-            let base = 523 * pow(2, Double(i * 2) / 12)
-            return arpeggio([base, base * 1.26, base * 1.5], step: 0.05, tail: 0.15, wave: .square, gain: 0.12)
+        // Combo sting: a bell triad rooted on the note the chain has climbed to at that milestone
+        // (home + the kill pop's lift), growing by notes per tier rather than by shrillness.
+        buffers[.combo] = ChainMusic.stingIntervals.enumerated().map { tier, intervals -> AVAudioPCMBuffer in
+            let root = ChainMusic.home * pow(2, ChainMusic.lift(atCombo: ChainMusic.milestones[tier]) / 12)
+            let notes = intervals.map { s in (f: root * pow(2, s / 12), gain: 0.3 * (s >= 12 ? 0.6 : 1)) }
+            return normalized(chimes(notes, step: tier < 2 ? 0.05 : 0.045, tail: 0.2, partials: ChainMusic.chime, lastRing: 1.6),
+                              peak: ChainMusic.stingPeaks[tier])
         }
         buffers[.heal] = [tone(0.28, from: 660, to: 990, wave: .sine, gain: 0.25)]
-        buffers[.select] = [tone(0.035, from: 1000, to: 1000, wave: .square, gain: 0.08)]
+        // UI tick: a soft B5 (the home key's fifth) with a tiny click, instead of a square blip.
+        buffers[.select] = [normalized(mix([
+            noise(0.003, gain: 0.15, cutoff: 0.9, seed: 0x5E1C),
+            partialTone(0.045, f: 987.77, partials: [(1, 1, 0), (2, 0.2, 0.015)], gain: 0.3, attack: 0.002),
+        ]), peak: 0.149)]
         buffers[.gameOver] = [arpeggio([440, 349, 262, 196], step: 0.2, tail: 0.5, wave: .triangle, gain: 0.28)]
     }
 
@@ -375,9 +446,8 @@ final class SoundEngine {
         return (0..<Int(buffer.frameLength)).map { channel[$0] }
     }
 
-    /// Percussive envelope: 4 ms attack then exponential decay.
-    private func envelope(_ t: Double, _ duration: Double) -> Double {
-        let attack = 0.004
+    /// Percussive envelope: a short linear attack (4 ms by default) then exponential decay.
+    private func envelope(_ t: Double, _ duration: Double, attack: Double = 0.004) -> Double {
         if t < attack { return t / attack }
         return exp(-4.5 * (t - attack) / duration)
     }
@@ -406,6 +476,45 @@ final class SoundEngine {
 
     private func tone(_ duration: Double, from f0: Double, to f1: Double, wave: Wave, gain: Double) -> AVAudioPCMBuffer {
         makeBuffer(toneSamples(duration, from: f0, to: f1, wave: wave, gain: gain))
+    }
+
+    /// A note made of sine partials, each fading on its own (`decay` seconds, 0 = only the
+    /// overall envelope). Bells, chimes and metal rings come from the choice of ratios.
+    private func partialSamples(_ duration: Double, f: Double, partials: [Partial], gain: Double, attack: Double) -> [Float] {
+        let count = Int(duration * sampleRate)
+        var phases = [Double](repeating: 0, count: partials.count)
+        var out = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            let t = Double(i) / sampleRate
+            var value = 0.0
+            for (k, p) in partials.enumerated() {
+                phases[k] += 2 * .pi * f * p.ratio / sampleRate
+                value += sin(phases[k]) * p.amp * (p.decay > 0 ? exp(-t / p.decay) : 1)
+            }
+            out[i] = Float(value * envelope(t, duration, attack: attack) * gain)
+        }
+        return out
+    }
+
+    private func partialTone(_ duration: Double, f: Double, partials: [Partial], gain: Double, attack: Double = 0.004) -> AVAudioPCMBuffer {
+        makeBuffer(partialSamples(duration, f: f, partials: partials, gain: gain, attack: attack))
+    }
+
+    /// Notes struck one after another (`step` apart), each a `partials` bell ringing for `tail`;
+    /// the last one rings `lastRing` times longer so the phrase resolves instead of stopping.
+    private func chimes(_ notes: [(f: Double, gain: Double)], step: Double, tail: Double, partials: [Partial],
+                        lastRing: Double = 1, attack: Double = 0.006) -> AVAudioPCMBuffer {
+        let total = step * Double(notes.count - 1) + tail * lastRing
+        var out = [Float](repeating: 0, count: Int(total * sampleRate))
+        for (index, note) in notes.enumerated() {
+            let offset = Int(Double(index) * step * sampleRate)
+            let ring = index == notes.count - 1 ? tail * lastRing : tail
+            let part = partialSamples(ring, f: note.f, partials: partials, gain: note.gain, attack: attack)
+            for (i, s) in part.enumerated() where offset + i < out.count {
+                out[offset + i] += s
+            }
+        }
+        return makeBuffer(out)
     }
 
     private func noise(_ duration: Double, gain: Double, cutoff: Double, seed start: UInt32 = 0x1234_5678) -> AVAudioPCMBuffer {

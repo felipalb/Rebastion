@@ -1913,7 +1913,7 @@ final class GameScene: SKScene {
                 hitImpact(at: p, enemy: enemyNodes[enemyID], color: type.uiColor, critical: critical)
                 damageLabel(damage, at: p, color: critical ? Neon.gold : .white, critical: critical)
                 if critical {
-                    sound.play(.crit, volume: 0.7)
+                    sound.playCrit(combo: combo, volume: 0.7)
                     haptics.impact(.rigid, intensity: 0.7, minInterval: 0.08)
                     addTrauma(0.06)
                 } else {
