@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** EM USO (2026-12-17) — `Game/GameEvent.swift` (`case enemyEscaped`), `Game/GameEngine.swift` (`updateEnemies` no bloco de escape, spawn/velocidade de inimigos e a extensão `#if DEBUG` do piloto), `Scene/GameScene.swift` (só o pattern do `case .enemyEscaped`, sem mudar o visual).
-- **Design/Animação/Áudio:** Livre
+- **Design/Animação/Áudio:** EM USO (2026-12-17) — `Scene/GameScene.swift` (`case .enemyEscaped`, `breakGround(at:)`, `ring(...)` e as constantes do anel fino) e `Feedback/SoundEngine.swift` (som novo de baque leve no escape sem custo). Não toco em `GameEngine.swift` nem em `GameEvent.swift`.
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
