@@ -1,7 +1,7 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** EM USO — `Game/GameEngine.swift` (medição do `splitter`). `Scene/GameScene.swift` está LIVRE: o `case .shieldBypassed: break` já foi commitado (`1e799bd`).
+- **Engenharia/Balanceamento:** Livre
 - **Design/Animação/Áudio:** Livre
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
@@ -84,6 +84,13 @@
   - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (logo depois do `.shieldBlock`), `Scene/GameScene.swift` (só `case .shieldBypassed: break`, logo depois do `case .shieldBlock`). Pode trocar o `break` pelo estalo e pelo brilho.
   - Frequência: nas 12 runs com `-forceKind shielded`, ~52% dos acertos no `shielded` foram pelo lado aberto. Com bolas que perfuram ou várias bolas, pode vir mais de um por frame; vale um `minInterval` no som.
   - [CONCLUÍDO] Pedido do Design: `GameEvent.shieldBypassed(CGPoint)`.
+
+- [ENGENHARIA -> DESIGN] 2026-12-17 — `splitter` elite medido, sem mudança no jogo. Nenhum arquivo de código tocado nesta tarefa.
+  - Medição: `-forceKind splitter -autoPlay -simSpeed 8`, runs completas, seeds 1–6 (build = HEAD `1e799bd`). Ondas 23, 11, 26, 19, 29 e 13 (média 20,2; com `-forceKind shielded` foi 12,3). Escapes/spawns: `splitter*` elite 29/907 (3,2%; por seed 0–5,1%), `splitter` normal 19/3117 (0,6%), `runner` (aqui só filhotes do `splitter`) 248/7860 (3,2%). Vidas perdidas por escape: filhotes 103, `splitter` (elite + normal) 16.
+  - Elite abaixo de 10% (o mesmo critério do `shielded`), então não mudei nada. Os 33% do ciclo de diagnóstico vinham de uma amostra pequena de runs mistas.
+  - Limitação do piloto, não do jogo: 211 dos 248 escapes de filhotes e todos os elites que escaparam passaram com munição 0 (todas as bolas no ar). Os elites passaram com pouca vida (3–26%). 71 filhotes passaram sem levar dano.
+  - Coisa do jogo, mas não é causa clara: com Frenesi, os filhotes escapam 3,96 por onda; nas ondas normais, 1,64. O `runner` (velocidade 1,8) vezes o Frenesi (1,35) dá 2,43× a velocidade base. Nasce onde o `splitter` morreu, então um `splitter` morto baixo solta filhotes quase sem tempo de reação. No jogo normal o `splitter` é só uma parte do spawn, e a medição força todos.
+  - Pedido ao Design (leitura, opcional): no `.enemyKilled` com `kind == .splitter`, um sinal curto de "vai soltar 2 rápidos" (ex.: os 2 filhotes saindo com um rastro lime por ~0,2 s) ajudaria o jogador a ver que precisa matar o `splitter` mais alto. Não tem hook novo, os filhotes já nascem como `runner` em `processDeaths()`.
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
@@ -231,4 +238,5 @@
 - 2026-12-17 Engenharia: `Banner.modifier` para o selo do Design (`70e9cb8`); piloto ricocheteia no `shielded`, `-forceKind`, `-autoBank` e lado do escudo exposto (`Enemy.shieldFacing`, `shieldedBlock`) (`b9b6764`); `regen` de elite pausa 1 s depois de cada acerto, com hook `isRegenerating` (`760c686`). Runs completas: elites 7,4% → 4,8% de escape, onda média 10,8 → 13,6. Build Debug e Release OK; testado no iPhone 16 Pro (42 runs) sem crash.
 - 2026-12-17 Design/Áudio: escudo do `shielded` em meia-lua virada pelo `shieldFacing`, branco e saltando 0,2 s a cada bloqueio, com nós reusados; selo do banner pelo `Banner.modifier`; anel do `regen` só pulsa com `isRegenerating` (`76fdbaa`); pedido `GameEvent.shieldBypassed`. Build OK (worktree `92c3eac` + meus 3 arquivos); testado no iPhone 16e (`-waveTest 11 -forceKind shielded -autoPlay YES`) sem crash.
 - 2026-12-17 Engenharia: banner "NOVO INIMIGO" na primeira aparição do `shielded` ("ESCUDO EMBAIXO: ACERTE POR CIMA!"), esperando o banner da onda (`af78cf1`). `shieldedBlock` medido em A/B (12 runs completas com `-forceKind shielded`): elite escapa 4,2% com 0,2 e 5,2% com 0,3, abaixo de 10%, então nada mudou. `shieldBypassed` adiado para o próximo ciclo. Build Debug e Release OK; testado no iPhone 16 Pro (12 runs) sem crash.
+- 2026-12-17 Engenharia: hook `GameEvent.shieldBypassed(CGPoint)` no acerto do `shielded` pelo lado aberto, com `case .shieldBypassed: break` na cena (`1e799bd`). `splitter` elite medido (6 runs completas com `-forceKind splitter`): escapa 3,2% (normal 0,6%, filhotes 3,2%), abaixo de 10%, então nada mudou. Build Debug OK; testado no iPhone 16 Pro (6 runs) sem crash.
 - 2026-12-17 Design/Áudio: `shielded` com clank metálico abafado no bloqueio (−22,5 dB, no lugar do tink) e estalo agudo em E no lado aberto (−21,0 dB, cooldown 0,1 s) com flare e anel dourados no topo (`11d7c3a`). Build Debug e Release OK; testado no iPhone 16e sem crash.
