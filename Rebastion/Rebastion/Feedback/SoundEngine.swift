@@ -22,6 +22,12 @@ final class SoundEngine {
         case heroTick
         /// The "+N ITENS" summary line: a quick riffle of cards gathered into a soft E5–B5 fifth.
         case heroMore
+        /// A ball stopped by a `shielded` enemy's plate (hit from below): a dull, muffled metal
+        /// "clank" (E4 or B3 plate, drawn per play) with a low thud. Says "that did not work".
+        case shieldBlock
+        /// A ball hitting a `shielded` enemy on its open side: a bright, sharp E6–B6 snap with
+        /// an E7 glint. Says "this is the way", on top of the normal hit.
+        case shieldBypass
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -32,6 +38,8 @@ final class SoundEngine {
             case .bossWarn: 0.1
             case .breach: 0.09
             case .heroTick: 0.08
+            case .shieldBlock: 0.07
+            case .shieldBypass: 0.1
             default: 0.05
             }
         }
@@ -41,7 +49,8 @@ final class SoundEngine {
         var pitchJitter: Float {
             switch self {
             case .bounce, .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
-            case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill: 0.025
+            case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill, .shieldBlock: 0.025
+            case .shieldBypass: 0.015
             case .bossWarn: 0.015
             default: 0
             }
@@ -60,7 +69,7 @@ final class SoundEngine {
         /// Sounds built with several timbres, one picked at random on each play.
         var picksRandomVariant: Bool {
             switch self {
-            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach: true
+            case .kill, .bounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -68,7 +77,7 @@ final class SoundEngine {
         /// Frequent combat sounds that dip a little while a big cue (`ducksOthers`) plays.
         var isDuckable: Bool {
             switch self {
-            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion, .breach: true
+            case .hit, .kill, .bounce, .enemyShot, .zap, .explosion, .breach, .shieldBlock: true
             default: false
             }
         }
@@ -151,6 +160,11 @@ final class SoundEngine {
         static let healPeak: Float = 0.333 // −18.4 dB
         /// Deflect "tink" (E6, D#6): −21.6 dB each.
         static let shieldPeaks: [Float] = [0.459, 0.348]
+        /// `shielded` block clank (E4, B3 plate): −22.5 dB each, under the tink it replaces, since
+        /// a ball fired from below can hit the plate several times a second.
+        static let shieldBlockPeaks: [Float] = [0.738, 0.899]
+        /// Open-side snap: −21.0 dB, a hair over the tink, so the reward reads over the hit.
+        static let shieldBypassPeak: Float = 0.397
         static let freezePeak: Float = 0.162 // −24.6 dB
         static let gameOverPeak: Float = 0.438 // −19.3 dB
         /// Blast, one per timbre ("boom", "crunch", "whump"): −16.7 dB each, the old blast's
@@ -587,6 +601,26 @@ final class SoundEngine {
                 tone(0.04, from: spec.0 / 4, to: spec.0 / 5, wave: .sine, gain: 0.15),
             ]), peak: peak)
         }
+        // Shielded block: a muffled metal plate. Inharmonic partials (1, 1.47, 2.09, 2.76) that
+        // die in 12–40 ms (a dampened plate, not a ringing bell), a low thud falling an octave
+        // and a half under the plate, a dark click and a little dull grit. Two plates per play.
+        buffers[.shieldBlock] = zip([(Note.e4, UInt32(0x5B10)), (Note.b3, UInt32(0x5B11))], CueMix.shieldBlockPeaks).map { spec, peak in
+            normalized(mix([
+                noise(0.005, gain: 0.3, cutoff: 0.35, seed: spec.1),
+                tone(0.09, from: spec.0 * 0.5, to: spec.0 * 0.35, wave: .sine, gain: 0.45),
+                partialTone(0.12, f: spec.0, partials: [(1, 1, 0.04), (1.47, 0.6, 0.03), (2.09, 0.45, 0.02), (2.76, 0.25, 0.012)],
+                            gain: 0.22, attack: 0.002),
+                noise(0.05, gain: 0.15, cutoff: 0.12, seed: spec.1 ^ 0x5A5A),
+            ]), peak: peak)
+        }
+        // Open-side snap: a bright click, then E6 flicked up to B6 18 ms later and an E7 glint at
+        // 34 ms, all with 1 ms attacks and fast decays. Sharp and short, in the home key.
+        buffers[.shieldBypass] = [normalized(mix([
+            noise(0.003, gain: 0.5, cutoff: 0.95, seed: 0xB7E1),
+            partialTone(0.11, f: Note.e6, partials: [(1, 1, 0.05), (2, 0.3, 0.02), (3, 0.15, 0.01)], gain: 0.3, attack: 0.001),
+            delayed(partialTone(0.12, f: Note.b6, partials: [(1, 1, 0.04), (2, 0.2, 0.015)], gain: 0.18, attack: 0.001), by: 0.018),
+            delayed(partialTone(0.06, f: Note.e6 * 2, partials: [(1, 1, 0.02)], gain: 0.06, attack: 0.001), by: 0.034),
+        ]), peak: CueMix.shieldBypassPeak)]
         // Freeze: glassy E-major-seventh bells (E6 B6 D#7) struck a hair apart with ice crackle,
         // under a fast shiver (the old freeze's tremolo).
         buffers[.freeze] = [normalized(tremolo(mix([

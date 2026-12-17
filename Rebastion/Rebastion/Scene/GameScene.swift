@@ -941,6 +941,21 @@ final class GameScene: SKScene {
         return best.flatMap { enemyNodes[$0.id] }
     }
 
+    /// Scene point at the top of the `shielded` enemy hit on its open side at `position`
+    /// (engine coordinates, y down), and its radius, for the open-side flash.
+    private func shieldedEnemyTop(near position: CGPoint) -> (point: CGPoint, radius: CGFloat)? {
+        var best: (enemy: Enemy, distance: CGFloat)?
+        for enemy in engine.enemies where enemy.shieldFacing != nil && enemy.isAlive {
+            let dx = enemy.position.x - position.x
+            let dy = enemy.position.y - position.y
+            let distance = dx * dx + dy * dy
+            let reach = enemy.radius * 1.6
+            if distance < (best?.distance ?? reach * reach) { best = (enemy, distance) }
+        }
+        guard let enemy = best?.enemy else { return nil }
+        return (point(CGPoint(x: enemy.position.x, y: enemy.position.y - enemy.radius * 0.8)), enemy.radius)
+    }
+
     private func makeAffixNode(_ affix: EliteAffix, radius: CGFloat, id: Int) -> SKShapeNode {
         let node: SKShapeNode
         switch affix {
@@ -2172,9 +2187,15 @@ final class GameScene: SKScene {
             case let .shieldBlock(position):
                 burst(at: point(position), color: Neon.cyan, count: 6, speed: 140, lifetime: 0.2, scale: 0.3)
                 shieldedEnemyNode(blockingAt: position)?.shieldBlocked()
-                sound.play(.shield, volume: 0.6)
-            case .shieldBypassed:
-                break
+                sound.play(.shieldBlock, volume: 0.6)
+            case let .shieldBypassed(position):
+                // Open side: a quick gold flash on top of the enemy (away from its blue plate) and
+                // a bright snap, so a ricochet from above reads as the right answer.
+                if let top = shieldedEnemyTop(near: position) {
+                    flare(at: top.point, color: Neon.gold, size: top.radius * 1.5, duration: 0.12)
+                    ring(at: top.point, color: Neon.gold, from: top.radius * 0.3, to: top.radius * 0.95, duration: 0.18, width: 2)
+                }
+                sound.play(.shieldBypass, volume: 0.55)
             case let .chain(from, to, type):
                 lightning(from: point(from), to: point(to), color: type.uiColor)
                 sound.play(.zap, volume: 0.5)
