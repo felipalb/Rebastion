@@ -786,6 +786,7 @@ final class GameEngine {
             debugWaveEscapes = (0, 0)
             debugShieldHits = (0, 0)
             debugHatch = DebugHatch()
+            debugAmmo = DebugAmmo()
             if let first = Self.waveTest {
                 debugStartAtWave(first)
                 return
@@ -1124,6 +1125,7 @@ final class GameEngine {
     /// Ball hits on shielded enemies this run: into the shield (from below) or on the open side.
     @ObservationIgnored fileprivate var debugShieldHits = (blocked: 0, open: 0)
     @ObservationIgnored fileprivate var debugHatch = DebugHatch()
+    @ObservationIgnored fileprivate var debugAmmo = DebugAmmo()
     #endif
 
     // MARK: Update loop
@@ -1179,7 +1181,10 @@ final class GameEngine {
         time += dt
         #if DEBUG
         debugRunClock += dt
-        if Self.autoPlay { runAutopilot() }
+        if Self.autoPlay {
+            runAutopilot()
+            debugNoteAmmo(dt)
+        }
         #endif
 
         // Crossing a hole in the ground drags the hero down until they reach solid floor again.
@@ -2668,6 +2673,9 @@ final class GameEngine {
                 returned.append(ball.id)
                 if !ball.isTemporary {
                     ammo.append(ball.type)
+                    #if DEBUG
+                    debugAmmo.noteReturn(age: ball.age, wave: wave, timedOut: !didReturn)
+                    #endif
                 }
             }
             balls[index] = ball
@@ -4012,6 +4020,7 @@ extension GameEngine {
     fileprivate func debugNoteEscape(_ enemy: Enemy, costLife: Bool) {
         debugEscapes[debugKindKey(enemy), default: 0] += 1
         debugWaveEscapes.all += 1
+        debugAmmo.noteEscape(wave: wave, dry: ammo.isEmpty, costLife: costLife)
         if costLife { debugWaveEscapes.costly += 1 }
         guard Self.autoPlay else { return }
         let hp = Int((100 * enemy.health / max(1, enemy.maxHealth)).rounded())
@@ -4041,6 +4050,13 @@ extension GameEngine {
     private func debugFormat(_ value: Double) -> String { String(format: "%.1f", value) }
 
     /// Logs the wave that just ended (its peaks) and the one starting.
+    /// Time with enemies on screen and the rack empty (every ball in the air), by wave band.
+    fileprivate func debugNoteAmmo(_ dt: Double) {
+        guard enemies.contains(where: { $0.position.y + $0.radius > 0 }) else { return }
+        let owned = ammo.count + balls.count(where: { !$0.isTemporary })
+        debugAmmo.noteTime(dt, wave: wave, dry: ammo.isEmpty, owned: owned)
+    }
+
     fileprivate func debugLogWave() {
         guard Self.autoPlay else { return }
         if wave > 1 {
@@ -4064,6 +4080,7 @@ extension GameEngine {
         debugLog("escapes/spawns por tipo: \(debugEscapeSummary)")
         debugLog("filhotes do splitter: escapes/nascidos por distância da linha (pt) \(debugHatch.bornSummary) · escapes por idade \(debugHatch.escapeSummary)")
         debugLog("acertos no shielded: no escudo \(debugShieldHits.blocked), lado aberto \(debugShieldHits.open)")
+        debugLog("munição por faixa de onda: \(debugAmmo.summary)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
@@ -4247,6 +4264,57 @@ extension GameEngine {
 #endif
 
 #if DEBUG
+/// Pilot tally of the ball rack by wave band: how long it sat empty with enemies on screen, how
+/// long balls stay up, how many time out (14 s) and how many escapes got through with it empty.
+struct DebugAmmo {
+    struct Band {
+        var time = 0.0
+        var dry = 0.0
+        var ownedTime = 0.0
+        var returns = 0
+        var flight = 0.0
+        var timeouts = 0
+        var escapes = 0
+        var dryEscapes = 0
+        var costly = 0
+        var dryCostly = 0
+    }
+    static let names = ["1-11", "12-16", "17+"]
+    var bands = Array(repeating: Band(), count: 3)
+
+    static func band(_ wave: Int) -> Int { wave < 12 ? 0 : wave < 17 ? 1 : 2 }
+
+    mutating func noteTime(_ dt: Double, wave: Int, dry: Bool, owned: Int) {
+        let b = Self.band(wave)
+        bands[b].time += dt
+        bands[b].ownedTime += dt * Double(owned)
+        if dry { bands[b].dry += dt }
+    }
+
+    mutating func noteReturn(age: Double, wave: Int, timedOut: Bool) {
+        let b = Self.band(wave)
+        bands[b].returns += 1
+        bands[b].flight += age
+        if timedOut { bands[b].timeouts += 1 }
+    }
+
+    mutating func noteEscape(wave: Int, dry: Bool, costLife: Bool) {
+        let b = Self.band(wave)
+        bands[b].escapes += 1
+        if dry { bands[b].dryEscapes += 1 }
+        if costLife { bands[b].costly += 1 }
+        if dry, costLife { bands[b].dryCostly += 1 }
+    }
+
+    var summary: String {
+        zip(Self.names, bands).map { name, b in
+            let t = max(b.time, 0.001)
+            let n = max(b.returns, 1)
+            return "[\(name)] t \(Int(b.time))s seca \(Int((100 * b.dry / t).rounded()))% bolas \(String(format: "%.1f", b.ownedTime / t)) voo \(String(format: "%.2f", b.flight / Double(n)))s timeout \(b.timeouts)/\(b.returns) escapes \(b.escapes) secos \(b.dryEscapes) custaram \(b.costly) secos \(b.dryCostly)"
+        }.joined(separator: " ")
+    }
+}
+
 /// Pilot tally of splitter children: where they hatch and how old they are when they escape.
 struct DebugHatch {
     var born: [String: Int] = [:]
