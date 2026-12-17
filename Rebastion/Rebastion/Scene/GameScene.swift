@@ -185,6 +185,9 @@ final class GameScene: SKScene {
         static let baseHeight: CGFloat = 76
         static let edgeMargin: CGFloat = 10
         static let pushDuration: TimeInterval = 0.12
+        /// Queued texts tick when they appear (their event already sounded when it happened), one
+        /// E major scale step higher per item in a row, topping out at the octave.
+        static let tickSteps = 8
     }
     private struct HeroTextItem {
         let text: String
@@ -196,6 +199,8 @@ final class GameScene: SKScene {
     private var heroTextVisible: [(node: SKNode, fontSize: CGFloat)] = []
     private var heroTextOverflow = 0
     private var heroTextDraining = false
+    /// Queued texts shown in the current run of the queue; picks the tick's scale step.
+    private var heroTextTickStep = 0
     /// Flares this big are rare, deliberate moments (boss, ultimate, nova): they skip the cap.
     private static let flareCapExemptSize: CGFloat = 100
     /// Readability across the whole field: the more flashes are already on screen, the smaller
@@ -2031,11 +2036,15 @@ final class GameScene: SKScene {
     private func drainHeroText() {
         if !heroTextPending.isEmpty {
             showHeroText(heroTextPending.removeFirst())
+            feedback.sound.play(.heroTick, variant: min(heroTextTickStep, HeroText.tickSteps - 1), volume: 0.9)
+            heroTextTickStep += 1
         } else if heroTextOverflow > 0 {
             showHeroText(HeroTextItem(text: "+\(heroTextOverflow) ITENS", color: .white, fontSize: 14, gear: true))
+            feedback.sound.play(.heroMore)
             heroTextOverflow = 0
         } else {
             heroTextDraining = false
+            heroTextTickStep = 0
             return
         }
         scheduleHeroTextDrain()

@@ -17,6 +17,11 @@ final class SoundEngine {
         /// An enemy slipping past inside the escape grace (no life lost): a light stone "thud"
         /// and a little grit on the deck, with no "ow". Says "one got through", not "you got hurt".
         case breach
+        /// A queued text appearing over the hero: a soft wooden tick in E that climbs one step of
+        /// the E major scale per item in a row (variant = step, E5 up to E6).
+        case heroTick
+        /// The "+N ITENS" summary line: a quick riffle of cards gathered into a soft E5–B5 fifth.
+        case heroMore
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -26,6 +31,7 @@ final class SoundEngine {
             case .ignite: 0.08
             case .bossWarn: 0.1
             case .breach: 0.09
+            case .heroTick: 0.08
             default: 0.05
             }
         }
@@ -127,6 +133,11 @@ final class SoundEngine {
     /// Peaks that put each run cue at its old version's speaker-weighted loudness
     /// (HP 400 Hz + high shelf +4 dB @ 2 kHz, max RMS over 50 ms), measured in Python.
     fileprivate enum CueMix {
+        /// Hero text tick, one per scale step (E5 F#5 G#5 A5 B5 C#6 D#6 E6): −34.7 dB each,
+        /// 4 dB under the UI `select` tick, so a stack of texts murmurs instead of clicking.
+        static let heroTickPeaks: [Float] = [0.066, 0.067, 0.060, 0.063, 0.065, 0.060, 0.059, 0.058]
+        /// "+N ITENS" riffle and fifth: −31.8 dB, 1 dB under `select`.
+        static let heroMorePeak: Float = 0.057
         /// Chain-lightning crackle, one per timbre ("snap", "buzz", "fizz"): −16.8 dB each.
         static let zapPeaks: [Float] = [0.496, 0.605, 0.354]
         static let waveStartPeak: Float = 0.220 // −19.7 dB
@@ -677,6 +688,23 @@ final class SoundEngine {
             noise(0.003, gain: 0.15, cutoff: 0.9, seed: 0x5E1C),
             partialTone(0.045, f: 987.77, partials: [(1, 1, 0), (2, 0.2, 0.015)], gain: 0.3, attack: 0.002),
         ]), peak: 0.149)]
+        // Hero text tick: E major scale steps from E5 to E6, a soft wooden "tock" (sine with a
+        // quick 2nd and 4th that die in ~10 ms) and a tiny click. Short (75 ms) and quiet.
+        let tickPartials: [Partial] = [(1, 1, 0), (2, 0.14, 0.012), (4, 0.07, 0.006)]
+        buffers[.heroTick] = zip([0.0, 2, 4, 5, 7, 9, 11, 12].enumerated(), CueMix.heroTickPeaks).map { step, peak in
+            normalized(mix([
+                noise(0.0025, gain: 0.06, cutoff: 0.7, seed: 0x71C0 + UInt32(step.offset)),
+                partialTone(0.075, f: Note.e5 * pow(2, step.element / 12), partials: tickPartials, gain: 0.3, attack: 0.002),
+            ]), peak: peak)
+        }
+        // "+N ITENS": four soft clicks getting darker (cards riffled together), then the tick's
+        // timbre on an E5–B5 fifth that rings a little longer. Says "and more", not "level up".
+        buffers[.heroMore] = [normalized(mix([0.9, 0.75, 0.6, 0.45].enumerated().map { k, cutoff in
+            delayed(noise(0.004, gain: 0.12, cutoff: cutoff, seed: 0x3A00 + UInt32(k)), by: Double(k) * 0.022)
+        } + [
+            delayed(chimes([(Note.e5, 0.24), (Note.b5, 0.17)], step: 0.04, tail: 0.16, partials: tickPartials,
+                           lastRing: 1.4, attack: 0.003), by: 0.075),
+        ]), peak: CueMix.heroMorePeak)]
         // Game over: the home key turns minor. A iv – V – i cadence in E minor in warm low bells,
         // (E4 A4 C5) → (D#4 F#4 B4) → (E4 G4 B4), with an E3 glow and a faint E5 on the last chord.
         buffers[.gameOver] = [normalized(mix([
