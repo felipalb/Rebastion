@@ -248,10 +248,14 @@ struct Enemy: Identifiable {
     var reflectReady = true
     /// Where the rotating shield faces (engine-space radians, y down).
     var shieldAngle = 0.0
+    /// Regenerating elites stop healing for a moment after each hit (seconds left).
+    var regenPause = 0.0
     /// Evolved Mecha arm cannons' health (left, right). A destroyed cannon stops firing.
     var cannonHealth: [Double] = []
 
     var isAlive: Bool { health > 0 }
+    /// A regenerating elite that is healing right now (hurt and not paused by a recent hit).
+    var isRegenerating: Bool { affix == .regen && regenPause <= 0 && health < maxHealth }
     /// Where a shielded enemy's shield faces, in engine radians (y down): straight down (π/2),
     /// toward the hero, and it never turns. A ball moving up that hits its lower half deals
     /// `GameEngine.shieldedBlock` of its damage; from above or the sides it takes full damage.
@@ -480,6 +484,9 @@ final class GameEngine {
     static let shieldArc = 0.8
     /// Share of a ball's damage that gets through a shielded enemy's shield (see `shieldFacing`).
     static let shieldedBlock = 0.2
+    /// Regen elites heal 5% of their health a second, but stop for this long after any hit
+    /// (even one a shield soaks up), so steady fire holds the healing off.
+    static let regenPauseAfterHit = 1.0
     /// Muralha barrier line, a little above the hero.
     var barrierY: CGFloat { heroY - 78 }
     var isOverclocked: Bool { overclockTimer > 0 }
@@ -2192,7 +2199,11 @@ final class GameEngine {
         enemy.status.freezeTime = max(0, enemy.status.freezeTime - dt)
         switch enemy.affix {
         case .regen:
-            if enemy.health > 0 { enemy.health = min(enemy.maxHealth, enemy.health + enemy.maxHealth * 0.05 * dt) }
+            if enemy.regenPause > 0 {
+                enemy.regenPause -= dt
+            } else if enemy.health > 0 {
+                enemy.health = min(enemy.maxHealth, enemy.health + enemy.maxHealth * 0.05 * dt)
+            }
         case .shield:
             enemy.shieldAngle += 2.4 * dt
         case .reflect, nil:
@@ -3036,6 +3047,7 @@ final class GameEngine {
         guard enemies[index].isAlive else { return }
         enemies[index].health -= amount
         enemies[index].lastHitType = type
+        enemies[index].regenPause = Self.regenPauseAfterHit
         stats.damageDealt += amount
     }
 
