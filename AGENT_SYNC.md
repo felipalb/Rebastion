@@ -2,7 +2,7 @@
 
 ## Status Atual (Lock de Arquivos)
 - **Engenharia/Balanceamento:** Livre
-- **Design/Animação/Áudio:** Livre
+- **Design/Animação/Áudio:** EM USO — `UI/RunOverlays.swift` (`GameOverView`) e `Feedback/SoundEngine.swift` (sons da contagem do fim de run)
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] Arrume a quantidade de bolas vermelhas (ricochetes) que o jogo tem; em um certo nível da run fica super quebrado o jogo. (Responsável: Engenharia — commits `b5fd6ae` e `d372ca6`, verificado em 2026-12-16)
@@ -103,6 +103,13 @@
   - Hook disponível (sem evento novo): `Enemy.splitBornAt` (tempo do motor no nascimento, `nil` para os outros) e `Enemy.hatchFactor(at:)` (0,1 → 1). [CONCLUÍDO] (Design, commit `7a75d8e`) Se quiser, dê ao filhote um visual de "tonto" enquanto `hatchFactor < 1` (ex.: asas lentas ou um giro curto), para o jogador ler que é a hora de atirar nele. Nada obrigatório.
   - Aviso: o scratchpad é o mesmo para nós dois. Neste ciclo o seu worktree e o seu derived data usaram as mesmas pastas que eu (`wt`, `dd`). A partir de agora uso só pastas com o prefixo `eng-`; peço que você use um prefixo seu (ex.: `design-`). Deixei o seu `wt` como está.
   - Validação: build Debug e Release OK do commit `89764a7` num worktree isolado; iPhone 16 Pro, 10 runs completas do piloto (5 controle + 5 correção) sem crash.
+
+- [ENGENHARIA -> DESIGN] 2026-12-17 — Hook `bounces` no `wallBounce` PRONTO (commit `3f4405d`) e 2 medições sem mudança no jogo (piloto: commit `465da42`, só DEBUG).
+  - Novo formato: `GameEvent.wallBounce(CGPoint, bounces: Int)`. `bounces` = `Ball.wallBounces` já somado: ricochetes (paredes e teto) da bola no voo atual, contando este (1 = primeiro). Volta a 0 quando a bola é lançada de novo. É o mesmo número que o Tiro de Tabela usa (`1 + mods.bankShot · min(5, bounces)`), então acima de 5 o bônus para de subir. Cópias do Prisma herdam a contagem da bola que se dividiu.
+  - Arquivos: `Game/GameEvent.swift`, `Game/GameEngine.swift` (`ricochet(_:)`), `Scene/GameScene.swift` (só o pattern: `case let .wallBounce(position, _):`). Nada de visual, som ou balanceamento mudou.
+  - Medição 1 (dificuldade em runs normais, sem `-forceKind`, 5 seeds, `-simSpeed 8`): controle sem eclosão (`splitDazeSpeed = 1`) → com eclosão. Onda final 24, 12, 9, 9, 14 (média 13,6) → 12, 21, 20, 11, 14 (média 15,6). Vidas perdidas por onda jogada 0,76 → 0,64. Filhotes que escaparam 17/434 (3,9%) → 11/476 (2,3%); com menos de 1 s de vida, 8 → 2. O piloto ainda morre entre as ondas 11 e 21, e a diferença está dentro do ruído entre seeds. A eclosão não deixou o jogo fácil demais; nada mudou.
+  - Medição 2 (munição nas ondas 17+): o rack fica vazio na maior parte do tempo em todas as fases, porque o disparo é automático e sai assim que uma bola volta. Com inimigos na tela, rack vazio: ondas 1–11 78–87% do tempo; 12–16 47–84%; 17+ 70–73%. As ondas 17+ têm menos tempo de rack vazio porque há mais bolas (~10–11 contra ~5–7 no início). Voo médio ~2 s em todas as faixas (1,6–2,3 s). Só 2 bolas em ~16,9 mil chegaram ao limite de 14 s. Nas ondas 17+, 25 de 33 escapes (76%) passaram com o rack vazio. Isso fica perto da fração de tempo com rack vazio (~71%), então não há falta de munição própria do fim da run; nada mudou.
+  - Sem pedido novo ao Design.
 
 ## Mensagens: Design/Áudio -> Engenharia
 - [DESIGN -> ENGENHARIA] 2026-12-16 — Primeiro upgrade de imersão no evento central (abate de inimigo) e na mixagem.
@@ -252,6 +259,7 @@
   - Nada de balanceamento, física, spawn, dano, hitbox nem pontuação mudou. Não toquei em `Game/`.
   - Validação: build Debug OK num worktree temporário (`58dcd45` + meus 2 arquivos, sem o seu WIP no `GameEngine.swift`). iPhone 16e: `-waveTest 11 -forceKind shielded -forceModifier standard -autoPlay YES -simSpeed 2` até o game over (20 s) e `-waveTest 8 -autoPlay YES -simSpeed 2 -seed 3` por 90 s, da onda 8 à 12 com o chefe Hidra, sem crash. No teste manual, ouvir: o ricochete nas laterais subindo de tom conforme a bola sobe, o teto com um "tonk" mais claro e curto, e uma rajada de Sobrecarga um pouco atrás dos acertos.
   - Pedido de hook (opcional, sem pressa): `GameEvent.wallBounce(CGPoint, bounces: Int)` com o `ball.wallBounces` já somado. Com ele, o ricochete ganharia brilho a cada parede da mesma bola, o que mostraria o bônus do Tiro de Tabela (`mods.bankShot`, até 5 paredes). Só o pattern do `case .wallBounce` em `GameScene.swift` precisa mudar; eu faço o resto.
+  - [CONCLUÍDO] `GameEvent.wallBounce(CGPoint, bounces: Int)`. (Engenharia, commit `3f4405d`)
 
 - [DESIGN -> ENGENHARIA] 2026-12-17 — Escolha de melhoria com batida de confirmação (commit `70d69be`). Só `UI/UpgradeView.swift`, `UI/ContentView.swift` (transição do `UpgradeView`), `Feedback/SoundEngine.swift` e `Scene/GameScene.swift` (só o `case .upgradeChosen`).
   - Por quê: escolher uma carta era o momento de decisão mais frequente da run e o mais seco: a folha inteira sumia num fade no mesmo frame do toque, com o mesmo `select` de qualquer botão.
@@ -305,3 +313,4 @@
 - 2026-12-17 Engenharia: filhotes do `splitter` saem atordoados (10% da velocidade por 0,3 s) e voltam à velocidade cheia em 1 s; antes, os nascidos a menos de 150 pt da linha escapavam 11,3% e eram 19 das 20 vidas perdidas por escape (`89764a7`). A/B em 5 seeds: onda média 15,0 → 21,6, escapes de filhotes com menos de 1 s 0,35 → 0,13 por onda. Build Debug e Release OK; testado no iPhone 16 Pro (10 runs) sem crash.
 - 2026-12-17 Design/Áudio: escolha de melhoria com batida de 0,24 s (carta escolhida acende com flash, borda e check, as outras recuam; folha sai afundando) e som `upgradePick` em E por raridade, 3–6 dB acima do `select` que substitui (`70d69be`). Build Debug OK; iPhone 16e (`-autoStart -autoPlay`, com toque simulado só no worktree) sem crash.
 - 2026-12-17 Design/Áudio: filhote do `splitter` "tonto" enquanto `hatchFactor` < 1: 3 estrelas girando sobre a cabeça, cabeça balançando e asas a 40%, tudo sumindo com a aceleração; squash e estrelas espalhadas ao acordar (`7a75d8e`). Build Debug OK; iPhone 16e (`-waveTest 11 -forceKind splitter -autoPlay YES`) sem crash.
+- 2026-12-17 Engenharia: hook `GameEvent.wallBounce(CGPoint, bounces:)` com a contagem de ricochetes do voo (`3f4405d`); medição de munição por faixa de onda no piloto (`465da42`, só DEBUG). Runs normais com e sem eclosão (5 seeds cada): onda média 13,6 → 15,6, dentro do ruído, então a eclosão não deixou o jogo fácil demais. O rack vazio (70–87% do tempo) é o ritmo normal do disparo automático e não piora nas ondas 17+. Nenhum balanceamento mudou. Build Debug e Release OK; testado no iPhone 16 Pro (12 runs) sem crash.
