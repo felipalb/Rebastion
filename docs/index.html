@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rebastion — Roguelite de arena neon</title>
+<meta name="description" content="Rebastion é um roguelite de arena em pixel-art neon para iPhone. Mire com um dedo, sobreviva a ondas implacáveis e monte uma build única.">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+  :root { --bg:#0b0820; --panel:#151036; --text:#ece9ff; --muted:#a59fd0; --neon:#38f2ff; --pink:#ff3fa4; --lime:#b6ff3b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  a { color:var(--neon); }
+  .wrap { max-width:880px; margin:0 auto; padding:48px 16px 64px; }
+  header { text-align:center; }
+  header img { width:128px; height:128px; border-radius:28px; image-rendering:pixelated; box-shadow:0 0 40px rgba(56,242,255,.35); }
+  h1 { font-size:clamp(2.4rem, 8vw, 3.6rem); margin:20px 0 4px; letter-spacing:.06em; text-transform:uppercase;
+       background:linear-gradient(90deg,var(--neon),var(--pink)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .tag { color:var(--muted); font-size:1.15rem; margin:0 0 28px; }
+  .cta { display:inline-block; padding:14px 28px; border-radius:14px; background:var(--neon); color:#05121a; font-weight:700; text-decoration:none; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; margin-top:48px; }
+  .card { background:var(--panel); border:1px solid rgba(56,242,255,.18); border-radius:16px; padding:20px; }
+  .card h2 { font-size:1.05rem; margin:0 0 8px; color:var(--lime); text-transform:uppercase; letter-spacing:.04em; }
+  .card p { margin:0; color:var(--muted); }
+  footer { margin-top:56px; text-align:center; color:var(--muted); font-size:.9rem; }
+  footer a { margin:0 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="icon.png" alt="Ícone do Rebastion">
+    <h1>Rebastion</h1>
+    <p class="tag">Mire com um dedo. Sobreviva às ondas. Monte a build perfeita.</p>
+    <!-- Troque o href pelo link do app na App Store quando ele estiver publicado -->
+    <a class="cta" href="#">Em breve na App Store</a>
+  </header>
+
+  <section class="grid">
+    <div class="card"><h2>Roguelite de arena</h2><p>Seu herói dispara sozinho. Arraste para mirar, elimine a onda, escolha uma mutação e encare a próxima. A cada cinco ondas, um chefe.</p></div>
+    <div class="card"><h2>Tiros elementais e fusões</h2><p>Ígneo, glacial, voltaico, tóxico, detonador, fantasma e vampírico se combinam em fusões como Núcleo de Plasma e Tempestade Glacial.</p></div>
+    <div class="card"><h2>Quatro heróis</h2><p>Vanguarda, Ricochete, Pyra e Glacius, cada um com kit inicial e ultimate próprios: Pulso Nova, Estase, Tempestade e Revoada.</p></div>
+    <div class="card"><h2>Chefes colossais</h2><p>Soberano do Vazio, Hidra Neon, Colosso Mecha e Serafim de Lâminas, com padrões de ataque que exigem leitura e reflexo.</p></div>
+    <div class="card"><h2>Evolução visual</h2><p>Coroa, capa, pods, satélites, halo e núcleo transformam o visual do herói ao longo da run, em quatro tiers de raridade.</p></div>
+    <div class="card"><h2>Progresso permanente</h2><p>Invista núcleos no Laboratório, desbloqueie heróis e dispute placares e 17 conquistas no Game Center.</p></div>
+  </section>
+
+  <footer>
+    <a href="suporte.html">Suporte</a>
+    <a href="suporte.html#privacidade">Privacidade</a>
+    <p>© 2026 Rebastion</p>
+  </footer>
+</div>
+</body>
+</html>
