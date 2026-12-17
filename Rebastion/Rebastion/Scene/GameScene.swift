@@ -149,6 +149,57 @@ final class GameScene: SKScene {
     private var boltPool: [SKSpriteNode] = []
     private static let maxBoltSegments = 96
 
+    /// Readability around the boss: flashes step back and damage numbers gather into one tally,
+    /// so the boss and its shots stay visible. Visual only; damage and hitboxes are untouched.
+    private enum BossClarity {
+        /// Effects step back fully within `inner` × boss radius and not at all past `outer`
+        /// (the sprite reaches ~1.67 × radius).
+        static let inner: CGFloat = 1.8
+        static let outer: CGFloat = 2.8
+        /// At full focus a flare shrinks toward this side and peaks at this alpha (small hit
+        /// flares keep more of their punch).
+        static let flareMaxSide: CGFloat = 90
+        static let flareAlpha: CGFloat = 0.5
+        static let smallFlareAlpha: CGFloat = 0.8
+        static let explosionMaxSide: CGFloat = 110
+        static let explosionAlpha: CGFloat = 0.4
+        /// Rings on the boss lose this share of their alpha (they still read as the telegraph).
+        static let ringDim: CGFloat = 0.35
+        /// Hits within this × radius of the boss count toward its tally.
+        static let tallyReach: CGFloat = 1.6
+        /// Seconds the tally holds after the last hit before it rises and fades.
+        static let tallyHold = 0.55
+        static let tallyFontSize: CGFloat = 19
+    }
+    /// fxLayer sits above bullets (5 vs 4). Big flashes drop to 3.8: still over balls (3), under
+    /// the shots, so a blast never hides an incoming bullet.
+    private static let underBulletsZ: CGFloat = -1.2
+    /// Flares at least this big draw under the bullets.
+    private static let flareUnderBulletsSize: CGFloat = 40
+    /// Hi-res thin ring for big rings on the boss (stroke ~4 pt at a 110 pt radius instead of ~11
+    /// pt plus glow). Margins leave room for the glow, so it isn't clipped square at the edges.
+    private static let thinRingRadiusRatio: CGFloat = 116 / 128
+    private static let thinRing: SKTexture = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).image { context in
+            let cg = context.cgContext
+            let rect = CGRect(x: 12, y: 12, width: 232, height: 232)
+            cg.setShadow(offset: .zero, blur: 6, color: UIColor.white.cgColor)
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(4)
+            cg.strokeEllipse(in: rect)
+            cg.setShadow(offset: .zero, blur: 0, color: nil)
+            cg.strokeEllipse(in: rect)
+        }
+        return SKTexture(image: image)
+    }()
+    private var bossZoneCache: (time: Double, zone: (center: CGPoint, radius: CGFloat)?) = (-1, nil)
+    private var bossTally: SKLabelNode?
+    private var bossTallyAmount = 0.0
+    /// Recent damage-number spots, so numbers landing on the same spot fan out instead of stacking.
+    private var recentLabelSpots: [(point: CGPoint, time: Double)] = []
+
     private var lastUpdate: TimeInterval?
     private var hitStop = 0.0
     private var slowMotion = 0.0
@@ -2376,18 +2427,23 @@ final class GameScene: SKScene {
 
     /// Spinning star flash. Pooled like `ring(...)`: a mass clear used to spawn hundreds of
     /// fresh sprites per frame. Past the cap small flares are skipped (sparks and rings still
-    /// mark the spot); big showcase flares always play.
-    private func flare(at position: CGPoint, color: UIColor, size side: CGFloat, duration: Double, rotation: CGFloat = 0) {
-        guard activeFlares < Self.maxActiveFlares || side >= Self.flareCapExemptSize else { return }
+    /// mark the spot); big showcase flares always play. On the boss they shrink and dim, and big
+    /// ones draw under the bullets, so the boss and its shots stay readable.
+    private func flare(at position: CGPoint, color: UIColor, size requested: CGFloat, duration: Double, rotation: CGFloat = 0) {
+        guard activeFlares < Self.maxActiveFlares || requested >= Self.flareCapExemptSize else { return }
         let flare = flarePool.popLast() ?? {
             let node = SKSpriteNode(texture: SceneTextures.flare)
             node.blendMode = .add
             return node
         }()
+        let focus = bossFocus(at: position)
+        let side = requested + (min(requested, BossClarity.flareMaxSide) - requested) * focus
+        let floor = requested < Self.flareUnderBulletsSize ? BossClarity.smallFlareAlpha : BossClarity.flareAlpha
         flare.size = CGSize(width: side, height: side)
         flare.color = color
         flare.colorBlendFactor = color == .white ? 0 : 0.65
-        flare.alpha = 1
+        flare.alpha = 1 + (floor - 1) * focus
+        flare.zPosition = requested >= Self.flareUnderBulletsSize || focus > 0 ? Self.underBulletsZ : 0
         flare.position = position
         flare.zRotation = rotation
         flare.setScale(0.3)
@@ -2485,11 +2541,17 @@ final class GameScene: SKScene {
             node.blendMode = .add
             return node
         }()
+        // On the boss, a big ring (cannon spin-up, transform) uses the thin hi-res texture: the
+        // 128 px one stretched past ~40 pt swells into a fat donut over the boss and its shots.
+        let focus = bossFocus(at: position)
+        let thin = focus > 0 && max(start, end) >= Self.flareUnderBulletsSize
+        ring.texture = thin ? Self.thinRing : SceneTextures.ring
         // Sized so the stroke sits on a 10 pt radius at scale 1, as the old shape node did.
-        let side = 20 / SceneTextures.ringRadiusRatio
+        let side = 20 / (thin ? Self.thinRingRadiusRatio : SceneTextures.ringRadiusRatio)
         ring.size = CGSize(width: side, height: side)
         ring.color = color
-        ring.alpha = min(1, 0.55 + 0.15 * width)
+        ring.alpha = min(1, 0.55 + 0.15 * width) * (1 - BossClarity.ringDim * focus)
+        ring.zPosition = focus > 0 ? Self.underBulletsZ : 0
         ring.position = position
         ring.setScale(start / 10)
         fxLayer.addChild(ring)
@@ -2507,21 +2569,46 @@ final class GameScene: SKScene {
         }
     }
 
+    /// The ring still marks the real blast radius; only the soft glow steps back on the boss.
     private func explosion(at position: CGPoint, radius: CGFloat, color: UIColor) {
-        let flash = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: radius * 2.6, height: radius * 2.6))
+        let focus = bossFocus(at: position)
+        let full = radius * 2.6
+        let side = full + (min(full, BossClarity.explosionMaxSide) - full) * focus
+        let peak = 1 + (BossClarity.explosionAlpha - 1) * focus
+        let flash = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side, height: side))
         flash.color = color
         flash.colorBlendFactor = 1
         flash.blendMode = .add
         flash.position = position
+        flash.alpha = peak
+        // Under the bullets (still over balls): the glow never hides a shot.
+        flash.zPosition = Self.underBulletsZ
         flash.setScale(0.4)
         fxLayer.addChild(flash)
         flash.run(.sequence([
-            .group([.scale(to: 1, duration: 0.12), .fadeAlpha(to: 0.9, duration: 0.05)]),
+            .group([.scale(to: 1, duration: 0.12), .fadeAlpha(to: 0.9 * peak, duration: 0.05)]),
             .fadeOut(withDuration: 0.25),
             .removeFromParent(),
         ]))
         ring(at: position, color: color, from: radius * 0.3, to: radius, duration: 0.3, width: 4)
-        burst(at: position, color: color, count: 22, speed: radius * 3.2, lifetime: 0.4, scale: 0.6)
+        burst(at: position, color: color, count: focus > 0.5 ? 12 : 22, speed: radius * 3.2, lifetime: 0.4, scale: 0.6)
+    }
+
+    /// Where the living boss is this frame (scene space) and its body radius. Cached per frame.
+    private func bossZone() -> (center: CGPoint, radius: CGFloat)? {
+        if bossZoneCache.time != sceneTime {
+            let boss = engine.phase == .playing ? engine.enemies.first { $0.kind == .boss && $0.isAlive } : nil
+            bossZoneCache = (sceneTime, boss.map { (point($0.position), $0.radius) })
+        }
+        return bossZoneCache.zone
+    }
+
+    /// 1 on and right around the living boss, easing to 0 a little past its sprite.
+    private func bossFocus(at p: CGPoint) -> CGFloat {
+        guard let zone = bossZone(), zone.radius > 0 else { return 0 }
+        let reach = hypot(p.x - zone.center.x, p.y - zone.center.y) / zone.radius
+        let t = min(1, max(0, (BossClarity.outer - reach) / (BossClarity.outer - BossClarity.inner)))
+        return t * t * (3 - 2 * t)
     }
 
     /// Jagged bolt between two points, drawn as pooled sprite segments sharing one beam texture
@@ -2588,8 +2675,24 @@ final class GameScene: SKScene {
         overlay.run(.fadeOut(withDuration: 0.3))
     }
 
+    /// Floating damage number. On the boss, hits add into one tally beside it; elsewhere numbers
+    /// landing on one spot fan out, and small ones fade sooner.
     private func damageLabel(_ amount: Double, at position: CGPoint, color: UIColor, critical: Bool, small: Bool = false) {
-        guard showDamageNumbers, activeLabels < 60 else { return }
+        guard showDamageNumbers else { return }
+        if let zone = bossZone(), hypot(position.x - zone.center.x, position.y - zone.center.y) <= zone.radius * BossClarity.tallyReach {
+            addToBossTally(amount, zone: zone, critical: critical)
+            return
+        }
+        guard activeLabels < 60 else { return }
+        // Fan out: each number already on this spot pushes the new one up and to alternate sides.
+        recentLabelSpots.removeAll { sceneTime - $0.time > 0.2 }
+        let crowd = recentLabelSpots.reduce(0) { hypot($1.point.x - position.x, $1.point.y - position.y) < 22 ? $0 + 1 : $0 }
+        // A fifth plain number on one spot adds nothing readable.
+        if crowd >= 4, !critical { return }
+        if recentLabelSpots.count >= 16 { recentLabelSpots.removeFirst() }
+        recentLabelSpots.append((position, sceneTime))
+        let fanSide: CGFloat = crowd.isMultiple(of: 2) ? 1 : -1
+        let fan = CGPoint(x: fanSide * 12 * CGFloat((crowd + 1) / 2), y: 10 * CGFloat(crowd))
         let label = labelPool.popLast() ?? {
             let l = SKLabelNode(fontNamed: "AvenirNext-Heavy")
             l.verticalAlignmentMode = .center
@@ -2601,7 +2704,8 @@ final class GameScene: SKScene {
         label.fontSize = critical ? 26 : (small ? 13 : 17)
         label.fontColor = color
         label.alpha = 1
-        label.position = CGPoint(x: position.x + CGFloat.random(in: -10...10), y: position.y + 8)
+        label.horizontalAlignmentMode = .center
+        label.position = CGPoint(x: position.x + fan.x + CGFloat.random(in: -6...6), y: position.y + 8 + fan.y)
         label.setScale(critical ? 0.4 : 0.7)
         textLayer.addChild(label)
         activeLabels += 1
@@ -2612,14 +2716,61 @@ final class GameScene: SKScene {
             .scale(to: critical ? 1.35 : 1.1, duration: 0.07),
             .scale(to: 1, duration: 0.1),
         ])
+        // Small ticks (damage over time) clear fastest, plain hits a bit sooner than before, crits linger.
+        let hold = critical ? 0.4 : (small ? 0.12 : 0.2)
+        let fade = critical ? 0.3 : (small ? 0.2 : 0.25)
         label.run(.sequence([
-            .group([rise, pop, .sequence([.wait(forDuration: critical ? 0.4 : 0.25), .fadeOut(withDuration: 0.3)])]),
+            .group([rise, pop, .sequence([.wait(forDuration: hold), .fadeOut(withDuration: fade)])]),
             .removeFromParent(),
         ])) { [weak self, weak label] in
             guard let self, let label else { return }
             self.activeLabels -= 1
             if self.labelPool.count < 80 { self.labelPool.append(label) }
         }
+    }
+
+    /// One running number beside the boss instead of a stack over its body and shots. Each hit
+    /// adds, pops it (bigger and gold on a crit) and restarts the hold; then it rises and fades.
+    private func addToBossTally(_ amount: Double, zone: (center: CGPoint, radius: CGFloat), critical: Bool) {
+        let tally = bossTally ?? {
+            let label = SKLabelNode(fontNamed: "AvenirNext-Heavy")
+            label.verticalAlignmentMode = .center
+            label.fontSize = BossClarity.tallyFontSize
+            bossTally = label
+            return label
+        }()
+        if tally.parent == nil {
+            bossTallyAmount = 0
+            // Pick the roomier side once per tally, so it doesn't hop as the boss drifts.
+            tally.horizontalAlignmentMode = zone.center.x <= size.width / 2 ? .left : .right
+            tally.fontColor = .white
+            textLayer.addChild(tally)
+        }
+        bossTallyAmount += amount
+        tally.text = "\(Int(bossTallyAmount.rounded()))"
+        let side: CGFloat = tally.horizontalAlignmentMode == .left ? 1 : -1
+        let x = zone.center.x + side * (zone.radius * 1.75 + 12)
+        tally.position = CGPoint(x: min(max(x, 24), size.width - 24), y: zone.center.y + zone.radius * 0.4)
+        tally.alpha = 1
+
+        tally.removeAction(forKey: "pop")
+        tally.setScale(1)
+        tally.run(.sequence([
+            .scale(to: critical ? 1.4 : 1.15, duration: critical ? 0.06 : 0.05),
+            .scale(to: 1, duration: critical ? 0.14 : 0.1),
+        ]), withKey: "pop")
+        if critical {
+            tally.fontColor = Neon.gold
+            tally.run(.sequence([.wait(forDuration: 0.22), .run { [weak tally] in tally?.fontColor = .white }]), withKey: "tint")
+        }
+
+        let rise = SKAction.moveBy(x: 0, y: 22, duration: 0.35)
+        rise.timingMode = .easeOut
+        tally.run(.sequence([
+            .wait(forDuration: BossClarity.tallyHold),
+            .group([rise, .fadeOut(withDuration: 0.35)]),
+            .removeFromParent(),
+        ]), withKey: "life")
     }
 
     // MARK: Shake

@@ -186,6 +186,8 @@ struct BossBar: View {
             Text(title)
                 .font(.caption.weight(.black))
                 .foregroundStyle(GamePalette.coral)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.12))
@@ -226,13 +228,20 @@ struct BannerView: View {
             Text(banner.title)
                 .font(.system(size: banner.style == .combo ? 30 : 34, weight: .black, design: .rounded))
                 .foregroundStyle(color)
+                // One line, shrunk to fit: "ARMADURA COMPLETA" is ~402 pt at 34 pt, wider than
+                // the iPhone 16e (390 pt), and a two-line title jumps the banner's height.
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .shadow(color: color.opacity(0.9), radius: 12)
             if let subtitle = banner.subtitle {
                 Text(subtitle)
                     .font(.headline.weight(.heavy))
                     .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
             }
         }
+        .padding(.horizontal, 16)
         .padding(.top, 22)
         .multilineTextAlignment(.center)
     }
@@ -284,18 +293,25 @@ struct UltimateChargeBar: View {
     var jammed = false
     /// Two seconds after it fills, the icon stops pulsing so the HUD settles down.
     @State private var settled = false
+    /// Bumped when the reactor jams (short lock pulse) and when it frees up (spring pop).
+    @State private var jamTrigger = 0
+    @State private var unlockTrigger = 0
 
     private var ratio: Double { min(1, max(0, charge)) }
     private var ready: Bool { ratio >= 1 }
     private var percent: Int { Int((ratio * 100).rounded(.down)) }
+    private var locked: Bool { jammed && !ready }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: jammed && !ready ? "lock.fill" : kind.symbol)
+            Image(systemName: locked ? "lock.fill" : kind.symbol)
                 .font(.system(size: 11, weight: .black))
-                .foregroundStyle(jammed && !ready ? Color.red : ready ? .white : kind.color)
+                .foregroundStyle(locked ? Color.red : ready ? .white : kind.color)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 38, alignment: .leading)
                 .symbolEffect(.pulse, isActive: ready && !settled)
+                .symbolEffect(.bounce, value: jamTrigger)
+                .modifier(UnlockPop(trigger: unlockTrigger, peak: 1.45))
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.1))
@@ -317,10 +333,13 @@ struct UltimateChargeBar: View {
                 content.opacity(ready ? glow : 1)
             } animation: { _ in .easeInOut(duration: 0.5) }
             .animation(.easeOut(duration: 0.2), value: ratio)
+            .animation(.easeOut(duration: 0.35), value: locked)
             Group {
-                if jammed && !ready {
+                if locked {
                     Text("TRAVADA")
                         .foregroundStyle(.red)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .modifier(JamPulse(trigger: jamTrigger))
                 } else if cooldown > 0 {
                     Text("\(cooldown)s")
                         .foregroundStyle(.white.opacity(0.5))
@@ -334,8 +353,17 @@ struct UltimateChargeBar: View {
                 }
             }
             .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
+            // "TRAVADA" is ~57 pt in this font: shrink it into the slot instead of breaking
+            // into "TRAVAD / A" on narrow phones (iPhone 16e).
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
             .frame(width: 50, alignment: .trailing)
+            .modifier(UnlockPop(trigger: unlockTrigger, peak: 1.3))
             .animation(.snappy(duration: 0.2), value: percent)
+            .animation(.spring(duration: 0.4, bounce: 0.5), value: locked)
+        }
+        .onChange(of: locked) { _, now in
+            if now { jamTrigger += 1 } else { unlockTrigger += 1 }
         }
         .task(id: ready) {
             settled = false
@@ -345,7 +373,43 @@ struct UltimateChargeBar: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Carga da ultimate")
-        .accessibilityValue(ready ? "Pronta" : "\(percent)%")
+        .accessibilityValue(locked ? "Travada" : ready ? "Pronta" : "\(percent)%")
+    }
+}
+
+/// Spring overshoot when the ultimate comes back from the jam: pops past `peak` and settles.
+private struct UnlockPop: ViewModifier {
+    let trigger: Int
+    let peak: CGFloat
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { view, scale in
+            view.scaleEffect(scale)
+        } keyframes: { _ in
+            KeyframeTrack {
+                SpringKeyframe(peak, duration: 0.1, spring: .snappy)
+                SpringKeyframe(1.0, duration: 0.45, spring: .bouncy(duration: 0.45, extraBounce: 0.15))
+            }
+        }
+    }
+}
+
+/// Short throb as the reactor locks: two quick beats, then still (no endless pulsing).
+private struct JamPulse: ViewModifier {
+    let trigger: Int
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { view, scale in
+            view.scaleEffect(scale)
+        } keyframes: { _ in
+            KeyframeTrack {
+                CubicKeyframe(1.0, duration: 0.12)
+                SpringKeyframe(1.22, duration: 0.08)
+                SpringKeyframe(1.0, duration: 0.14)
+                SpringKeyframe(1.14, duration: 0.08)
+                SpringKeyframe(1.0, duration: 0.2)
+            }
+        }
     }
 }
 
@@ -414,6 +478,8 @@ struct MoveHint: View {
         HStack(spacing: 6) {
             Image(systemName: "hand.draw.fill")
             Text("ARRASTE PARA MOVER · TOQUE PARA MIRAR")
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .font(.system(size: 12, weight: .black))
         .padding(.horizontal, 10)
