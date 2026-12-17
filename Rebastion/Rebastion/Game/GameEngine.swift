@@ -555,10 +555,16 @@ final class GameEngine {
     /// with the threat so grunts and tanks harass the hero instead of only walking down.
     private var hordeFireChance: Double { min(0.35, max(0, 0.03 * (threat - 3))) }
 
+    /// Enemy toughness: +17% per threat point up to `lateThreat`, then +11%. The player's build
+    /// saturates around there (upgrades run out), so the steeper rate would turn the late run
+    /// into a cliff where each wave is ~20% harder with nothing to answer it.
     private var healthScale: Double {
         let modifierScale = waveModifier == .armored ? 1.55 : 1
-        return pow(1.17, threat - 1) * modifierScale * mods.enemyHealth
+        let early = min(threat, Self.lateThreat) - 1
+        let late = max(0, threat - Self.lateThreat)
+        return pow(1.17, early) * pow(1.11, late) * modifierScale * mods.enemyHealth
     }
+    static let lateThreat = 25.0
 
     private var descentSpeed: CGFloat {
         let frenzy: CGFloat = waveModifier == .frenzy ? 1.55 : 1
