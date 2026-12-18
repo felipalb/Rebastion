@@ -75,10 +75,14 @@ final class GameScene: SKScene {
     /// (it speeds up as the fuse burns).
     private var ultimateFuseTimer = 0.0
     private var ultimateAuraPhase = 0.0
+    /// The fuse stays mute until this scene time, so its first ticks never talk over the
+    /// "ultimate full" chime.
+    private var ultimateFuseQuietUntil = 0.0
 
     /// The full ultimate waiting for its moment (`engine.ultimateHoldRatio` 0 → 1): rings close
     /// on the hero every 0.55 s at first, every 0.15 s just before the forced shot, and grow
-    /// bolder; the aura beats from 7 to 21 rad/s.
+    /// bolder; the aura beats from 7 to 21 rad/s. Each ring ticks (`playFuseTick`), climbing a
+    /// fifth with the ratio, except in the `quietAfterReady` s after the "full" chime.
     private enum UltimateFuse {
         static let slowEvery = 0.55
         static let fastEvery = 0.15
@@ -86,6 +90,7 @@ final class GameScene: SKScene {
         static let ringTo: CGFloat = 16
         static let auraSlow = 7.0
         static let auraFast = 21.0
+        static let quietAfterReady = 0.45
     }
     /// Slow neon motes drifting up the empty arena while it doubles as the home screen.
     private let menuMotes = SKEmitterNode()
@@ -1418,6 +1423,9 @@ final class GameScene: SKScene {
         let tint = engine.config.ultimate.tint
         ring(at: center, color: ratio > 0.7 ? tint.mixed(with: .white, by: 0.4) : tint,
              from: UltimateFuse.ringFrom, to: UltimateFuse.ringTo, duration: 0.3, width: 2 + 2 * CGFloat(ratio))
+        if sceneTime >= ultimateFuseQuietUntil {
+            feedback.sound.playFuseTick(ratio: ratio)
+        }
     }
 
     // MARK: Hero frame animation
@@ -2539,6 +2547,7 @@ final class GameScene: SKScene {
                 sound.play(.heal)
                 haptics.notify(.success)
             case let .ultimate(kind, position):
+                sound.stop(.fuseTick)
                 ultimateBlast(kind, at: point(position))
             case let .vortexOpened(position, radius, ultimate):
                 ring(at: point(position), color: ultimate ? UltimateKind.singularity.tint : BallType.gravity.uiColor, from: radius * 1.2, to: 10, duration: 0.35, width: 3)
@@ -2637,6 +2646,7 @@ final class GameScene: SKScene {
                 sound.play(.bossWarn, volume: 0.6)
                 haptics.notify(.warning)
             case .pulseReady:
+                ultimateFuseQuietUntil = sceneTime + UltimateFuse.quietAfterReady
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
                 let tint = engine.config.ultimate.tint
                 ring(at: center, color: tint, from: 10, to: 110, duration: 0.5, width: 5)

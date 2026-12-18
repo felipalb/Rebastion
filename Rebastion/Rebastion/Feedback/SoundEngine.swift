@@ -54,6 +54,10 @@ final class SoundEngine {
         /// back to major (variant 0: E major bell roll to E6 with a B6 glint, for the first chip;
         /// variant 1: a shorter B5–E6–G#6 answer, for a second chip right after).
         case recordStamp
+        /// The full ultimate's fuse burning: one dry tick per ring closing on the hero, a soft
+        /// E5 "tik" with a few sparks of the fuse (2 spark draws). `playFuseTick` raises it up to
+        /// a fifth as the fuse runs out.
+        case fuseTick
 
         var minInterval: CFTimeInterval {
             switch self {
@@ -71,6 +75,7 @@ final class SoundEngine {
             case .bankCharge: 0.06
             case .bankCap: 0.12
             case .tally: 0.06
+            case .fuseTick: 0.12
             default: 0.05
             }
         }
@@ -104,6 +109,7 @@ final class SoundEngine {
         var picksRandomVariant: Bool {
             switch self {
             case .kill, .bounce, .ceilingBounce, .hurt, .enemyShot, .crit, .zap, .shield, .explosion, .breach, .shieldBlock: true
+            case .fuseTick: true
             default: false
             }
         }
@@ -229,6 +235,9 @@ final class SoundEngine {
         /// doubling it and climbs a hair with each wall. 5th wall (the cap): −33.5 dB, the one
         /// that should be noticed.
         static let bankChargePeaks: [Float] = [0.042, 0.043, 0.050, 0.047, 0.053]
+        /// Fuse tick, per spark draw: −30 dB weighted, level with the `select` tick and well under
+        /// the hits, so it reads through the combat music without nagging.
+        static let fuseTickPeaks: [Float] = [0.21, 0.244]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
@@ -381,6 +390,24 @@ final class SoundEngine {
     /// Critical hit: a random "clank" timbre that climbs with the chain exactly like `playHit`.
     func playCrit(combo: Int, volume: Float) {
         play(.crit, volume: volume, pitch: HitMix.pitch(combo: combo))
+    }
+
+    /// The ultimate fuse: `ratio` 0…1 = how far the full charge has burned toward its forced shot
+    /// (`GameEngine.ultimateHoldRatio`). The tick climbs a fifth (E5 → B5) and leans in from
+    /// −2.5 dB to full as the fuse runs out; its 0.12 s cooldown caps it under the rings' fastest
+    /// beat (0.15 s).
+    func playFuseTick(ratio: Double) {
+        let r = Float(max(0, min(1, ratio)))
+        play(.fuseTick, volume: 0.75 + 0.25 * r, pitch: pow(2, 7 * r / 12))
+    }
+
+    /// Cuts every copy of `sound` still ringing (the fuse when the ultimate goes off).
+    func stop(_ sound: Sound) {
+        let now = CACurrentMediaTime()
+        for voice in players.indices where voiceSound[voice] == sound && voiceEnds[voice] > now {
+            players[voice].stop()
+            voiceEnds[voice] = now
+        }
     }
 
     /// The player committing an upgrade card: the pick phrase for the card's rarity.
@@ -797,6 +824,16 @@ final class SoundEngine {
             strikes([(0, Note.b5, 0.22, 0.14), (0.035, Note.e6, 0.2, 0.16), (0.07, Note.gs6, 0.18, 0.32)],
                     partials: bankGlass, attack: 0.0015),
         ]), peak: CueMix.bankChargePeaks[4])]
+        // Fuse tick: a 3 ms click, a dry E5 "tik" (sine and a glassy 2.76× that die in ~20 ms)
+        // and a pinch of sparks off the burning fuse, all gone in 60 ms.
+        buffers[.fuseTick] = zip([UInt32(0xF05E), 0xF05F], CueMix.fuseTickPeaks).map { seed, peak in
+            normalized(mix([
+                noise(0.003, gain: 0.3, cutoff: 0.8, seed: seed, attack: 0.001),
+                partialTone(0.05, f: Note.e5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007), (2, 0.15, 0.012)],
+                            gain: 0.4, attack: 0.001),
+                crackles(0.06, rate: 260, seed: seed ^ 0x5A5A, gain: 0.35),
+            ]), peak: peak)
+        }
         // Ball hit: three short impact timbres (no square wave). Each streak tier opens the
         // click's filter and adds a "glint" overtone; from tier 2 a faint inharmonic ping rings.
         // Pitch rises at play time (`playHit`), so the buffers stay level-matched.
