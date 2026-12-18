@@ -178,6 +178,12 @@ struct BossFinale {
     }
 }
 
+/// What sets off a full ultimate charge (raw values name it in the `-autoPlay` report).
+enum UltimateTrigger: String {
+    case boss = "chefe", crowd = "multidão", low = "embaixo", urgent = "urgente"
+    case shots = "tiros", floor = "chão", hold = "teto"
+}
+
 /// Elite modifiers: past a threat level, some elites roll one.
 enum EliteAffix: CaseIterable {
     /// A shield orbits the elite and blocks balls coming from its side.
@@ -539,10 +545,13 @@ final class GameEngine {
     static let autoAimLane: CGFloat = 30
     /// After a Pulse the reactor overheats and gains no charge for this long.
     static let pulseCooldownDuration = 12.0
-    /// Charge per second while enemies are in view (kills add on top). On its own: 75 s.
-    static let ultimateChargePerSecond = 1.0 / 75
-    /// Longest a full charge waits for a good moment with enemies in view before going off.
+    /// Charge per second while enemies are in view (kills add on top). On its own: 90 s.
+    static let ultimateChargePerSecond = 1.0 / 90
+    /// Longest a full charge waits for a good moment with enemies in view before going off...
     static let ultimateMaxHold = 3.5
+    /// ...as long as this many enemies are in view: fewer keeps it stored (a 1–2 enemy shot is
+    /// wasted). The other triggers (boss, enemy about to get through, ...) don't need it.
+    static let ultimateMinTargets = 3
     /// A full charge fires at once with this many enemies in view...
     static let ultimateCrowd = 10
     /// ...or this many in the lower half of the arena...
@@ -979,7 +988,7 @@ final class GameEngine {
     // MARK: Ultimate (automatic)
 
     /// The ultimate fires on its own. It charges with time in a fight plus kills, and once full
-    /// it waits for a moment worth the shot (see `ultimateWorthFiring`), up to `ultimateMaxHold`
+    /// it waits for a moment worth the shot (see `ultimateTrigger`), up to `ultimateMaxHold`
     /// seconds with enemies in view. An empty screen keeps it stored.
     private func updateUltimate(_ dt: Double, visible: [Enemy]) {
         #if DEBUG
@@ -993,31 +1002,34 @@ final class GameEngine {
             gainPulseEnergy(Self.ultimateChargePerSecond * dt, waveScaled: false)
             return
         }
-        ultimateHold += dt
-        if ultimateWorthFiring(visible) || ultimateHold >= Self.ultimateMaxHold {
-            fireUltimate()
+        ultimateHold = min(ultimateHold + dt, Self.ultimateMaxHold)
+        if let trigger = ultimateTrigger(visible) {
+            fireUltimate(trigger)
         }
     }
 
-    /// A full charge goes off at once for a boss, a crowd, a crowd low on the screen or an enemy
-    /// about to get through; Espelho also for a volley of shots, Muralha for a broken floor.
-    private func ultimateWorthFiring(_ visible: [Enemy]) -> Bool {
-        if visible.contains(where: { $0.kind == .boss }) { return true }
-        if visible.count >= Self.ultimateCrowd { return true }
+    /// Why a full charge goes off now: a boss, a crowd, a crowd low on the screen or an enemy
+    /// about to get through; Espelho also for a volley of shots, Muralha for a broken floor;
+    /// else the end of `ultimateMaxHold` with `ultimateMinTargets` in view. Nil keeps it waiting.
+    private func ultimateTrigger(_ visible: [Enemy]) -> UltimateTrigger? {
+        if visible.contains(where: { $0.kind == .boss }) { return .boss }
+        if visible.count >= Self.ultimateCrowd { return .crowd }
         let low = visible.count { $0.position.y > heroY * 0.5 }
-        if low >= Self.ultimateLowCrowd { return true }
+        if low >= Self.ultimateLowCrowd { return .low }
         let urgent = visible.contains { enemy in
             enemy.kind != .shooter && Double((heroY - enemy.position.y) / max(enemy.speed, 1)) < Self.ultimateUrgentSeconds
         }
-        if urgent { return true }
+        if urgent { return .urgent }
         switch config.ultimate {
-        case .mirror: return bullets.count >= Self.ultimateMirrorShots
-        case .bulwark: return !brokenGround.isEmpty
-        default: return false
+        case .mirror where bullets.count >= Self.ultimateMirrorShots: return .shots
+        case .bulwark where !brokenGround.isEmpty: return .floor
+        default: break
         }
+        if ultimateHold >= Self.ultimateMaxHold, visible.count >= Self.ultimateMinTargets { return .hold }
+        return nil
     }
 
-    private func fireUltimate() {
+    private func fireUltimate(_ trigger: UltimateTrigger) {
         guard canPulse else { return }
         specialEnergy = 0
         ultimateHold = 0
@@ -1025,6 +1037,9 @@ final class GameEngine {
         pulseCooldownSeconds = Int(pulseCooldown.rounded(.up))
         let kind = config.ultimate
         var origin = heroPosition
+        #if DEBUG
+        debugNoteUltimate(trigger)
+        #endif
         switch kind {
         case .pulse: firePulseNova()
         case .stasis: fireStasis()
@@ -1038,9 +1053,6 @@ final class GameEngine {
         case .overclock: overclockTimer = Self.overclockDuration
         }
         events.append(.ultimate(kind, origin))
-        #if DEBUG
-        debugNoteUltimate()
-        #endif
         processDeaths()
     }
 
@@ -4057,8 +4069,10 @@ enum DebugDamageSource: String, CaseIterable {
 /// were on screen (the ones it can hit) when each one went off.
 struct DebugUlt {
     var waveFired = 0
-    var waveTargets: [Int] = []
+    var waveTargets: [String] = []
     var fired: [String: Int] = [:]
+    /// What set each one off (`UltimateTrigger`), over the whole run.
+    var triggers: [String: Int] = [:]
     var waves: [String: Int] = [:]
     var targets: [String: Int] = [:]
     /// Fired with fewer than 3 enemies on screen: mostly wasted.
@@ -4082,10 +4096,11 @@ struct DebugUlt {
         waveTargets = []
     }
 
-    mutating func note(wave: Int, onScreen: Int) {
+    mutating func note(wave: Int, onScreen: Int, trigger: String) {
         let key = Self.band(wave)
         waveFired += 1
-        waveTargets.append(onScreen)
+        waveTargets.append("\(onScreen) \(trigger)")
+        triggers[trigger, default: 0] += 1
         targets[key, default: 0] += onScreen
         if onScreen < 3 { thin[key, default: 0] += 1 }
     }
@@ -4098,6 +4113,7 @@ struct DebugUlt {
             let mean = count > 0 ? String(format: "%.1f", Double(targets[key] ?? 0) / Double(count)) : "-"
             return "\(key): \(count) em \(waves) ondas (\(perWave)/onda, alvos \(mean), magras \(thin[key] ?? 0))"
         }.joined(separator: " · ")
+            + " · motivos: " + triggers.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
     }
 }
 
@@ -4183,10 +4199,11 @@ extension GameEngine {
         startWave(number)
     }
 
-    fileprivate func debugNoteUltimate() {
+    /// Counted before the shot: the nova knocks enemies back off the top of the screen.
+    fileprivate func debugNoteUltimate(_ trigger: UltimateTrigger) {
         let onScreen = enemies.count { $0.kind != .boss && $0.position.y + $0.radius > 0 && $0.position.y < heroY }
             + (enemies.contains { $0.kind == .boss } ? 1 : 0)
-        debugUlt.note(wave: wave, onScreen: onScreen)
+        debugUlt.note(wave: wave, onScreen: onScreen, trigger: trigger.rawValue)
     }
 
     fileprivate func debugKindKey(_ enemy: Enemy) -> String {
