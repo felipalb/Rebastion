@@ -445,6 +445,37 @@ final class SoundEngine {
         static func furyCarve(_ room: Double, fury: Double) -> Float { furyCarveDB * Float(room * fury) }
     }
 
+    /// XP motes landing on the hero ring the climbing `gem`. A mass clear lands them for
+    /// seconds on end, and at the old fixed 0.09 s gap that was ~11 glints a second sitting on
+    /// the top of the scale. A leaky count of landings (`burstTau`; a steady d a second settles
+    /// near 0.6 d) stretches the gap from `gapCalm` to `gapFull` (~11 → ~6 a second) and eases
+    /// the glint down to `trimDB` between ~5 and ~15 landings a second. A few kills ring as before.
+    fileprivate enum GemMix {
+        static let burstTau = 0.6
+        static let burstCalm = 3.0
+        static let burstFull = 9.0
+        static let gapCalm = 0.09
+        static let gapFull = 0.16
+        static let trimDB: Float = -6
+
+        static func depth(_ burst: Double) -> Double {
+            max(0, min(1, (burst - burstCalm) / (burstFull - burstCalm)))
+        }
+    }
+
+    /// XP motes landing (`landed` this frame) with the scale `step` the streak has reached.
+    /// Returns whether it rang, so the scene only climbs the scale on a glint that was heard.
+    @discardableResult
+    func playGem(step: Int, landed: Int, volume: Float) -> Bool {
+        let now = CACurrentMediaTime()
+        gemBurst = gemBurst * exp(-max(0, now - lastGemLanding) / GemMix.burstTau) + Double(landed)
+        lastGemLanding = now
+        let depth = GemMix.depth(gemBurst)
+        guard now - lastGem >= GemMix.gapCalm + (GemMix.gapFull - GemMix.gapCalm) * depth else { return false }
+        lastGem = now
+        play(.gem, variant: step, volume: volume * pow(10, GemMix.trimDB * Float(depth) / 20))
+        return true
+    }
 
     /// A ball leaving the hero: the shared "thup" coloured by the ball's family, eased down a
     /// little when launches pile up (see `LaunchMix.burstGain`).
@@ -574,6 +605,10 @@ final class SoundEngine {
         band.bypass = false
         return eq
     }()
+    /// Leaky count of XP mote landings and when the last landing and glint came (`GemMix`).
+    private var gemBurst = 0.0
+    private var lastGemLanding: CFTimeInterval = 0
+    private var lastGem: CFTimeInterval = -.infinity
     private let sampleRate = 44_100.0
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?

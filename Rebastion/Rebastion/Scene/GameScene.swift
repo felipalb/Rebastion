@@ -107,7 +107,6 @@ final class GameScene: SKScene {
         static let stretchSpeed: CGFloat = 700
         static let maxStretch: CGFloat = 2.6
         static let fadeIn = 0.08
-        static let gemEvery = 0.09
         static let gemStreakWindow = 0.6
         static let gemVolume: Float = 0.3
         static let gemSteps = 12
@@ -1505,10 +1504,11 @@ final class GameScene: SKScene {
         guard landed > 0 else { return }
         // Landings blink the hero (flares there merge into one) and ring the climbing chime.
         flare(at: target, color: Neon.heroBlue, size: 34 + 6 * CGFloat(min(3, landed)), duration: 0.12)
-        if sceneTime - xpLastGem >= XPMotes.gemEvery {
-            xpGemStep = sceneTime - xpLastGem < XPMotes.gemStreakWindow ? min(XPMotes.gemSteps - 1, xpGemStep + 1) : 0
+        // The sound engine spaces the glints and eases them down in a long stream (`GemMix`).
+        let step = sceneTime - xpLastGem < XPMotes.gemStreakWindow ? min(XPMotes.gemSteps - 1, xpGemStep + 1) : 0
+        if feedback.sound.playGem(step: step, landed: landed, volume: XPMotes.gemVolume) {
+            xpGemStep = step
             xpLastGem = sceneTime
-            feedback.sound.play(.gem, variant: xpGemStep, volume: XPMotes.gemVolume)
         }
     }
 
