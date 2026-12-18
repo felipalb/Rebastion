@@ -555,8 +555,13 @@ final class GameEngine {
     static let pulseCooldownDuration = 12.0
     /// Charge per second while enemies are in view (kills add on top). On its own: 90 s.
     static let ultimateChargePerSecond = 1.0 / 90
+    /// First wave whose fight time charges the ultimate (before it, only kills do).
+    static let ultimateTimeChargeFromWave = 3
     /// Longest a full charge waits for a good moment with enemies in view before going off...
     static let ultimateMaxHold = 3.5
+    /// A charge stored with too few targets resumes with at least this much fuse left once
+    /// enough enemies are in view, so the forced shot never fires without a visible ramp.
+    static let ultimateMinFuse = 0.6
     /// ...as long as this many enemies are in view: fewer keeps it stored (a 1–2 enemy shot is
     /// wasted). The other triggers (boss, enemy about to get through, ...) don't need it.
     static let ultimateMinTargets = 3
@@ -1011,14 +1016,24 @@ final class GameEngine {
             return
         }
         if specialEnergy < 1 {
-            gainPulseEnergy(Self.ultimateChargePerSecond * dt, waveScaled: false)
+            if timeChargesUltimate(visible) {
+                gainPulseEnergy(Self.ultimateChargePerSecond * dt, waveScaled: false)
+            }
             return
         }
-        ultimateHold = min(ultimateHold + dt, Self.ultimateMaxHold)
         ultimateFewTargets = visible.count < Self.ultimateMinTargets
+        let holdCap = Self.ultimateMaxHold - (ultimateFewTargets ? Self.ultimateMinFuse : 0)
+        ultimateHold = min(ultimateHold + dt, holdCap)
         if let trigger = ultimateTrigger(visible) {
             fireUltimate(trigger)
         }
+    }
+
+    /// Time adds charge only from `ultimateTimeChargeFromWave` on and never with a boss in
+    /// view: boss fights last long and the boss trigger fires as soon as it fills, so there
+    /// kills alone pace it. Kills always charge.
+    private func timeChargesUltimate(_ visible: [Enemy]) -> Bool {
+        wave >= Self.ultimateTimeChargeFromWave && !visible.contains { $0.kind == .boss }
     }
 
     /// Why a full charge goes off now: a boss, a crowd, a crowd low on the screen or an enemy
