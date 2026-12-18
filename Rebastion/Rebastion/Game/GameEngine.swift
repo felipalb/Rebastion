@@ -787,6 +787,8 @@ final class GameEngine {
             debugShieldHits = (0, 0)
             debugHatch = DebugHatch()
             debugAmmo = DebugAmmo()
+            debugFlow = DebugFlow()
+            if let testLives = Self.testLives { lives = testLives }
             if let first = Self.waveTest {
                 debugStartAtWave(first)
                 return
@@ -1126,6 +1128,7 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugShieldHits = (blocked: 0, open: 0)
     @ObservationIgnored fileprivate var debugHatch = DebugHatch()
     @ObservationIgnored fileprivate var debugAmmo = DebugAmmo()
+    @ObservationIgnored fileprivate var debugFlow = DebugFlow()
     #endif
 
     // MARK: Update loop
@@ -1184,6 +1187,7 @@ final class GameEngine {
         if Self.autoPlay {
             runAutopilot()
             debugNoteAmmo(dt)
+            debugNoteFlowTime(dt)
         }
         #endif
 
@@ -1400,6 +1404,7 @@ final class GameEngine {
         enemies.append(enemy)
         #if DEBUG
         debugSpawns[debugKindKey(enemy), default: 0] += 1
+        debugFlow.noteSpawn(enemy, wave: wave, time: time)
         #endif
         return enemy.id
     }
@@ -2231,6 +2236,9 @@ final class GameEngine {
             if enemy.regenPause > 0 {
                 enemy.regenPause -= dt
             } else if enemy.health > 0 {
+                #if DEBUG
+                debugFlow.noteHeal(enemy, amount: min(enemy.maxHealth - enemy.health, enemy.maxHealth * 0.05 * dt), wave: wave)
+                #endif
                 enemy.health = min(enemy.maxHealth, enemy.health + enemy.maxHealth * 0.05 * dt)
             }
         case .shield:
@@ -2239,6 +2247,9 @@ final class GameEngine {
             break
         }
         if dot > 0 {
+            #if DEBUG
+            debugFlow.noteDamage(enemy, amount: dot, source: "dot", wave: wave)
+            #endif
             enemy.health -= dot
             enemy.dotBuffer += dot
             stats.damageDealt += dot
@@ -2993,6 +3004,9 @@ final class GameEngine {
         // Shielded enemies block shots coming from below (ball travelling upward).
         let shieldBlocks = enemy.kind == .shielded && ball.velocity.dy < 0 && ball.position.y > enemy.position.y
         if shieldBlocks {
+            #if DEBUG
+            debugFlow.noteShieldLoss(damage * (1 - Self.shieldedBlock), wave: wave)
+            #endif
             damage *= Self.shieldedBlock
             shieldBypassStreak = 0
             events.append(.shieldBlock(CGPoint(x: enemy.position.x, y: enemy.position.y + enemy.radius)))
@@ -3083,6 +3097,9 @@ final class GameEngine {
 
     private func damageEnemy(at index: Int, amount: Double, type: BallType) {
         guard enemies[index].isAlive else { return }
+        #if DEBUG
+        debugFlow.noteDamage(enemies[index], amount: amount, source: type.rawValue, wave: wave)
+        #endif
         enemies[index].health -= amount
         enemies[index].lastHitType = type
         enemies[index].regenPause = Self.regenPauseAfterHit
@@ -3095,6 +3112,9 @@ final class GameEngine {
         enemies.removeAll { !$0.isAlive }
 
         for enemy in dead {
+            #if DEBUG
+            debugFlow.noteKill(enemy, wave: wave, time: time, depth: Double(enemy.position.y / max(1, heroY)))
+            #endif
             stats.kills += 1
             combo += 1
             comboTimer = 2.2
@@ -3956,6 +3976,12 @@ extension GameEngine {
         let number = UserDefaults.standard.integer(forKey: "waveTest")
         return number > 1 ? number : nil
     }()
+    /// `-testLives N`: the run starts with N lives, so a measurement run can play late waves
+    /// for long without dying in the first one (losses still count and still lower the edge).
+    static let testLives: Int? = {
+        let lives = UserDefaults.standard.integer(forKey: "testLives")
+        return lives > 0 ? lives : nil
+    }()
     /// `-simSpeed N` (1…8): engine steps per frame, to play a long run in a few minutes.
     static let simSpeed = min(8, max(1, UserDefaults.standard.integer(forKey: "simSpeed")))
     /// `-seed N`: a fixed run seed, to replay the same scenario before and after a change.
@@ -4020,6 +4046,7 @@ extension GameEngine {
     fileprivate func debugNoteEscape(_ enemy: Enemy, costLife: Bool) {
         debugEscapes[debugKindKey(enemy), default: 0] += 1
         debugWaveEscapes.all += 1
+        debugFlow.noteEscape(enemy, wave: wave)
         debugAmmo.noteEscape(wave: wave, dry: ammo.isEmpty, costLife: costLife)
         if costLife { debugWaveEscapes.costly += 1 }
         guard Self.autoPlay else { return }
@@ -4057,11 +4084,19 @@ extension GameEngine {
         debugAmmo.noteTime(dt, wave: wave, dry: ammo.isEmpty, owned: owned)
     }
 
+    /// Wave time and the HP still standing on screen, for the throughput tally.
+    fileprivate func debugNoteFlowTime(_ dt: Double) {
+        let standing = enemies.reduce(0.0) { $0 + ($1.kind == .boss ? 0 : max(0, $1.health)) }
+        debugFlow.noteTime(dt, wave: wave, standing: standing, onScreen: enemies.count(where: { $0.kind != .boss }))
+    }
+
     fileprivate func debugLogWave() {
         guard Self.autoPlay else { return }
         if wave > 1 {
             debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
+            debugLog("  vazão da onda anterior: \(debugFlow.waveLine)")
         }
+        debugFlow.resetWave()
         debugPeak = DebugPeak()
         debugWaveEscapes = (0, 0)
         debugLog("onda \(wave)\(isBossWave ? " CHEFE" : "") \(waveModifier) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · vidas \(lives) · nível \(level) · t \(Int(debugRunClock))s · aquecer \(Int((ricochetHeatChance * 100).rounded()))% teto \(maxHotBalls) · vel. inimiga x\(String(format: "%.2f", Double(mods.enemySpeed))) · pactos [\(pactCurses.map { "\($0)" }.joined(separator: ","))] · perdas: \(debugDamageSummary)")
@@ -4081,6 +4116,8 @@ extension GameEngine {
         debugLog("filhotes do splitter: escapes/nascidos por distância da linha (pt) \(debugHatch.bornSummary) · escapes por idade \(debugHatch.escapeSummary)")
         debugLog("acertos no shielded: no escudo \(debugShieldHits.blocked), lado aberto \(debugShieldHits.open)")
         debugLog("munição por faixa de onda: \(debugAmmo.summary)")
+        debugLog("  vazão da última onda: \(debugFlow.waveLine)")
+        debugLog("vazão por faixa de onda: \(debugFlow.summary)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
@@ -4334,5 +4371,120 @@ struct DebugHatch {
 
     var bornSummary: String { Self.gapBands.map { "\($0) \(escapesByGap[$0] ?? 0)/\(born[$0] ?? 0)" }.joined(separator: ", ") }
     var escapeSummary: String { Self.ageBands.map { "\($0)s \(escapes[$0] ?? 0)" }.joined(separator: ", ") }
+}
+#endif
+
+#if DEBUG
+/// Pilot tally of the HP that comes in against the damage that takes it out, by wave band.
+/// Bosses are left out (their HP would swamp a band). `hpIn` = max HP spawned; `effective` =
+/// damage that actually removed HP (overkill and hits on the dead don't count); `escapedHP` =
+/// HP still on the enemies that got through; `healed` = regen; `shieldLoss` = damage the
+/// shielded's shield ate. HP in = effective + escaped + healed-back + still on screen.
+struct DebugFlow {
+    struct Tally {
+        var time = 0.0
+        var hpIn = 0.0
+        var spawns = 0
+        var raw = 0.0
+        var effective = 0.0
+        var healed = 0.0
+        var shieldLoss = 0.0
+        var escapedHP = 0.0
+        var escapes = 0
+        var kills = 0
+        var ttk = 0.0
+        var depth = 0.0
+        var deepKills = 0
+        var standingTime = 0.0
+        var onScreenTime = 0.0
+        var bySource: [String: Double] = [:]
+    }
+    static let names = ["1-11", "12-16", "17+"]
+    var bands = Array(repeating: Tally(), count: 3)
+    var current = Tally()
+    var bornAt: [Int: Double] = [:]
+
+    private mutating func update(_ wave: Int, _ change: (inout Tally) -> Void) {
+        change(&bands[DebugAmmo.band(wave)])
+        change(&current)
+    }
+
+    mutating func resetWave() { current = Tally() }
+
+    mutating func noteTime(_ dt: Double, wave: Int, standing: Double, onScreen: Int) {
+        update(wave) { t in
+            t.time += dt
+            t.standingTime += standing * dt
+            t.onScreenTime += Double(onScreen) * dt
+        }
+    }
+
+    mutating func noteSpawn(_ enemy: Enemy, wave: Int, time: Double) {
+        guard enemy.kind != .boss else { return }
+        bornAt[enemy.id] = time
+        update(wave) { t in
+            t.hpIn += enemy.health
+            t.spawns += 1
+        }
+    }
+
+    mutating func noteDamage(_ enemy: Enemy, amount: Double, source: String, wave: Int) {
+        guard enemy.kind != .boss, amount > 0 else { return }
+        let effective = min(amount, max(0, enemy.health))
+        update(wave) { t in
+            t.raw += amount
+            t.effective += effective
+            t.bySource[source, default: 0] += effective
+        }
+    }
+
+    mutating func noteHeal(_ enemy: Enemy, amount: Double, wave: Int) {
+        guard amount > 0 else { return }
+        update(wave) { $0.healed += amount }
+    }
+
+    mutating func noteShieldLoss(_ amount: Double, wave: Int) {
+        update(wave) { $0.shieldLoss += amount }
+    }
+
+    mutating func noteKill(_ enemy: Enemy, wave: Int, time: Double, depth: Double) {
+        guard enemy.kind != .boss else { return }
+        let age = bornAt.removeValue(forKey: enemy.id).map { time - $0 } ?? 0
+        update(wave) { t in
+            t.kills += 1
+            t.ttk += age
+            t.depth += depth
+            if depth >= 0.75 { t.deepKills += 1 }
+        }
+    }
+
+    mutating func noteEscape(_ enemy: Enemy, wave: Int) {
+        bornAt.removeValue(forKey: enemy.id)
+        update(wave) { t in
+            t.escapes += 1
+            t.escapedHP += max(0, enemy.health)
+        }
+    }
+
+    private static func f(_ value: Double, _ digits: Int = 0) -> String { String(format: "%.\(digits)f", value) }
+
+    private static func line(_ t: Tally, sources: Bool) -> String {
+        let time = max(t.time, 0.001)
+        let hpIn = max(t.hpIn, 0.001)
+        let kills = max(t.kills, 1)
+        var text = "t \(f(t.time))s · entra \(f(t.hpIn / time))/s · dano \(f(t.effective / time))/s (bruto \(f(t.raw / time))) · razão \(f(t.effective / hpIn, 2)) · escapou \(f(100 * t.escapedHP / hpIn, 1))% da vida (\(t.escapes)/\(t.spawns)) · cura \(f(100 * t.healed / hpIn, 1))% · escudo comeu \(f(100 * t.shieldLoss / hpIn, 1))% · vida na tela \(f(t.standingTime / time)) em \(f(t.onScreenTime / time, 1)) inimigos · abate em \(f(t.ttk / Double(kills), 1))s a \(f(100 * t.depth / Double(kills)))% da descida (\(f(100 * Double(t.deepKills) / Double(kills)))% depois de 75%)"
+        if sources {
+            let total = max(t.effective, 0.001)
+            let top = t.bySource.sorted { $0.value > $1.value }.prefix(5)
+            text += " · fontes " + top.map { "\($0.key) \(f(100 * $0.value / total))%" }.joined(separator: " ")
+        }
+        return text
+    }
+
+    var waveLine: String { Self.line(current, sources: false) }
+
+    var summary: String {
+        zip(Self.names, bands).map { "[\($0)] \(Self.line($1, sources: true))" }.joined(separator: " ")
+    }
 }
 #endif
