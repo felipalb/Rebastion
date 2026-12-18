@@ -800,6 +800,7 @@ final class GameEngine {
             debugHatch = DebugHatch()
             debugAmmo = DebugAmmo()
             debugFlow = DebugFlow()
+            debugUlt = DebugUlt()
             if let testLives = Self.testLives { lives = testLives }
             if let first = Self.waveTest {
                 debugStartAtWave(first)
@@ -976,6 +977,9 @@ final class GameEngine {
         case .overclock: overclockTimer = Self.overclockDuration
         }
         events.append(.ultimate(kind, origin))
+        #if DEBUG
+        debugNoteUltimate()
+        #endif
         processDeaths()
     }
 
@@ -1141,6 +1145,7 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugHatch = DebugHatch()
     @ObservationIgnored fileprivate var debugAmmo = DebugAmmo()
     @ObservationIgnored fileprivate var debugFlow = DebugFlow()
+    @ObservationIgnored fileprivate var debugUlt = DebugUlt()
     #endif
 
     // MARK: Update loop
@@ -3968,6 +3973,54 @@ enum DebugDamageSource: String, CaseIterable {
     case pact = "pacto"
 }
 
+/// Ultimates fired, for the `-autoPlay` report: per wave, by wave band, and how many enemies
+/// were on screen (the ones it can hit) when each one went off.
+struct DebugUlt {
+    var waveFired = 0
+    var waveTargets: [Int] = []
+    var fired: [String: Int] = [:]
+    var waves: [String: Int] = [:]
+    var targets: [String: Int] = [:]
+    /// Fired with fewer than 3 enemies on screen: mostly wasted.
+    var thin: [String: Int] = [:]
+
+    static func band(_ wave: Int) -> String {
+        switch wave {
+        case ..<6: "1–5"
+        case ..<11: "6–10"
+        case ..<16: "11–15"
+        case ..<21: "16–20"
+        default: "21+"
+        }
+    }
+
+    mutating func closeWave(_ wave: Int) {
+        let key = Self.band(wave)
+        waves[key, default: 0] += 1
+        fired[key, default: 0] += waveFired
+        waveFired = 0
+        waveTargets = []
+    }
+
+    mutating func note(wave: Int, onScreen: Int) {
+        let key = Self.band(wave)
+        waveFired += 1
+        waveTargets.append(onScreen)
+        targets[key, default: 0] += onScreen
+        if onScreen < 3 { thin[key, default: 0] += 1 }
+    }
+
+    var summary: String {
+        ["1–5", "6–10", "11–15", "16–20", "21+"].compactMap { key in
+            guard let waves = waves[key], waves > 0 else { return nil }
+            let count = fired[key] ?? 0
+            let perWave = String(format: "%.2f", Double(count) / Double(waves))
+            let mean = count > 0 ? String(format: "%.1f", Double(targets[key] ?? 0) / Double(count)) : "-"
+            return "\(key): \(count) em \(waves) ondas (\(perWave)/onda, alvos \(mean), magras \(thin[key] ?? 0))"
+        }.joined(separator: " · ")
+    }
+}
+
 /// The busiest moment of the current wave, for the `-autoPlay` report.
 struct DebugPeak {
     var hotBalls = 0
@@ -4050,6 +4103,12 @@ extension GameEngine {
         startWave(number)
     }
 
+    fileprivate func debugNoteUltimate() {
+        let onScreen = enemies.count { $0.kind != .boss && $0.position.y + $0.radius > 0 && $0.position.y < heroY }
+            + (enemies.contains { $0.kind == .boss } ? 1 : 0)
+        debugUlt.note(wave: wave, onScreen: onScreen)
+    }
+
     fileprivate func debugKindKey(_ enemy: Enemy) -> String {
         "\(enemy.kind)\(enemy.isElite ? "*" : "")"
     }
@@ -4108,6 +4167,8 @@ extension GameEngine {
         if wave > 1 {
             debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
             debugLog("  vazão da onda anterior: \(debugFlow.waveLine)")
+            debugLog("  ultimates da onda anterior: \(debugUlt.waveFired) · inimigos na tela ao disparar \(debugUlt.waveTargets)")
+            debugUlt.closeWave(wave - 1)
         }
         debugFlow.resetWave()
         debugPeak = DebugPeak()
@@ -4131,6 +4192,9 @@ extension GameEngine {
         debugLog("munição por faixa de onda: \(debugAmmo.summary)")
         debugLog("  vazão da última onda: \(debugFlow.waveLine)")
         debugLog("vazão por faixa de onda: \(debugFlow.summary)")
+        debugLog("  ultimates da última onda: \(debugUlt.waveFired) · inimigos na tela ao disparar \(debugUlt.waveTargets)")
+        debugUlt.closeWave(wave)
+        debugLog("ultimates por faixa de onda: \(debugUlt.summary)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
