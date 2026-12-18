@@ -411,8 +411,11 @@ struct HUDFooter: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     BallChip(type: .basic, level: nil, count: engine.basicBallCount)
+                    // A new ball (or a fusion taking two slots' place) springs in; the ones fused
+                    // away shrink out, and the empty slots slide over.
                     ForEach(engine.ownedSpecialBalls, id: \.type) { entry in
                         BallChip(type: entry.type, level: entry.type.isFusion ? nil : entry.level, count: nil)
+                            .transition(.scale(scale: 0.2).combined(with: .opacity))
                     }
                     ForEach(0..<max(0, engine.maxSlots - engine.specialSlotsUsed), id: \.self) { _ in
                         Circle()
@@ -420,6 +423,7 @@ struct HUDFooter: View {
                             .frame(width: 34, height: 34)
                     }
                 }
+                .animation(.spring(duration: 0.45, bounce: 0.5), value: engine.ownedSpecialBalls.map(\.type))
             }
             .scrollIndicators(.hidden)
         }
@@ -572,6 +576,29 @@ private struct UnlockPop: ViewModifier {
     }
 }
 
+/// A ring bursting off a chip (scale 1 → 1.8, fading) whenever `trigger` changes.
+private struct LevelFlash: ViewModifier {
+    let trigger: Int
+    let color: Color
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            Circle()
+                .stroke(color, lineWidth: 2)
+                .frame(width: 34, height: 34)
+                .keyframeAnimator(initialValue: 1.0, trigger: trigger) { ring, t in
+                    ring.scaleEffect(1 + 0.8 * t).opacity(1 - t)
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        LinearKeyframe(0, duration: 0)
+                        CubicKeyframe(1, duration: 0.45)
+                    }
+                }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 /// Short throb as the reactor locks: two quick beats, then still (no endless pulsing).
 private struct JamPulse: ViewModifier {
     let trigger: Int
@@ -624,6 +651,9 @@ struct BallChip: View {
                 .offset(x: -6, y: 2)
             }
         }
+        // Levelling up: the chip pops and a ring of the ball's color bursts off it.
+        .modifier(LevelFlash(trigger: level ?? 0, color: type.color))
+        .modifier(UnlockPop(trigger: level ?? 0, peak: 1.28))
         .accessibilityLabel(type.title)
     }
 }
