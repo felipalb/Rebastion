@@ -2,10 +2,27 @@ import Foundation
 import Observation
 
 struct GameSettings: Codable, Equatable {
+    /// Sound effects. Before `music` existed this switched off all audio, so the key keeps its name.
     var sound = true
+    /// Background music, on its own switch since the effects and the music were split.
+    var music = true
     var haptics = true
     var screenShake = true
     var damageNumbers = true
+
+    init() {}
+
+    /// Every key is optional, so a profile saved by an older build (or a future key that is
+    /// missing) keeps the player's other choices instead of failing the whole profile load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sound = try c.decodeIfPresent(Bool.self, forKey: .sound) ?? true
+        // Old profiles had one switch for all audio: whoever turned it off keeps the music off.
+        music = try c.decodeIfPresent(Bool.self, forKey: .music) ?? sound
+        haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
+        screenShake = try c.decodeIfPresent(Bool.self, forKey: .screenShake) ?? true
+        damageNumbers = try c.decodeIfPresent(Bool.self, forKey: .damageNumbers) ?? true
+    }
 }
 
 struct PlayerProfile: Codable, Equatable {

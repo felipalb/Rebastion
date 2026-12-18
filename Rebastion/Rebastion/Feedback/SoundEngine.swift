@@ -388,7 +388,10 @@ final class SoundEngine {
         play(.upgradePick, variant: rarity.rawValue)
     }
 
+    /// Sound effects (and the hot-ball sizzle). The music has its own switch below.
     var isEnabled = true
+    /// Background music. Fades out (or back in) through `updateMusic`'s glide, never a cut.
+    var isMusicEnabled = true
 
     private let engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = []
@@ -684,7 +687,7 @@ final class SoundEngine {
 
     /// Call every frame (menu included). Levels glide toward the mood's targets; all loops are
     /// always fed together, so the pulse and the boss cue come back in step with the chords.
-    /// Silent while the sound setting is off or another app is playing audio, and ducked
+    /// Silent while the music setting is off or another app is playing audio, and ducked
     /// under the big cues.
     func updateMusic(_ mood: MusicMood) {
         guard musicVoices.count == MusicPart.allCases.count else { return }
@@ -718,7 +721,7 @@ final class SoundEngine {
         case .silent:
             break
         }
-        if !isEnabled || otherAudioPlaying { target = target.map { _ in 0 } }
+        if !isMusicEnabled || otherAudioPlaying { target = target.map { _ in 0 } }
         var audible = false
         for i in musicLevels.indices {
             let goal = target[i], level = musicLevels[i]

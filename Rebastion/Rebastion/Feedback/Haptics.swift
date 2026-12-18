@@ -53,6 +53,7 @@ final class FeedbackHub {
 
     func apply(_ settings: GameSettings) {
         sound.isEnabled = settings.sound
+        sound.isMusicEnabled = settings.music
         haptics.isEnabled = settings.haptics
         screenShake = settings.screenShake
     }

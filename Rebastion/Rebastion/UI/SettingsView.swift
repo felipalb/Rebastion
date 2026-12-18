@@ -2,22 +2,32 @@ import SwiftUI
 
 /// One switchable preference, shared by the full settings screen and the pause grid.
 enum SettingOption: CaseIterable, Identifiable {
-    case sound, haptics, screenShake, damageNumbers
+    case sound, music, haptics, screenShake, damageNumbers
 
     var id: Self { self }
 
     var title: String {
         switch self {
-        case .sound: "Som"
+        case .sound: "Efeitos sonoros"
+        case .music: "Música"
         case .haptics: "Vibração"
         case .screenShake: "Tremor de tela"
         case .damageNumbers: "Números de dano"
         }
     }
 
+    /// Fits the half-width pause tile.
+    var shortTitle: String {
+        switch self {
+        case .sound: "Efeitos"
+        default: title
+        }
+    }
+
     var detail: String {
         switch self {
-        case .sound: "Efeitos sonoros e música do jogo"
+        case .sound: "Tiros, impactos e alertas"
+        case .music: "Trilha do menu, das ondas e dos chefes"
         case .haptics: "Resposta tátil nos impactos"
         case .screenShake: "A tela treme nas explosões"
         case .damageNumbers: "Mostra o dano sobre os inimigos"
@@ -27,6 +37,7 @@ enum SettingOption: CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .sound: "speaker.wave.2.fill"
+        case .music: "music.note"
         case .haptics: "iphone.radiowaves.left.and.right"
         case .screenShake: "rectangle.on.rectangle.angled"
         case .damageNumbers: "textformat.123"
@@ -36,6 +47,7 @@ enum SettingOption: CaseIterable, Identifiable {
     var offSymbol: String {
         switch self {
         case .sound: "speaker.slash.fill"
+        case .music: "music.note.slash"
         default: symbol
         }
     }
@@ -43,6 +55,7 @@ enum SettingOption: CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .sound: GamePalette.primary
+        case .music: GamePalette.magenta
         case .haptics: GamePalette.violet
         case .screenShake: GamePalette.accent
         case .damageNumbers: GamePalette.coral
@@ -52,6 +65,7 @@ enum SettingOption: CaseIterable, Identifiable {
     var keyPath: WritableKeyPath<GameSettings, Bool> {
         switch self {
         case .sound: \.sound
+        case .music: \.music
         case .haptics: \.haptics
         case .screenShake: \.screenShake
         case .damageNumbers: \.damageNumbers
@@ -104,6 +118,7 @@ struct SettingsView: View {
             }
 
             Section("Áudio e toque") {
+                row(.music)
                 row(.sound)
                 row(.haptics)
             }
@@ -225,7 +240,8 @@ struct GameCenterCard: View {
 
 // MARK: - Pause quick settings
 
-/// Two-by-two grid of tappable tiles: lit in the option's color when on, dimmed when off.
+/// Two-column grid of tappable tiles: lit in the option's color when on, dimmed when off.
+/// Paired in `SettingOption` order (effects beside music); an odd last tile spans both columns.
 struct QuickSettingsGrid: View {
     let session: GameSession
 
@@ -234,12 +250,21 @@ struct QuickSettingsGrid: View {
             Text("AJUSTES")
                 .font(.caption.weight(.black))
                 .foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(SettingOption.allCases) { option in
-                    tile(option)
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                ForEach(Self.rows, id: \.first) { row in
+                    GridRow {
+                        ForEach(row) { option in
+                            tile(option)
+                                .gridCellColumns(row.count == 1 ? 2 : 1)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private static let rows: [[SettingOption]] = stride(from: 0, to: SettingOption.allCases.count, by: 2).map {
+        Array(SettingOption.allCases[$0..<min($0 + 2, SettingOption.allCases.count)])
     }
 
     private func tile(_ option: SettingOption) -> some View {
@@ -255,7 +280,7 @@ struct QuickSettingsGrid: View {
                     .frame(width: 32, height: 32)
                     .background(isOn ? option.color : .white.opacity(0.08), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(option.title)
+                    Text(option.shortTitle)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
