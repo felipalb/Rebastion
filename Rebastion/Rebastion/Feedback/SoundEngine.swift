@@ -354,6 +354,35 @@ final class SoundEngine {
         static func gain(dB: Float) -> Float { pow(10, dB / 20) }
     }
 
+    /// Tails of the ultimate blast (`buffers[.pulse]` index), one per reason it fired. They
+    /// enter 0.12–0.28 s in, under the blast's decay, and leave its loudness where it was
+    /// (−19.1 dB weighted, every variant within 0.1 dB of the plain blast).
+    fileprivate enum UltimateTail: Int {
+        /// Unknown reason: the blast alone.
+        case plain
+        /// The fuse ran out (`.hold`): its last tick at the top of its fifth, then sparks dying.
+        case fuse
+        /// A boss in view: a low E minor bell answer, the boss cue's own key.
+        case boss
+        /// A crowd (`.crowd`): a sparkle swept up across the field.
+        case crowd
+        /// An enemy low or about to get through (`.low`, `.urgent`): a quick glassy "saved" fourth.
+        case danger
+        /// Espelho's volley or Muralha's broken floor (`.shots`, `.floor`): a glassy ring held on.
+        case ward
+
+        init(_ trigger: UltimateTrigger?) {
+            switch trigger {
+            case .hold: self = .fuse
+            case .boss: self = .boss
+            case .crowd: self = .crowd
+            case .low, .urgent: self = .danger
+            case .shots, .floor: self = .ward
+            case nil: self = .plain
+            }
+        }
+    }
+
     /// Effects against the music, measured offline on the exact buffers and loops through the
     /// app's own chain (bus → Apple PeakLimiter → 0.8 master): the louder music of the 140 BPM
     /// cut had the hits level with the combat music and ~5 dB under the boss fury (the hit's
@@ -393,6 +422,7 @@ final class SoundEngine {
 
         static func musicGain(_ room: Double) -> Float { Float(pow(10, -roomDB * room / 20)) }
     }
+
 
     /// A ball leaving the hero: the shared "thup" coloured by the ball's family, eased down a
     /// little when launches pile up (see `LaunchMix.burstGain`).
@@ -448,6 +478,12 @@ final class SoundEngine {
     func playFuseTick(ratio: Double) {
         let r = Float(max(0, min(1, ratio)))
         play(.fuseTick, volume: 0.75 + 0.25 * r, pitch: pow(2, 7 * r / 12))
+    }
+
+    /// The ultimate going off. Every trigger shares the blast; the quiet tail after it tells
+    /// why it fired (`UltimateTail`), so the reason is heard without a new loud cue.
+    func playUltimate(_ trigger: UltimateTrigger?) {
+        play(.pulse, variant: UltimateTail(trigger).rawValue)
     }
 
     /// Cuts every copy of `sound` still ringing (the fuse when the ultimate goes off).
@@ -979,7 +1015,9 @@ final class SoundEngine {
         // Ultimate pulse: the blast's crack and E3 thump, then an E power-fifth sweeping up three
         // octaves (E3 → E6 with B on top) over a rising whoosh as the ring flies out, and an E
         // chord in soft bells struck inside the blast. The blast's big, tuned sibling.
-        buffers[.pulse] = [normalized(mix([
+        // One per `UltimateTail`: the same blast, then a quiet tail that says why it went off.
+        // The tails come in after the blast's peak, so every variant keeps its level.
+        let pulseBlast: [AVAudioPCMBuffer] = [
             noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0x9E15),
             tone(0.4, from: Note.e3, to: 55, wave: .sine, gain: 0.2),
             tone(0.6, from: Note.e3, to: Note.e6, wave: .sine, gain: 0.12),
@@ -987,7 +1025,25 @@ final class SoundEngine {
             sweptNoise(0.5, from: 0.05, to: 0.6, gain: 0.12),
             strikes([(0.03, Note.e4, 0.08, 0.5), (0.04, Note.b4, 0.065, 0.5), (0.05, Note.e5, 0.05, 0.55)],
                     partials: ChainMusic.chime),
-        ]), peak: CueMix.pulsePeak)]
+        ]
+        let pulseTails: [[AVAudioPCMBuffer]] = [
+            // plain: the blast alone.
+            [],
+            // fuse: the fuse's last tick at the top of its fifth (B5) and its sparks dying out.
+            [partialTone(0.05, f: Note.b5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007)], gain: 0.05, attack: 0.001),
+             delayed(crackles(0.45, rate: 140, seed: 0xF0F1, gain: 0.05), by: 0.12)],
+            // boss: the boss cue's E minor answered low (G4 B4 E5 in warm bells).
+            [strikes([(0.2, Note.g4, 0.05, 0.75), (0.24, Note.b4, 0.04, 0.75), (0.28, Note.e5, 0.032, 0.8)],
+                     partials: ChainMusic.lowBell)],
+            // crowd: a sparkle swept up over the field (E6 G#6 B6).
+            [strikes([(0.16, Note.e6, 0.022, 0.3), (0.2, Note.gs6, 0.02, 0.3), (0.24, Note.b6, 0.018, 0.4)],
+                     partials: ChainMusic.chime, attack: 0.003)],
+            // danger: a quick glassy "saved" fourth (B5 → E6).
+            [strikes([(0.13, Note.b5, 0.03, 0.22), (0.18, Note.e6, 0.03, 0.45)], partials: bankGlass, attack: 0.002)],
+            // ward (Espelho, Muralha): a glassy E6–B6 ring that hangs on like a shield.
+            [strikes([(0.15, Note.e6, 0.024, 0.7), (0.15, Note.b6, 0.012, 0.7)], partials: bankGlass, attack: 0.004)],
+        ]
+        buffers[.pulse] = pulseTails.map { tail in normalized(mix(pulseBlast + tail), peak: CueMix.pulsePeak) }
         // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
         // range (where phone speakers live). No square wave, so it hurts without grating.
         buffers[.hurt] = [1.0, 0.89].map { m in

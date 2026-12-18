@@ -239,15 +239,22 @@ final class GameScene: SKScene {
         /// Queued texts tick when they appear (their event already sounded when it happened), one
         /// E major scale step higher per item in a row, topping out at the octave.
         static let tickSteps = 8
+        /// A small second line under a callout (why the ultimate fired), riding with it.
+        static let subtitleSize: CGFloat = 12
+        static let subtitleGap: CGFloat = 3
     }
     private struct HeroTextItem {
         let text: String
         let color: UIColor
         let fontSize: CGFloat
         let gear: Bool
+        var subtitle: (text: String, color: UIColor)? = nil
+
+        /// Slot height in the stack: the title, plus the second line when there is one.
+        var height: CGFloat { fontSize + (subtitle == nil ? 0 : HeroText.subtitleSize + HeroText.subtitleGap) }
     }
     private var heroTextPending: [HeroTextItem] = []
-    private var heroTextVisible: [(node: SKNode, fontSize: CGFloat)] = []
+    private var heroTextVisible: [(node: SKNode, height: CGFloat)] = []
     private var heroTextOverflow = 0
     private var heroTextDraining = false
     /// Queued texts shown in the current run of the queue; picks the tick's scale step.
@@ -2294,9 +2301,24 @@ final class GameScene: SKScene {
     }
 
     /// Big floating text above the hero for things the player must notice (lives, ultimate).
-    private func ultimateBlast(_ kind: UltimateKind, at p: CGPoint) {
+    /// Why the ultimate went off, as a small line under its name (nil: no line). The blast
+    /// already flashes and stops time, so the reason is only words and the sound's tail.
+    private func ultimateReason(_ trigger: UltimateTrigger?) -> (text: String, color: UIColor)? {
+        switch trigger {
+        case .boss: ("NO CHEFE", Neon.gold)
+        case .crowd: ("NA HORDA", .white)
+        case .low: ("PERTO DA LINHA", Neon.coral)
+        case .urgent: ("SALVOU A LINHA", Neon.coral)
+        case .shots: ("CONTRA OS TIROS", .white)
+        case .floor: ("CHÃO REFEITO", .white)
+        case .hold: ("PAVIO NO FIM", UIColor(white: 0.75, alpha: 1))
+        case nil: nil
+        }
+    }
+
+    private func ultimateBlast(_ kind: UltimateKind, at p: CGPoint, trigger: UltimateTrigger?) {
         let reach = max(size.width, size.height)
-        heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true)
+        heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true, subtitle: ultimateReason(trigger))
         // It fires on its own now, so the hero sells the release: rears up as the charge lets
         // go, with a flash at the chest and a beat of hit-stop.
         heroRecoilSquash = -0.16
@@ -2349,14 +2371,15 @@ final class GameScene: SKScene {
             screenFlash(color: kind.tint, alpha: 0.45)
             addTrauma(0.25)
         }
-        feedback.sound.play(.pulse)
+        feedback.sound.playUltimate(trigger)
         feedback.haptics.impact(.heavy)
     }
 
     /// `urgent` texts (damage, the ultimate the player just fired) show at once; the rest wait
     /// their turn in the hero text queue.
-    private func heroCallout(_ text: String, color: UIColor, size fontSize: CGFloat, urgent: Bool = false) {
-        enqueueHeroText(HeroTextItem(text: text, color: color, fontSize: fontSize, gear: false), urgent: urgent)
+    private func heroCallout(_ text: String, color: UIColor, size fontSize: CGFloat, urgent: Bool = false,
+                             subtitle: (text: String, color: UIColor)? = nil) {
+        enqueueHeroText(HeroTextItem(text: text, color: color, fontSize: fontSize, gear: false, subtitle: subtitle), urgent: urgent)
     }
 
     private func enqueueHeroText(_ item: HeroTextItem, urgent: Bool = false) {
@@ -2399,7 +2422,7 @@ final class GameScene: SKScene {
     private func showHeroText(_ item: HeroTextItem) {
         // The new text takes the bottom slot; the ones on screen slide up by its height.
         if let below = heroTextVisible.last {
-            let push = SKAction.moveBy(x: 0, y: (item.fontSize + below.fontSize) * 0.5 + HeroText.gap, duration: HeroText.pushDuration)
+            let push = SKAction.moveBy(x: 0, y: (item.height + below.height) * 0.5 + HeroText.gap, duration: HeroText.pushDuration)
             push.timingMode = .easeOut
             for entry in heroTextVisible { entry.node.run(push) }
         }
@@ -2414,8 +2437,33 @@ final class GameScene: SKScene {
         label.text = item.text
         label.fontSize = item.fontSize
         label.fontColor = item.color
-        let half = min(label.frame.width * 0.5 + HeroText.edgeMargin, size.width * 0.5)
-        label.position = CGPoint(x: min(max(hero.position.x, half), size.width - half), y: hero.position.y + HeroText.baseHeight)
+        var width = label.frame.width
+        if let subtitle = item.subtitle {
+            // Under the title, inside the same slot, so it rises, pops and fades with it.
+            let line = SKLabelNode(fontNamed: "AvenirNext-Heavy")
+            line.verticalAlignmentMode = .center
+            line.horizontalAlignmentMode = .center
+            line.text = subtitle.text
+            line.fontSize = HeroText.subtitleSize
+            line.fontColor = subtitle.color
+            line.position = CGPoint(x: 0, y: -(item.fontSize + HeroText.subtitleSize) * 0.5 - HeroText.subtitleGap)
+            let lineShadow = SKLabelNode(fontNamed: "AvenirNext-Heavy")
+            lineShadow.verticalAlignmentMode = .center
+            lineShadow.horizontalAlignmentMode = .center
+            lineShadow.text = subtitle.text
+            lineShadow.fontSize = HeroText.subtitleSize
+            lineShadow.fontColor = .black
+            lineShadow.alpha = 0.7
+            lineShadow.position = CGPoint(x: 1, y: -1.5)
+            lineShadow.zPosition = -1
+            line.addChild(lineShadow)
+            label.addChild(line)
+            width = max(width, line.frame.width)
+        }
+        let half = min(width * 0.5 + HeroText.edgeMargin, size.width * 0.5)
+        // The slot is centred on the base height; a second line lifts the title by its share.
+        label.position = CGPoint(x: min(max(hero.position.x, half), size.width - half),
+                                 y: hero.position.y + HeroText.baseHeight + (item.height - item.fontSize) * 0.5)
         label.setScale(item.gear ? 0.5 : 0.4)
         label.zPosition = 2
         let shadow = SKLabelNode(fontNamed: "AvenirNext-Heavy")
@@ -2429,7 +2477,7 @@ final class GameScene: SKScene {
         shadow.zPosition = -1
         label.addChild(shadow)
         textLayer.addChild(label)
-        heroTextVisible.append((label, item.fontSize))
+        heroTextVisible.append((label, item.height))
         let life: SKAction
         if item.gear {
             let rise = SKAction.moveBy(x: 0, y: 30, duration: 1.1)
@@ -2647,7 +2695,7 @@ final class GameScene: SKScene {
                 haptics.notify(.success)
             case let .ultimate(kind, position):
                 sound.stop(.fuseTick)
-                ultimateBlast(kind, at: point(position))
+                ultimateBlast(kind, at: point(position), trigger: engine.lastUltimateTrigger)
             case let .vortexOpened(position, radius, ultimate):
                 ring(at: point(position), color: ultimate ? UltimateKind.singularity.tint : BallType.gravity.uiColor, from: radius * 1.2, to: 10, duration: 0.35, width: 3)
                 sound.play(.zap, volume: 0.4)
