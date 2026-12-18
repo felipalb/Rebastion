@@ -110,15 +110,35 @@ struct SecondaryButtonStyle: ButtonStyle {
 }
 
 extension View {
+    /// A centered card over a dimmed arena. The dim fades with the overlay's own transition;
+    /// the card rises a little and settles on a spring (see `ModalCardEntrance`).
     func modalCard() -> some View {
         self
             .padding(24)
             .frame(maxWidth: 420)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(.white.opacity(0.12)))
+            .modifier(ModalCardEntrance())
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.72))
+    }
+}
+
+/// Card entrance: from 92% and 22 pt low to rest on a slightly bouncy spring. With Reduce
+/// Motion on, the card just fades in with the overlay.
+private struct ModalCardEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        let settled = shown || reduceMotion
+        content
+            .scaleEffect(settled ? 1 : 0.92)
+            .offset(y: settled ? 0 : 22)
+            .onAppear {
+                withAnimation(.spring(duration: 0.38, bounce: 0.32)) { shown = true }
+            }
     }
 }
 
