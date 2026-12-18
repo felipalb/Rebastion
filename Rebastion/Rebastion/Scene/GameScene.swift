@@ -3220,11 +3220,9 @@ final class GameScene: SKScene {
             let dx = location.x - start.point.x
             let dy = location.y - start.point.y
             let elapsed = touch.timestamp - start.time
+            // The ultimate fires on its own (`GameEngine.updateUltimate`), no gesture.
             if hypot(dx, dy) < 14, elapsed < 0.35 {
                 engine.selectTarget(at: location)
-            } else if dy < -70, abs(dx) < abs(dy) * 0.7, elapsed < 0.45 {
-                // A quick flick upward fires the ultimate.
-                engine.activatePulse()
             }
         }
         touchStart = nil

@@ -381,6 +381,11 @@ final class GameEngine {
     private(set) var specialEnergy = 0.0
     /// Whole seconds left before the Pulse can charge again (0 = charging normally).
     private(set) var pulseCooldownSeconds = 0
+    /// Seconds a full charge has been waiting with enemies in view; it fires by itself at
+    /// `ultimateMaxHold` at the latest. 0 while charging or with the screen empty.
+    @ObservationIgnored private(set) var ultimateHold = 0.0
+    /// 0 → 1 as a waiting full charge nears its forced release (for a fuse/countdown look).
+    var ultimateHoldRatio: Double { canPulse ? min(1, ultimateHold / Self.ultimateMaxHold) : 0 }
     private(set) var waveModifier: WaveModifier = .standard
     private(set) var upgradeChoices: [UpgradeOption] = []
     private(set) var upgradeContext: UpgradeContext = .levelUp
@@ -534,6 +539,18 @@ final class GameEngine {
     static let autoAimLane: CGFloat = 30
     /// After a Pulse the reactor overheats and gains no charge for this long.
     static let pulseCooldownDuration = 12.0
+    /// Charge per second while enemies are in view (kills add on top). On its own: 75 s.
+    static let ultimateChargePerSecond = 1.0 / 75
+    /// Longest a full charge waits for a good moment with enemies in view before going off.
+    static let ultimateMaxHold = 3.5
+    /// A full charge fires at once with this many enemies in view...
+    static let ultimateCrowd = 10
+    /// ...or this many in the lower half of the arena...
+    static let ultimateLowCrowd = 3
+    /// ...or one this many seconds from the hero's line.
+    static let ultimateUrgentSeconds = 1.2
+    /// Espelho also fires for a volley of this many shots in the air.
+    static let ultimateMirrorShots = 4
     /// Fits inside the lead-in before a boss wave's first spawn.
     static let bossIntroDuration = 2.1
     /// Opening beat: the hero's surprised "!" reaction before the first enemies drop in.
@@ -723,6 +740,7 @@ final class GameEngine {
         time = 0
         pulseCooldown = 0
         pulseCooldownSeconds = 0
+        ultimateHold = 0
         controlsInverted = false
         ultimateJammed = false
         lethalWarned = false
@@ -850,6 +868,7 @@ final class GameEngine {
         gearSetRarity = nil
         heroInvulnerability = 0
         specialEnergy = 0
+        ultimateHold = 0
         controlsInverted = false
         ultimateJammed = false
         manualTargetID = nil
@@ -957,9 +976,51 @@ final class GameEngine {
         events.append(.targetReleased)
     }
 
-    func activatePulse() {
+    // MARK: Ultimate (automatic)
+
+    /// The ultimate fires on its own. It charges with time in a fight plus kills, and once full
+    /// it waits for a moment worth the shot (see `ultimateWorthFiring`), up to `ultimateMaxHold`
+    /// seconds with enemies in view. An empty screen keeps it stored.
+    private func updateUltimate(_ dt: Double, visible: [Enemy]) {
+        #if DEBUG
+        if appstoreSlowMo { return }
+        #endif
+        guard waveClearTimer == nil, !visible.isEmpty else {
+            if ultimateHold != 0 { ultimateHold = 0 }
+            return
+        }
+        if specialEnergy < 1 {
+            gainPulseEnergy(Self.ultimateChargePerSecond * dt, waveScaled: false)
+            return
+        }
+        ultimateHold += dt
+        if ultimateWorthFiring(visible) || ultimateHold >= Self.ultimateMaxHold {
+            fireUltimate()
+        }
+    }
+
+    /// A full charge goes off at once for a boss, a crowd, a crowd low on the screen or an enemy
+    /// about to get through; Espelho also for a volley of shots, Muralha for a broken floor.
+    private func ultimateWorthFiring(_ visible: [Enemy]) -> Bool {
+        if visible.contains(where: { $0.kind == .boss }) { return true }
+        if visible.count >= Self.ultimateCrowd { return true }
+        let low = visible.count { $0.position.y > heroY * 0.5 }
+        if low >= Self.ultimateLowCrowd { return true }
+        let urgent = visible.contains { enemy in
+            enemy.kind != .shooter && Double((heroY - enemy.position.y) / max(enemy.speed, 1)) < Self.ultimateUrgentSeconds
+        }
+        if urgent { return true }
+        switch config.ultimate {
+        case .mirror: return bullets.count >= Self.ultimateMirrorShots
+        case .bulwark: return !brokenGround.isEmpty
+        default: return false
+        }
+    }
+
+    private func fireUltimate() {
         guard canPulse else { return }
         specialEnergy = 0
+        ultimateHold = 0
         pulseCooldown = Self.pulseCooldownDuration
         pulseCooldownSeconds = Int(pulseCooldown.rounded(.up))
         let kind = config.ultimate
@@ -983,15 +1044,32 @@ final class GameEngine {
         processDeaths()
     }
 
-    /// Where the Singularidade opens: the tapped spot, the focused enemy, or up the aim line.
+    /// Where the Singularidade opens: the tapped spot, else the densest knot of the horde (the
+    /// middle of the most enemies within its pull), else the focused enemy or up the aim line.
     private var singularityPoint: CGPoint {
         if let point = manualAimPoint { return point }
+        if let knot = densestKnot(radius: 190) { return knot }
         if let id = manualTargetID ?? aimTargetID, let enemy = enemies.first(where: { $0.id == id }) {
             return CGPoint(x: enemy.position.x, y: max(60, enemy.position.y))
         }
         let reach = heroY * 0.55
         return CGPoint(x: min(max(heroX + cos(aimAngle) * reach, 50), arenaSize.width - 50),
                        y: max(80, heroY + sin(aimAngle) * reach))
+    }
+
+    /// The middle of the largest group of on-screen enemies within `radius` of one of them;
+    /// nil with fewer than two together.
+    private func densestKnot(radius: CGFloat) -> CGPoint? {
+        let field = enemies.filter { $0.isAlive && $0.kind != .boss && $0.position.y + $0.radius > 0 && $0.position.y < heroY }
+        var best: (count: Int, center: CGPoint)?
+        for anchor in field {
+            let group = field.filter { distance($0.position, anchor.position) <= radius }
+            guard group.count >= 2, group.count > (best?.count ?? 0) else { continue }
+            let x = group.reduce(0) { $0 + $1.position.x } / CGFloat(group.count)
+            let y = group.reduce(0) { $0 + $1.position.y } / CGFloat(group.count)
+            best = (group.count, CGPoint(x: x, y: max(60, y)))
+        }
+        return best?.center
     }
 
     /// A black hole that drags in the horde and its shots, then collapses in one blast.
@@ -1231,6 +1309,7 @@ final class GameEngine {
         flushSpawnedBalls()
         processDeaths()
         updateBossPowers()
+        updateUltimate(dt, visible: enemies.filter { $0.isAlive && $0.position.y + $0.radius > 0 && $0.position.y < heroY })
         updateBossBar()
         checkWaveClear(dt)
         warnLethalShots()
@@ -3207,10 +3286,11 @@ final class GameEngine {
         // (e.g. a pulse killing a splitter) are already handled because children spawn alive.
     }
 
-    private func gainPulseEnergy(_ base: Double) {
+    /// `waveScaled`: kill-based charge shrinks with the wave (more kills per wave); time doesn't.
+    private func gainPulseEnergy(_ base: Double, waveScaled: Bool = true) {
         // The evolved Mecha jams the reactor while it stands.
         guard !ultimateJammed, pulseCooldown <= 0, specialEnergy < 1 else { return }
-        specialEnergy = min(1, specialEnergy + base * pulseChargeScale * mods.pulseGain)
+        specialEnergy = min(1, specialEnergy + base * (waveScaled ? pulseChargeScale : 1) * mods.pulseGain)
         if specialEnergy >= 1 {
             events.append(.pulseReady)
         }
@@ -3399,7 +3479,7 @@ final class GameEngine {
             switch passive {
             case .fortify:
                 lives += 1
-                gainPulseEnergy(0.2 / pulseChargeScale)
+                gainPulseEnergy(0.2, waveScaled: false)
                 events.append(.heal)
             case .extraBall:
                 basicBallCount += 1
@@ -4217,7 +4297,6 @@ extension GameEngine {
             manualAimPoint = bank.aim
             standX = bank.standX
         }
-        if canPulse, autopilotWantsUltimate(visible) { activatePulse() }
         // Stand under the target (straight shots), firmly so when it is about to get through.
         let pull: CGFloat = target.map { autopilotTimeToLine($0) < 2.5 ? 0.03 : 0.006 } ?? 0.006
         heroTargetX = autopilotSafestX(preferring: standX, pull: pull)
@@ -4273,11 +4352,6 @@ extension GameEngine {
         if enemy.kind == .shooter { return 3 }
         let gap = max(0, heroY - enemy.position.y)
         return Double(gap / max(enemy.speed, 1))
-    }
-
-    private func autopilotWantsUltimate(_ visible: [Enemy]) -> Bool {
-        let close = visible.filter { $0.kind != .boss && $0.position.y > heroY * 0.55 }.count
-        return close >= 3 || visible.count >= 12 || visible.contains { $0.kind == .boss }
     }
 
     /// Scans the hero's line for the spot that stays under the target while keeping clear of

@@ -134,7 +134,6 @@ struct GameView: View {
             .background(GamePalette.ink)
             ZStack(alignment: .top) {
                 SpriteView(scene: session.scene, preferredFramesPerSecond: 120)
-                    .accessibilityAction(named: "Ativar Ultimate") { engine.activatePulse() }
                 if engine.lives == 1, engine.phase == .playing {
                     LastLifeVignette()
                         .allowsHitTesting(false)
