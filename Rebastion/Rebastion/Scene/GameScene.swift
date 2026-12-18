@@ -654,9 +654,9 @@ final class GameScene: SKScene {
     }
 
     /// Whether this run's balls gain damage per wall banked (Tabela Perfeita, or the Ricochete
-    /// character's built-in bonus): mirrors the engine's `mods.bankShot > 0`.
+    /// character's built-in bonus), read straight from the engine's own bonus.
     private var bankShotActive: Bool {
-        (engine.passiveLevels[.bankShot] ?? 0) > 0 || engine.config.character == .ricochet
+        engine.bankShotPerWall > 0
     }
 
     private func syncBalls(_ dt: Double) {
