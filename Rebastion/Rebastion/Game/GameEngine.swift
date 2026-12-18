@@ -504,6 +504,12 @@ final class GameEngine {
     static let shieldArc = 0.8
     /// Share of a ball's damage that gets through a shielded enemy's shield (see `shieldFacing`).
     static let shieldedBlock = 0.2
+    /// Elites take twice the health, but a shielded one already soaks over half its hits at 20%
+    /// (the shield faces the hero), so 2× on top stacked two toughness multipliers. It was the
+    /// straggler that outlived the wave: 16.5% of them escaped (10 long runs, mostly waves 17+)
+    /// against 3–8% for the other elites. At 1.5× it's 7.7%, in line with them, and still the
+    /// toughest elite to break from below.
+    static let shieldedEliteHealth = 1.5
     /// Regen elites heal 5% of their health a second, but stop for this long after any hit
     /// (even one a shield soaks up), so steady fire holds the healing off.
     static let regenPauseAfterHit = 1.0
@@ -1369,7 +1375,8 @@ final class GameEngine {
     private func spawn(kind: EnemyKind, elite: Bool, at position: CGPoint? = nil) -> Int {
         let radius = kind.radius * (elite ? 1.2 : 1)
         let bossScale = kind == .boss ? (1 + 0.3 * Double(bossTier - 1)) * bossHealthEase * bossVariant.healthScale : 1
-        let health = kind.baseHealth * healthScale * bossScale * (elite ? 2 : 1)
+        let eliteScale = elite ? (kind == .shielded ? Self.shieldedEliteHealth : 2) : 1
+        let health = kind.baseHealth * healthScale * bossScale * eliteScale
         let x = position?.x ?? rng.range((radius + 8)...max(radius + 9, arenaSize.width - radius - 8))
         let y = position?.y ?? -radius
         var enemy = Enemy(
