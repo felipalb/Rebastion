@@ -390,8 +390,16 @@ final class GameEngine {
     /// Seconds a full charge has been waiting with enemies in view; it fires by itself at
     /// `ultimateMaxHold` at the latest. 0 while charging or with the screen empty.
     @ObservationIgnored private(set) var ultimateHold = 0.0
-    /// 0 → 1 as a waiting full charge nears its forced release (for a fuse/countdown look).
-    var ultimateHoldRatio: Double { canPulse ? min(1, ultimateHold / Self.ultimateMaxHold) : 0 }
+    /// A full charge with fewer than `ultimateMinTargets` in view: the forced shot can't go off,
+    /// so it is only being stored (another trigger can still set it off).
+    @ObservationIgnored private(set) var ultimateFewTargets = false
+    /// 0 → 1 as a waiting full charge nears its forced release (for a fuse/countdown look);
+    /// 0 while it is only stored (empty screen or `ultimateFewTargets`).
+    var ultimateHoldRatio: Double {
+        canPulse && !ultimateFewTargets ? min(1, ultimateHold / Self.ultimateMaxHold) : 0
+    }
+    /// What set off the last ultimate; read it on `.ultimate(kind, origin)`.
+    @ObservationIgnored private(set) var lastUltimateTrigger: UltimateTrigger?
     private(set) var waveModifier: WaveModifier = .standard
     private(set) var upgradeChoices: [UpgradeOption] = []
     private(set) var upgradeContext: UpgradeContext = .levelUp
@@ -750,6 +758,8 @@ final class GameEngine {
         pulseCooldown = 0
         pulseCooldownSeconds = 0
         ultimateHold = 0
+        ultimateFewTargets = false
+        lastUltimateTrigger = nil
         controlsInverted = false
         ultimateJammed = false
         lethalWarned = false
@@ -878,6 +888,8 @@ final class GameEngine {
         heroInvulnerability = 0
         specialEnergy = 0
         ultimateHold = 0
+        ultimateFewTargets = false
+        lastUltimateTrigger = nil
         controlsInverted = false
         ultimateJammed = false
         manualTargetID = nil
@@ -1003,6 +1015,7 @@ final class GameEngine {
             return
         }
         ultimateHold = min(ultimateHold + dt, Self.ultimateMaxHold)
+        ultimateFewTargets = visible.count < Self.ultimateMinTargets
         if let trigger = ultimateTrigger(visible) {
             fireUltimate(trigger)
         }
@@ -1033,6 +1046,8 @@ final class GameEngine {
         guard canPulse else { return }
         specialEnergy = 0
         ultimateHold = 0
+        ultimateFewTargets = false
+        lastUltimateTrigger = trigger
         pulseCooldown = Self.pulseCooldownDuration
         pulseCooldownSeconds = Int(pulseCooldown.rounded(.up))
         let kind = config.ultimate
