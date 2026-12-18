@@ -9,3 +9,9 @@ Jogo iOS (SwiftUI + SpriteKit) em `Rebastion/`. Lógica em `Game/`, cena e efeit
 - **`.claude/agents/game-design-audio.md`**: animações, fluidez, design visual, geração/mixagem de áudio e imersão. Não altera balanceamento, spawn, dano nem hitboxes.
 
 Feedback real de jogador vem sempre antes de qualquer refatoração ou ideia nova.
+
+## Loop contínuo (`/loop`)
+
+- A sessão principal só orquestra: cada ciclo roda os dois subagentes (`game-engenharia` e `game-design-audio`) em paralelo, e cada um respeita o lock do `AGENT_SYNC.md`. O trabalho pesado fica no contexto dos subagentes, não no principal.
+- **Contexto em 40%:** ao chegar a 40% do contexto, a sessão principal deve ser limpa (`/clear`) e o loop reiniciado com a mesma instrução. Tudo o que importa já está no `AGENT_SYNC.md`, nos commits e na memória, então nada se perde.
+- **Limite de tokens:** quando acabar, parar. Quando o limite resetar, reiniciar o loop **sempre**, a partir do estado do `AGENT_SYNC.md`.
