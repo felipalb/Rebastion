@@ -596,6 +596,12 @@ final class GameEngine {
 
     private var baseDamage: Double { 10 * (1 + 0.04 * Double(level - 1)) }
 
+    /// Bank-shot bonus per wall the ball has hit this flight (Tabela Perfeita, or the Ricochet
+    /// hero's built-in bonus): a hit deals `1 + bankShotPerWall · min(bankShotMaxWalls, walls)`.
+    /// 0 means no bonus. Read-only, for the scene to show the charge without copying the rule.
+    var bankShotPerWall: Double { mods.bankShot }
+    static let bankShotMaxWalls = 5
+
     /// The opening waves run behind the clock: a lag that fades out by wave 13, so the first
     /// waves and the first boss leave room to learn before the curve proper takes over.
     private var warmUp: Double {
@@ -2999,7 +3005,7 @@ final class GameEngine {
     private func hit(enemyIndex index: Int, with ball: Ball, bonus: Double = 1) {
         let traits = ball.type.traits(level: ballLevels[ball.type] ?? 1)
         var damage = baseDamage * mods.damage * traits.damage * bonus
-        damage *= 1 + mods.bankShot * Double(min(5, ball.wallBounces))
+        damage *= 1 + mods.bankShot * Double(min(Self.bankShotMaxWalls, ball.wallBounces))
         if lives == 1 { damage *= 1 + mods.lastStand }
         if ball.isTemporary { damage *= 0.6 }
         damage *= 1 + traits.growthPerPierce * Double(ball.growth)
