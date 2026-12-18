@@ -571,13 +571,24 @@ final class GameScene: SKScene {
         syncMusic()
     }
 
-    /// Enemies on the field at which the combat music's pulse is at its fullest.
-    private static let musicCrowd = 24.0
+    /// Combat music intensity (0…1): the larger of danger (how close the nearest enemy is to
+    /// the barrier, from halfway down) and crowd (enemies on the field / 24), weighted 0.65,
+    /// plus run progress (wave 1 → 21) at 0.25 and a 0.15 kick in Frenesi and Enxame waves.
+    private enum MusicIntensity {
+        static let crowd = 24.0
+        static let dangerFrom = 0.45
+        static let dangerSpan = 0.5
+        static let threatWeight = 0.65
+        static let progressWaves = 20.0
+        static let progressWeight = 0.25
+        static let modifierBonus = 0.15
+    }
 
     /// Background music follows the run: the chord bed alone on the home screen and whenever
-    /// there is nothing to shoot (between waves, pause, card pick), the pluck pulse fading in
-    /// with the enemies (fuller as the field crowds), the E minor boss cue while a boss lives
-    /// (tenser at each of its phases), silent at game over.
+    /// there is nothing to shoot (between waves, pause, card pick), the full band with drums
+    /// and bass while enemies are on the field (pushed harder by danger, crowd, wave and
+    /// modifier), the E minor boss cue while a boss lives (heavier at each of its phases),
+    /// silent at game over.
     private func syncMusic() {
         let mood: SoundEngine.MusicMood
         switch engine.phase {
@@ -591,7 +602,7 @@ final class GameScene: SKScene {
             } else if engine.enemies.isEmpty {
                 mood = .calm
             } else {
-                mood = .combat(intensity: Float(min(1, Double(engine.enemies.count) / Self.musicCrowd)))
+                mood = .combat(intensity: combatMusicIntensity())
             }
         case .paused, .choosingUpgrade:
             mood = .calm
@@ -599,6 +610,17 @@ final class GameScene: SKScene {
             mood = .silent
         }
         feedback.sound.updateMusic(mood)
+    }
+
+    private func combatMusicIntensity() -> Float {
+        typealias K = MusicIntensity
+        let barrier = Double(max(1, engine.barrierY))
+        let nearest = engine.enemies.reduce(0.0) { $1.isAlive ? max($0, Double($1.position.y) / barrier) : $0 }
+        let danger = min(1, max(0, (nearest - K.dangerFrom) / K.dangerSpan))
+        let crowd = min(1, Double(engine.enemies.count) / K.crowd)
+        let progress = min(1, Double(engine.wave - 1) / K.progressWaves)
+        let modifier = engine.waveModifier == .frenzy || engine.waveModifier == .swarm ? K.modifierBonus : 0
+        return Float(min(1, max(danger, crowd) * K.threatWeight + progress * K.progressWeight + modifier))
     }
 
     // MARK: Sync
