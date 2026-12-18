@@ -687,8 +687,10 @@ final class SoundEngine {
     /// boss −31 / −29.5 / −27.5 by phase (was −44 / −47 / −47…−45.6 / −47.3…−43.8 at 120 BPM
     /// without drums or bass, ~20 dB under the hits). The big cues still duck it.
     private enum MusicMix {
-        /// Normalization peaks per `MusicPart` (each gives −24 dB weighted at its loudest).
-        static let peaks: [Float] = [0.297, 0.185, 0.351, 0.645, 0.353, 0.231, 0.568, 0.259]
+        /// Normalization peaks per `MusicPart` (each gives −24 dB weighted at its loudest). The
+        /// two-lap drums (fill and hats vary on lap B) keep the one-lap drums' mean loudness
+        /// instead, so the moods below did not move (±0.05 dB).
+        static let peaks: [Float] = [0.297, 0.185, 0.384, 0.645, 0.353, 0.231, 0.550, 0.259]
         static let menuPad: Float = 0.27
         static let calmPad: Float = 0.22
         /// Combat layers at intensity 0 and 1: (pad, pulse, drums, bass).
@@ -708,7 +710,8 @@ final class SoundEngine {
     }
 
     private func installMusic(_ loops: [[Float]]) {
-        musicVoices = loops.map { LoopVoice(chunks: chunked($0)) }
+        let lap = MusicSynth.frameCount(sampleRate)
+        musicVoices = loops.map { LoopVoice(chunks: chunked($0, lap: lap)) }
         for loop in musicVoices {
             engine.attach(loop.player)
             engine.connect(loop.player, to: sfxBus, format: format)
@@ -1524,9 +1527,16 @@ final class SoundEngine {
         return loop
     }
 
-    private func chunked(_ loop: [Float]) -> [AVAudioPCMBuffer] {
-        stride(from: 0, to: loop.count, by: Self.sizzleChunk).map { start in
-            makeBuffer(Array(loop[start..<min(loop.count, start + Self.sizzleChunk)]))
+    /// Splits a loop into feeding chunks. With `lap`, each lap is chunked on its own, so a loop of
+    /// several laps has exactly the chunk boundaries of a one-lap loop repeated, and loops of
+    /// different lengths fed together always schedule the same frames (they never drift apart).
+    private func chunked(_ loop: [Float], lap: Int? = nil) -> [AVAudioPCMBuffer] {
+        let period = lap ?? loop.count
+        return stride(from: 0, to: loop.count, by: period).flatMap { lapStart in
+            let lapEnd = min(loop.count, lapStart + period)
+            return stride(from: lapStart, to: lapEnd, by: Self.sizzleChunk).map { start in
+                makeBuffer(Array(loop[start..<min(lapEnd, start + Self.sizzleChunk)]))
+            }
         }
     }
 
@@ -1850,63 +1860,119 @@ nonisolated private enum MusicSynth {
     }
 
     /// Kick times of the run groove: 1 and 3 of every bar, plus a push on the "and" of 3 in
-    /// every second bar. The bass ducks under exactly these.
-    private static var runKicks: [Double] {
-        (0..<8).flatMap { b -> [Double] in
+    /// every second bar, over `laps` laps. The bass ducks under exactly these.
+    private static func runKicks(laps: Int = 1) -> [Double] {
+        (0..<(8 * laps)).flatMap { b -> [Double] in
             let t0 = Double(b) * bar
             let eighths: [Double] = b % 2 == 1 ? [0, 4, 5] : [0, 4]
             return eighths.map { t0 + $0 * beat / 2 }
         }
     }
 
+    /// Laps in the varied loops (`drums`, `bass`, `bossDrums`): they run two 8-bar laps (27.4 s)
+    /// over the one-lap loops, so the groove turns differently every other lap. Chunked lap by
+    /// lap (`chunked(_:lap:)`), so every loop keeps the same chunk boundaries and stays in step.
+    static let variedLaps = 2
+
+    /// Run drums over two laps. Lap A: kick on 1 and 3, snare on 2 and 4, off-beat hats, a
+    /// crash on the downbeat and a snare roll into the next lap. Lap B turns the groove: ghost
+    /// snares before beat 3 in its 2nd and 4th bars, sixteenth hats with an open hat on the
+    /// "and" of 4 in its second half, and a two-beat snare-and-tom fill instead of the roll.
     static func drums(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sr))
+        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
         var seed: UInt32 = 0xD100
         func nextSeed() -> UInt32 { seed &+= 0x9E37; return seed }
-        let eighth = beat / 2
-        for (k, t) in runKicks.enumerated() {
+        let eighth = beat / 2, sixteenth = beat / 4
+        for (k, t) in runKicks(laps: variedLaps).enumerated() {
             let downbeat = (t / bar).rounded() == t / bar
             kick(into: &out, sampleRate: sr, at: t, gain: downbeat ? 1 : 0.85, seed: nextSeed() &+ UInt32(k))
         }
-        for b in 0..<8 {
-            let t0 = Double(b) * bar
-            // Snare on 2 and 4 (the last bar's 4 becomes the roll).
-            snare(into: &out, sampleRate: sr, at: t0 + 2 * eighth, gain: 0.8, seed: nextSeed())
-            if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 6 * eighth, gain: 0.8, seed: nextSeed()) }
-            // Hats: open-ish on the off-beat, a ghost on the beat.
-            for e in 0..<8 {
-                let off = e % 2 == 1
-                hat(into: &out, sampleRate: sr, at: t0 + Double(e) * eighth, gain: off ? 0.55 : 0.2,
-                    decay: off ? 0.045 : 0.018, seed: nextSeed())
+        for lap in 0..<variedLaps {
+            let lapStart = Double(lap) * loopSeconds
+            let turned = lap % 2 == 1
+            for b in 0..<8 {
+                let t0 = lapStart + Double(b) * bar
+                // Snare on 2 and 4 (the last bar's 4 becomes the roll or the fill).
+                snare(into: &out, sampleRate: sr, at: t0 + 2 * eighth, gain: 0.8, seed: nextSeed())
+                if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 6 * eighth, gain: 0.8, seed: nextSeed()) }
+                if turned && b % 2 == 1 && b != 7 {
+                    snare(into: &out, sampleRate: sr, at: t0 + 7 * sixteenth, gain: 0.28, seed: nextSeed())
+                }
+                if turned && b >= 4 {
+                    // Sixteenth hats, the off-beat eighth accented, an open hat on the "and" of 4.
+                    for s in 0..<16 {
+                        if b == 7 && s >= 8 { break }
+                        let open = s == 14 && b != 7
+                        let gain = open ? 0.42 : (s % 4 == 2 ? 0.5 : (s % 2 == 1 ? 0.16 : 0.26))
+                        hat(into: &out, sampleRate: sr, at: t0 + Double(s) * sixteenth, gain: gain,
+                            decay: open ? 0.13 : (s % 4 == 2 ? 0.04 : 0.016), seed: nextSeed())
+                    }
+                } else {
+                    // Hats: open-ish on the off-beat, a ghost on the beat.
+                    for e in 0..<8 {
+                        let off = e % 2 == 1
+                        hat(into: &out, sampleRate: sr, at: t0 + Double(e) * eighth, gain: off ? 0.55 : 0.2,
+                            decay: off ? 0.045 : 0.018, seed: nextSeed())
+                    }
+                }
             }
-        }
-        crash(into: &out, sampleRate: sr, at: 0, gain: 0.5, seed: nextSeed())
-        // Roll into the next lap: four rising snare sixteenths on the last beat.
-        for k in 0..<4 {
-            snare(into: &out, sampleRate: sr, at: 7 * bar + 3 * beat + Double(k) * beat / 4,
-                  gain: 0.4 + 0.15 * Double(k), seed: nextSeed())
+            crash(into: &out, sampleRate: sr, at: lapStart, gain: turned ? 0.42 : 0.5, seed: nextSeed())
+            let lastBar = lapStart + 7 * bar
+            if turned {
+                // Fill over beats 3 and 4: two snares, then toms falling high → floor, and a
+                // flammed snare on the last sixteenth into the crash.
+                let fill: [(s: Int, tom: Double?, gain: Double)] = [
+                    (8, nil, 0.62), (9, nil, 0.34), (10, 220, 0.62), (11, 220, 0.45),
+                    (12, 175, 0.68), (13, 175, 0.5), (14, 140, 0.78),
+                ]
+                for hit in fill {
+                    let at = lastBar + Double(hit.s) * sixteenth
+                    if let f = hit.tom {
+                        tom(into: &out, sampleRate: sr, at: at, f: f, gain: hit.gain)
+                    } else {
+                        snare(into: &out, sampleRate: sr, at: at, gain: hit.gain, seed: nextSeed())
+                    }
+                }
+                snare(into: &out, sampleRate: sr, at: lastBar + 15 * sixteenth - 0.012, gain: 0.35, seed: nextSeed())
+                snare(into: &out, sampleRate: sr, at: lastBar + 15 * sixteenth, gain: 0.9, seed: nextSeed())
+            } else {
+                // Roll into the next lap: four rising snare sixteenths on the last beat.
+                for k in 0..<4 {
+                    snare(into: &out, sampleRate: sr, at: lastBar + 3 * beat + Double(k) * sixteenth,
+                          gain: 0.4 + 0.15 * Double(k), seed: nextSeed())
+                }
+            }
         }
         lowPass(&out, cutoff: 12000, sampleRate: sr)
         normalize(&out, peak: peak)
         return out
     }
 
+    /// Run bass over two laps: saw eighths on the chord root, ducked under every kick. Lap A pops
+    /// the octave on the "and" of 2 and of 4; lap B pops on the "and" of 2 and on 4 (a pushed
+    /// feel) and walks into each next chord from a step away (D, G#, A#, D#).
     static func bass(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sr))
+        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
         let eighth = beat / 2
         // Saw (1/n partials up to the 12th): its harmonics carry the line on a phone speaker.
         let saw: [(ratio: Double, amp: Double)] = (1...12).map { (Double($0), 1 / Double($0)) }
-        for (c, chord) in chords.enumerated() {
-            for e in 0..<16 {
-                // Octave pop on the "and" of 2 and of 4.
-                let pop = e % 8 == 3 || e % 8 == 7
-                addNote(into: &out, sampleRate: sr, start: Double(c) * chordSeconds + Double(e) * eighth,
-                        hold: eighth * 0.55, release: 0.07, attack: 0.004, freq: hz(Double(chord.bass + (pop ? 12 : 0))),
-                        partials: saw, detuneCents: [-6, 6], gain: pop ? 0.75 : 1, decay: 0.25)
+        let approach = [38, 44, 46, 39]
+        for lap in 0..<variedLaps {
+            let turned = lap % 2 == 1
+            for (c, chord) in chords.enumerated() {
+                for e in 0..<16 {
+                    let pop = turned ? (e % 8 == 3 || e % 8 == 6) : (e % 8 == 3 || e % 8 == 7)
+                    var midi = chord.bass + (pop ? 12 : 0)
+                    if turned && e == 15 { midi = approach[c] }
+                    addNote(into: &out, sampleRate: sr,
+                            start: Double(lap) * loopSeconds + Double(c) * chordSeconds + Double(e) * eighth,
+                            hold: eighth * 0.55, release: 0.07, attack: 0.004, freq: hz(Double(midi)),
+                            partials: saw, detuneCents: [-6, 6], gain: pop ? 0.75 : 1, decay: 0.25)
+                }
             }
         }
         lowPass(&out, cutoff: 1100, sampleRate: sr)
-        duck(&out, kicks: runKicks, depth: 0.55, recover: 0.08, sampleRate: sr)
+        duck(&out, kicks: runKicks(laps: variedLaps), depth: 0.55, recover: 0.08, sampleRate: sr)
         normalize(&out, peak: peak)
         return out
     }
@@ -2004,31 +2070,54 @@ nonisolated private enum MusicSynth {
         return out
     }
 
+    /// Boss drums over two laps: four on the floor, a heavy backbeat, sixteenth hats and a crash
+    /// every two bars. Lap A falls into the next lap on a tom fill; lap B opens the off-beat hats
+    /// in its last four bars and climbs a snare roll over the whole last bar instead.
     static func bossDrums(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sr))
+        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
         var seed: UInt32 = 0xB055
         func nextSeed() -> UInt32 { seed &+= 0x9E37; return seed }
         let sixteenth = beat / 4
-        for t in bossKicks {
-            let onBeat = (t / beat).rounded() == t / beat
-            kick(into: &out, sampleRate: sr, at: t, gain: onBeat ? 1 : 0.75, seed: nextSeed())
-        }
-        for b in 0..<8 {
-            let t0 = Double(b) * bar
-            // Heavy backbeat, lower body than the run snare.
-            snare(into: &out, sampleRate: sr, at: t0 + 4 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165)
-            if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 12 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165) }
-            // Sixteenth hats, accented on the off-beat eighth.
-            for s in 0..<16 {
-                let gain = s % 4 == 2 ? 0.5 : (s % 2 == 1 ? 0.2 : 0.3)
-                hat(into: &out, sampleRate: sr, at: t0 + Double(s) * sixteenth, gain: gain,
-                    decay: s % 4 == 2 ? 0.035 : 0.016, seed: nextSeed())
+        for lap in 0..<variedLaps {
+            let lapStart = Double(lap) * loopSeconds
+            let turned = lap % 2 == 1
+            for t in bossKicks {
+                let onBeat = (t / beat).rounded() == t / beat
+                kick(into: &out, sampleRate: sr, at: lapStart + t, gain: onBeat ? 1 : 0.75, seed: nextSeed())
             }
-            if b % 2 == 0 { crash(into: &out, sampleRate: sr, at: t0, gain: 0.45, seed: nextSeed()) }
-        }
-        // Tom fill down into the next lap.
-        for (k, f) in [190.0, 160, 135, 110].enumerated() {
-            tom(into: &out, sampleRate: sr, at: 7 * bar + Double(12 + k) * sixteenth, f: f, gain: 0.7 + 0.1 * Double(k))
+            for b in 0..<8 {
+                let t0 = lapStart + Double(b) * bar
+                let rolling = turned && b == 7
+                // Heavy backbeat, lower body than the run snare.
+                snare(into: &out, sampleRate: sr, at: t0 + 4 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165)
+                if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 12 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165) }
+                // Sixteenth hats, accented on the off-beat eighth (opened up in lap B's last bars).
+                let openUp = turned && b >= 4
+                for s in 0..<16 {
+                    if rolling && s >= 8 { break }
+                    let gain = s % 4 == 2 ? (openUp ? 0.42 : 0.5) : (s % 2 == 1 ? 0.2 : 0.3)
+                    hat(into: &out, sampleRate: sr, at: t0 + Double(s) * sixteenth, gain: gain,
+                        decay: s % 4 == 2 ? (openUp ? 0.085 : 0.035) : 0.016, seed: nextSeed())
+                }
+                if b % 2 == 0 { crash(into: &out, sampleRate: sr, at: t0, gain: 0.45, seed: nextSeed()) }
+            }
+            let lastBar = lapStart + 7 * bar
+            if turned {
+                // Snare roll over the last bar's back half: sixteenths swelling, the last two doubled.
+                for k in 0..<8 {
+                    let at = lastBar + Double(8 + k) * sixteenth
+                    snare(into: &out, sampleRate: sr, at: at, gain: 0.32 + 0.085 * Double(k), seed: nextSeed(), body: 165)
+                    if k >= 6 {
+                        snare(into: &out, sampleRate: sr, at: at + sixteenth / 2, gain: 0.3 + 0.1 * Double(k - 6),
+                              seed: nextSeed(), body: 165)
+                    }
+                }
+            } else {
+                // Tom fill down into the next lap.
+                for (k, f) in [190.0, 160, 135, 110].enumerated() {
+                    tom(into: &out, sampleRate: sr, at: lastBar + Double(12 + k) * sixteenth, f: f, gain: 0.7 + 0.1 * Double(k))
+                }
+            }
         }
         lowPass(&out, cutoff: 12000, sampleRate: sr)
         normalize(&out, peak: peak)
