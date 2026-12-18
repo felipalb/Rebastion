@@ -69,17 +69,24 @@ final class GameScene: SKScene {
     /// into the boss. Teaches wall aiming without a word.
     private let bankHints = [SKSpriteNode(texture: SceneTextures.glow), SKSpriteNode(texture: SceneTextures.glow)]
     private var bankHintAmount: CGFloat = 0
-    /// Three orange chevrons behind the fight while the ultimate is charged, lighting one at a
-    /// time from the bottom up: the upward swipe that fires it.
-    private let ultimateArrows = SKNode()
-    private var ultimateArrowAmount: CGFloat = 0
     /// Open-side hits of this run that already floated the gold "▲" ricochet hint.
     private var ricochetHintsShown = 0
-    /// Seconds since the ultimate became ready; past the attention window the chevrons calm down.
-    private var ultimateReadyTime = 0.0
-    private var ultimateArrowPhase = 0.0
-    private var ultimateArrowCalm: CGFloat = 0
-    private static let ultimateArrowCycle = 0.9
+    /// Ultimate fuse: time to the next ring closing on the hero, and the aura's beat phase
+    /// (it speeds up as the fuse burns).
+    private var ultimateFuseTimer = 0.0
+    private var ultimateAuraPhase = 0.0
+
+    /// The full ultimate waiting for its moment (`engine.ultimateHoldRatio` 0 → 1): rings close
+    /// on the hero every 0.55 s at first, every 0.15 s just before the forced shot, and grow
+    /// bolder; the aura beats from 7 to 21 rad/s.
+    private enum UltimateFuse {
+        static let slowEvery = 0.55
+        static let fastEvery = 0.15
+        static let ringFrom: CGFloat = 72
+        static let ringTo: CGFloat = 16
+        static let auraSlow = 7.0
+        static let auraFast = 21.0
+    }
     /// Slow neon motes drifting up the empty arena while it doubles as the home screen.
     private let menuMotes = SKEmitterNode()
     private static let menuMoteRate: CGFloat = 1.6
@@ -414,25 +421,6 @@ final class GameScene: SKScene {
             fxLayer.addChild(hint)
         }
 
-        let chevron = UIBezierPath()
-        chevron.move(to: CGPoint(x: -44, y: -18))
-        chevron.addLine(to: CGPoint(x: 0, y: 18))
-        chevron.addLine(to: CGPoint(x: 44, y: -18))
-        for i in 0..<3 {
-            let arrow = SKShapeNode(path: chevron.cgPath)
-            arrow.strokeColor = Neon.heroOrange
-            arrow.lineWidth = 11
-            arrow.lineCap = .round
-            arrow.lineJoin = .round
-            arrow.glowWidth = 4
-            arrow.blendMode = .add
-            arrow.position = CGPoint(x: 0, y: CGFloat(i - 1) * 52)
-            ultimateArrows.addChild(arrow)
-        }
-        ultimateArrows.zPosition = -4
-        ultimateArrows.isHidden = true
-        addChild(ultimateArrows)
-
         heroGlow.size = CGSize(width: 110, height: 110)
         heroGlow.color = Neon.primary
         heroGlow.colorBlendFactor = 1
@@ -550,7 +538,6 @@ final class GameScene: SKScene {
         overlay.size = CGSize(width: size.width + 80, height: size.height + 80)
         overlay.position = CGPoint(x: -40, y: -40)
         cameraNode.position = CGPoint(x: size.width / 2, y: size.height / 2)
-        ultimateArrows.position = CGPoint(x: size.width / 2, y: size.height / 2)
         // Motes rise from just under the defense line and fill the arena from the first frame.
         menuMotes.position = CGPoint(x: size.width / 2, y: size.height - engine.heroY - 30)
         menuMotes.particlePositionRange = CGVector(dx: size.width, dy: 0)
@@ -596,7 +583,7 @@ final class GameScene: SKScene {
         syncPowers(raw)
         syncHero(raw)
         syncBankHints(raw)
-        syncUltimateArrows(raw)
+        syncUltimateFuse(raw)
         updateShake(raw)
         syncMusic()
     }
@@ -1299,7 +1286,7 @@ final class GameScene: SKScene {
         }
         pulseAura.isHidden = !engine.canPulse
         if engine.canPulse {
-            let beat = CGFloat(sin(sceneTime * 7))
+            let beat = CGFloat(sin(ultimateAuraPhase))
             pulseAura.position = CGPoint(x: position.x, y: position.y + 14 + bob)
             pulseAura.setScale(1 + 0.08 * beat)
             pulseAura.alpha = 0.7 + 0.3 * beat
@@ -1415,30 +1402,22 @@ final class GameScene: SKScene {
         bankHints.forEach { $0.alpha = 0.5 * bankHintAmount * breath }
     }
 
-    private func syncUltimateArrows(_ dt: Double) {
-        ultimateArrowAmount += ((engine.canPulse ? 1 : 0) - ultimateArrowAmount) * CGFloat(min(1, dt * 6))
-        if engine.canPulse {
-            ultimateReadyTime += dt
-        } else {
-            ultimateReadyTime = 0
-            ultimateArrowCalm = 0
+    private func syncUltimateFuse(_ dt: Double) {
+        guard engine.canPulse else {
+            ultimateFuseTimer = 0
+            return
         }
-        let visible = ultimateArrowAmount > 0.01
-        ultimateArrows.isHidden = !visible
-        guard visible else { return }
-        // Full strength while the edges announce it, then a slow, dim breathing until it's used.
-        let calmTarget: CGFloat = ultimateReadyTime > UltimateReadyEdges.attention ? 1 : 0
-        ultimateArrowCalm += (calmTarget - ultimateArrowCalm) * CGFloat(min(1, dt * 2.5))
-        let cycle = Self.ultimateArrowCycle * Double(1 + 0.9 * ultimateArrowCalm)
-        ultimateArrowPhase = (ultimateArrowPhase + dt / cycle).truncatingRemainder(dividingBy: 1)
-        let base = 0.12 - 0.05 * ultimateArrowCalm
-        let flare = 0.48 - 0.32 * ultimateArrowCalm
-        // Children run bottom to top; each flares on its third of the cycle and fades over the next.
-        for (i, arrow) in ultimateArrows.children.enumerated() {
-            let since = (ultimateArrowPhase - Double(i) / 3 + 1).truncatingRemainder(dividingBy: 1)
-            let lit = CGFloat(max(0, 1 - since * 3))
-            arrow.alpha = (base + flare * lit) * ultimateArrowAmount
-        }
+        let ratio = engine.ultimateHoldRatio
+        ultimateAuraPhase += dt * (UltimateFuse.auraSlow + (UltimateFuse.auraFast - UltimateFuse.auraSlow) * ratio)
+        // Just holding (empty screen): the aura alone keeps the reminder.
+        guard ratio > 0 else { return }
+        ultimateFuseTimer -= dt
+        guard ultimateFuseTimer <= 0 else { return }
+        ultimateFuseTimer = UltimateFuse.slowEvery + (UltimateFuse.fastEvery - UltimateFuse.slowEvery) * ratio
+        let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+        let tint = engine.config.ultimate.tint
+        ring(at: center, color: ratio > 0.7 ? tint.mixed(with: .white, by: 0.4) : tint,
+             from: UltimateFuse.ringFrom, to: UltimateFuse.ringTo, duration: 0.3, width: 2 + 2 * CGFloat(ratio))
     }
 
     // MARK: Hero frame animation
@@ -2212,6 +2191,12 @@ final class GameScene: SKScene {
     private func ultimateBlast(_ kind: UltimateKind, at p: CGPoint) {
         let reach = max(size.width, size.height)
         heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true)
+        // It fires on its own now, so the hero sells the release: rears up as the charge lets
+        // go, with a flash at the chest and a beat of hit-stop.
+        heroRecoilSquash = -0.16
+        heroRecoil = CGVector(dx: 0, dy: 10)
+        flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: kind.tint, size: 120, duration: 0.22, showcase: true)
+        hitStop = max(hitStop, 0.05)
         switch kind {
         case .pulse:
             ring(at: p, color: .white, from: 20, to: reach * 1.1, duration: 0.55, width: 10)
@@ -2658,7 +2643,7 @@ final class GameScene: SKScene {
                 ring(at: center, color: .white, from: 10, to: 160, duration: 0.7, width: 3)
                 burst(at: center, color: tint, count: 24, speed: 200, lifetime: 0.5, scale: 0.5)
                 if engine.config.coachUltimate {
-                    heroCallout("ULTIMATE PRONTA!", color: tint, size: 22)
+                    heroCallout("ULTIMATE CHEIA!", color: tint, size: 22)
                 }
                 sound.play(.combo, variant: 3)
                 haptics.notify(.success)

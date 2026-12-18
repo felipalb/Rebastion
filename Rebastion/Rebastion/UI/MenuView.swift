@@ -505,7 +505,7 @@ struct UltimatesView: View {
                     row(ultimate)
                 }
             } footer: {
-                Text("A Ultimate carrega enquanto você derrota inimigos. Quando estiver pronta, deslize o dedo para cima na arena para usar. Ultimates mais fortes deixam os inimigos mais duros.")
+                Text("A Ultimate carrega com o tempo de luta e a cada inimigo derrotado, e dispara sozinha no melhor momento. Ultimates mais fortes deixam os inimigos mais duros.")
             }
         }
     }

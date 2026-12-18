@@ -190,7 +190,7 @@ struct GameView: View {
         .animation(.easeOut(duration: 0.3), value: inMenu)
         .overlay {
             if engine.canPulse {
-                UltimateReadyEdges()
+                UltimateReadyEdges { engine.ultimateHoldRatio }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .transition(.opacity)

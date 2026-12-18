@@ -402,11 +402,12 @@ struct HUDFooter: View {
                 charge: engine.specialEnergy,
                 kind: engine.config.ultimate,
                 cooldown: engine.pulseCooldownSeconds,
-                jammed: engine.ultimateJammed
+                jammed: engine.ultimateJammed,
+                holdRatio: { engine.ultimateHoldRatio }
             )
 
-            // No ultimate button: a one-handed thumb covers this corner. The ultimate fires with
-            // an upward swipe, and the hero's aura and the glowing edges show when it's ready.
+            // No ultimate button: it fires on its own once full. The bar burns down like a fuse,
+            // and the rings closing on the hero and the glowing edges say it's about to go.
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     BallChip(type: .basic, level: nil, count: engine.basicBallCount)
@@ -428,15 +429,19 @@ struct HUDFooter: View {
     }
 }
 
-/// The ultimate's charge, above the ball chips: fills in the ultimate's own color, shows the
-/// percentage, and lights up when it's ready to fire. During the post-ultimate cooldown it
-/// counts the seconds instead.
+/// The ultimate's charge, above the ball chips: fills in the ultimate's own color and shows the
+/// percentage. Full, it reads "CHEIA" and burns down like a fuse (a white-hot spark eating the
+/// bar from the right, `holdRatio` 0 → 1) until the ultimate fires on its own. During the
+/// post-ultimate cooldown it counts the seconds instead.
 struct UltimateChargeBar: View {
     let charge: Double
     let kind: UltimateKind
     let cooldown: Int
     /// The evolved Mecha jams the reactor: the bar greys out and stops charging.
     var jammed = false
+    /// How far the full charge has waited toward its forced shot (0…1). Read every frame while
+    /// full (the engine doesn't publish it), so it's a closure.
+    var holdRatio: () -> Double = { 0 }
     /// Two seconds after it fills, the icon stops pulsing so the HUD settles down.
     @State private var settled = false
     /// Bumped when the reactor jams (short lock pulse) and when it frees up (spring pop).
@@ -472,6 +477,9 @@ struct UltimateChargeBar: View {
                             .frame(width: 1.5)
                             .offset(x: proxy.size.width * mark)
                     }
+                    if ready && !jammed {
+                        fuse(width: proxy.size.width)
+                    }
                 }
             }
             .frame(height: 6)
@@ -490,7 +498,7 @@ struct UltimateChargeBar: View {
                     Text("\(cooldown)s")
                         .foregroundStyle(.white.opacity(0.5))
                 } else if ready {
-                    Text("PRONTA")
+                    Text("CHEIA")
                         .foregroundStyle(kind.color)
                 } else {
                     Text("\(percent)%")
@@ -519,7 +527,31 @@ struct UltimateChargeBar: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Carga da ultimate")
-        .accessibilityValue(locked ? "Travada" : ready ? "Pronta" : "\(percent)%")
+        .accessibilityValue(locked ? "Travada" : ready ? "Cheia, dispara sozinha" : "\(percent)%")
+    }
+
+    /// The fuse: the burnt stretch on the right goes dark and a white-hot spark with a small
+    /// glow sits on the burning point, flickering.
+    private func fuse(width: CGFloat) -> some View {
+        TimelineView(.animation) { context in
+            let burnt = CGFloat(min(1, max(0, holdRatio())))
+            let x = width * (1 - burnt)
+            let flicker = 0.75 + 0.25 * sin(context.date.timeIntervalSinceReferenceDate * 40)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(GamePalette.ink.opacity(0.75))
+                    .frame(width: max(0, width - x))
+                    .offset(x: x)
+                Circle()
+                    .fill(.white)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: kind.color, radius: 5)
+                    .shadow(color: .white.opacity(flicker), radius: 2)
+                    .scaleEffect(0.85 + 0.3 * flicker)
+                    .offset(x: x - 3.5)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -596,15 +628,17 @@ struct BallChip: View {
     }
 }
 
-/// Spells out the swipe while the ultimate is charged. First run only; the orange light
-/// climbing the screen edges carries the reminder on every run.
+/// Says what the full bar means while the ultimate waits for its moment. First run only; the
+/// fuse on the bar and the glowing edges carry it on every run.
 struct UltimateReadyHint: View {
     let kind: UltimateKind
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: kind.symbol)
-            Text("DESLIZE PARA CIMA")
+            Text("ULTIMATE CHEIA · DISPARA SOZINHA")
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .font(.system(size: 12, weight: .black))
         .padding(.horizontal, 10)
@@ -652,46 +686,29 @@ struct LastLifeVignette: View {
     }
 }
 
-/// The screen edges glow in the hero's orange when the ultimate becomes ready, with a band of
-/// light sweeping from the bottom edge up the sides to the top: the same upward swipe that
-/// fires it. It only shouts for `attention` seconds, then fades away; the dimmed chevrons
-/// behind the fight keep the quiet reminder until the ultimate is used.
+/// "About to fire": while the full ultimate waits for its moment, the screen edges glow in the
+/// hero's orange, brighter and pulsing faster as the fuse burns (`holdRatio` 0 → 1, forced shot
+/// at 1): from dark at 1.5 Hz to full at 6 Hz. Nothing shows while the charge is just held
+/// (empty screen); the overlay leaves the moment the ultimate fires.
 struct UltimateReadyEdges: View {
-    /// Seconds of full-strength announcement once the ultimate is ready.
+    /// Seconds the bar's icon keeps pulsing once the ultimate is full.
     static let attention = 2.0
-    private static let fadeOut = 0.6
+    private static let slowRate = 1.5
+    private static let fastRate = 6.0
 
-    /// Set fresh each time the overlay is inserted (the ultimate just became ready).
-    @State private var shownAt = Date.now
-    @State private var finished = false
+    let holdRatio: () -> Double
 
     private let color = GamePalette.heroOrange
     private let depth: CGFloat = 28
-    /// Seconds for the band to climb the screen.
-    private let sweep = 0.9
-    /// Half-height of the band, as a fraction of the screen.
-    private let band = 0.28
-    /// Glow left on the edges between passes.
-    private let rest = 0.3
 
     var body: some View {
-        Group {
-            if !finished {
-                TimelineView(.animation) { context in
-                    let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: sweep) / sweep
-                    // 0 is the top of the screen, 1 the bottom; the band starts below the screen and exits above it.
-                    let center = 1 + band - progress * (1 + 2 * band)
-                    let elapsed = context.date.timeIntervalSince(shownAt)
-                    let fade = elapsed < Self.attention ? 1 : max(0, 1 - (elapsed - Self.attention) / Self.fadeOut)
-                    edges.mask(sweepMask(center: center))
-                        .opacity(fade * fade * (3 - 2 * fade))
-                }
-            }
-        }
-        // Stop redrawing every frame once the edges are gone.
-        .task {
-            try? await Task.sleep(for: .seconds(Self.attention + Self.fadeOut))
-            finished = true
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+            let r = min(1, max(0, holdRatio()))
+            // Phase of a chirp whose rate climbs linearly with the fuse, so it never jumps.
+            let t = r * GameEngine.ultimateMaxHold
+            let cycles = Self.slowRate * t + (Self.fastRate - Self.slowRate) * t * t / (2 * GameEngine.ultimateMaxHold)
+            let beat = 0.5 + 0.5 * cos(2 * Double.pi * cycles)
+            edges.opacity(pow(r, 0.7) * (0.45 + 0.55 * beat))
         }
     }
 
@@ -703,17 +720,6 @@ struct UltimateReadyEdges: View {
             edge(.trailing)
             Rectangle().strokeBorder(color.opacity(0.9), lineWidth: 2.5)
         }
-    }
-
-    private func sweepMask(center: Double) -> some View {
-        let clamp = { (x: Double) in min(1, max(0, x)) }
-        return LinearGradient(stops: [
-            .init(color: .white.opacity(rest), location: 0),
-            .init(color: .white.opacity(rest), location: clamp(center - band)),
-            .init(color: .white, location: clamp(center)),
-            .init(color: .white.opacity(rest), location: clamp(center + band)),
-            .init(color: .white.opacity(rest), location: 1),
-        ], startPoint: .top, endPoint: .bottom)
     }
 
     private func edge(_ edge: Edge) -> some View {
