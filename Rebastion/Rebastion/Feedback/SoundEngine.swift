@@ -122,6 +122,15 @@ final class SoundEngine {
             }
         }
 
+        /// The core impacts the player is aiming for. They sit `CombatMix.impactTrimDB` over their
+        /// old level, and a stream of them lets the music make room (`CombatMix`).
+        var isImpact: Bool {
+            switch self {
+            case .hit, .crit, .kill: true
+            default: false
+            }
+        }
+
         /// Big moments that briefly lower the frequent combat sounds, so they read clearly.
         var ducksOthers: Bool {
             switch self {
@@ -345,6 +354,46 @@ final class SoundEngine {
         static func gain(dB: Float) -> Float { pow(10, dB / 20) }
     }
 
+    /// Effects against the music, measured offline on the exact buffers and loops through the
+    /// app's own chain (bus → Apple PeakLimiter → 0.8 master): the louder music of the 140 BPM
+    /// cut had the hits level with the combat music and ~5 dB under the boss fury (the hit's
+    /// first 50 ms over the music: median +3.6 dB in combat, −0.5 dB on a phase-3 boss). The
+    /// limiter itself never engaged (bus peak ≤ 0.5), so nothing was pumping.
+    /// Two moves, neither touching the music's own targets: the core impacts (`isImpact`) sit
+    /// `impactTrimDB` higher, and only when they pour in (over ~10 a second: a swarm melting, a
+    /// chain clear) the music glides down by up to `roomDB`, slowly enough (in 0.3 s, back in
+    /// 1.2 s) to breathe, never to pump. A normal fight leaves the music where it was.
+    fileprivate enum CombatMix {
+        static let impactTrimDB: Float = 2.5
+        static let impactGain = pow(10, impactTrimDB / 20)
+        /// Impact count decay (s); a steady rate r settles near r × `burstTau`.
+        static let burstTau = 0.6
+        /// Burst where the music starts making room (~10 impacts/s) and where it is all the way
+        /// down (~20/s).
+        static let burstCalm = 6.0
+        static let burstFull = 12.0
+        static let roomDB: Double = 2.5
+        static let roomAttack = 0.3
+        static let roomRelease = 1.2
+
+        static func decayed(_ burst: Double, over seconds: Double) -> Double {
+            burst * exp(-max(0, seconds) / burstTau)
+        }
+
+        /// How far the music should make room (0…1) for `burst`.
+        static func roomTarget(_ burst: Double) -> Double {
+            min(1, max(0, (burst - burstCalm) / (burstFull - burstCalm)))
+        }
+
+        /// One smoothing step of the room toward `target` over `dt`.
+        static func glide(_ room: Double, to target: Double, dt: Double) -> Double {
+            let tau = target > room ? roomAttack : roomRelease
+            return room + (target - room) * (1 - exp(-dt / tau))
+        }
+
+        static func musicGain(_ room: Double) -> Float { Float(pow(10, -roomDB * room / 20)) }
+    }
+
     /// A ball leaving the hero: the shared "thup" coloured by the ball's family, eased down a
     /// little when launches pile up (see `LaunchMix.burstGain`).
     func playLaunch(_ slot: HeroGearSlot, volume: Float) {
@@ -449,6 +498,10 @@ final class SoundEngine {
     /// Leaky count of recent Tiro de Tabela charges and when the last one came (see `BankMix`).
     private var bankBurst = 0.0
     private var lastBank: CFTimeInterval = 0
+    /// Leaky count of recent impacts, and how far the music has made room for them (0…1).
+    private var impactBurst = 0.0
+    private var lastImpact: CFTimeInterval = 0
+    private var musicRoom = 0.0
     private let sampleRate = 44_100.0
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?
@@ -497,6 +550,9 @@ final class SoundEngine {
         voiceBaseVolume = Array(repeating: 1, count: Self.voiceCount)
         engine.mainMixerNode.outputVolume = 0.8
         buildBuffers()
+        for sound in Sound.allCases where sound.isImpact {
+            buffers[sound] = buffers[sound]?.map { scaled($0, by: CombatMix.impactGain) }
+        }
         sizzleCalm = LoopVoice(chunks: chunked(sizzle(seed: 0x51A7, crackleRate: 34, brightness: 0.55, peak: Mix.sizzleCalmPeak)))
         sizzleNear = LoopVoice(chunks: chunked(sizzle(seed: 0xF1E2, crackleRate: 95, brightness: 0.85, peak: Mix.sizzleNearPeak)))
         for loop in [sizzleCalm!, sizzleNear!] {
@@ -553,6 +609,10 @@ final class SoundEngine {
         let jitter = sound.pitchJitter
         let rate = max(0.25, min(4, pitch * (1 + Float.random(in: -jitter...jitter))))
         if sound.ducksOthers { startDuck(at: now) }
+        if sound.isImpact {
+            impactBurst = CombatMix.decayed(impactBurst, over: now - lastImpact) + 1
+            lastImpact = now
+        }
         let voice = pickVoice(for: sound, now: now)
         let player = players[voice]
         pitchUnits[voice].rate = rate
@@ -772,7 +832,9 @@ final class SoundEngine {
         }
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
-        let duck = duckGain(at: now)
+        musicRoom = CombatMix.glide(
+            musicRoom, to: CombatMix.roomTarget(CombatMix.decayed(impactBurst, over: now - lastImpact)), dt: dt)
+        let duck = duckGain(at: now) * CombatMix.musicGain(musicRoom)
         for (voice, level) in zip(musicVoices, musicLevels) {
             voice.player.volume = level * duck
             voice.feed(lead: Mix.sizzleLead)
@@ -1417,6 +1479,10 @@ final class SoundEngine {
     }
 
     /// Scales a buffer so its loudest sample sits at `peak`, keeping new layers level-matched.
+    private func scaled(_ buffer: AVAudioPCMBuffer, by gain: Float) -> AVAudioPCMBuffer {
+        makeBuffer(samples(buffer).map { $0 * gain })
+    }
+
     private func normalized(_ buffer: AVAudioPCMBuffer, peak: Float) -> AVAudioPCMBuffer {
         let input = samples(buffer)
         let loudest = input.map(abs).max() ?? 0
