@@ -86,7 +86,18 @@ final class EnemyNode: SKNode {
     private var squashTime = 1.0
     private var squashAmount: CGFloat = 0
     private var attackTime = 1.0
+    /// Seconds since the node appeared: drives the drop-in stretch (see `EntryFeel`).
+    private var entryAge = 0.0
     private(set) var isDying = false
+
+    /// Entrance and exit motion: drawn tall while it drops in (easing out over `stretchTime`),
+    /// a jelly squash when the dash lands, and a small twist as it pops on death.
+    private enum EntryFeel {
+        static let stretchTime = 0.32
+        static let stretch: CGFloat = 0.16
+        static let landingSquash: CGFloat = 0.2
+        static let deathSpin: CGFloat = 0.35
+    }
 
     /// Seconds before the engine fires that the wind-up starts, so the strike frame lands on the shot.
     private static let windupLead = 0.24
@@ -318,7 +329,10 @@ final class EnemyNode: SKNode {
         flashSprite.alpha = 1
         let swell = SKAction.scale(to: 1.35, duration: 0.14)
         swell.timingMode = .easeOut
-        body.run(.group([swell, .fadeOut(withDuration: 0.14)]))
+        // A small twist as it pops, alternating sides so a cleared row doesn't spin in unison.
+        let spin = SKAction.rotate(byAngle: (enemyID % 2 == 0 ? 1 : -1) * EntryFeel.deathSpin, duration: 0.14)
+        spin.timingMode = .easeOut
+        body.run(.group([swell, spin, .fadeOut(withDuration: 0.14)]))
         hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
         run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
     }
@@ -580,6 +594,9 @@ final class EnemyNode: SKNode {
             if kind == .boss {
                 if atPost { land() }
             } else if animator.isFinished {
+                // Lands from the drop-in with a jelly squash.
+                squashTime = 0
+                squashAmount = EntryFeel.landingSquash
                 settle(enemy, fade: 0.06)
             }
         case .windup:
@@ -735,8 +752,12 @@ final class EnemyNode: SKNode {
         body.position = CGPoint(x: knock.dx, y: knock.dy + bob + attackLift)
         body.zRotation = tilt + bank + sway
         if dizzy != nil { updateDizzy(dt: dt * rate) }
-        body.xScale = 1 + breathe + squash + attackScale
-        body.yScale = 1 - breathe * 0.6 - squash + attackScale * 0.4
+        // Drop-in: drawn tall and narrow, easing back to round (the boss marches in instead).
+        entryAge += dt
+        let entry = kind == .boss ? 0 : CGFloat(max(0, 1 - entryAge / EntryFeel.stretchTime))
+        let stretch = entry * entry * EntryFeel.stretch
+        body.xScale = 1 + breathe + squash + attackScale - stretch * 0.6
+        body.yScale = 1 - breathe * 0.6 - squash + attackScale * 0.4 + stretch
     }
 
     // MARK: Hatching daze
@@ -1437,7 +1458,7 @@ private enum ShieldGuard {
     static let pop: CGFloat = 0.22
 }
 
-private extension UIColor {
+extension UIColor {
     /// Linear mix in RGB; `amount` 0 keeps self, 1 gives `other`.
     func mixed(with other: UIColor, by amount: CGFloat) -> UIColor {
         var (r1, g1, b1, a1): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
@@ -1446,5 +1467,80 @@ private extension UIColor {
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         let t = min(1, max(0, amount))
         return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: a1 + (a2 - a1) * t)
+    }
+}
+
+/// Wave transitions drawn under the action: a band of light that sweeps across the arena and a
+/// glowing gate along the top edge, where enemies drop in. Persistent nodes, reused every wave;
+/// additive and kept under enemies, balls and shots, so a transition never hides a threat.
+final class ArenaTransition: SKNode {
+    private let band = SKSpriteNode(texture: SceneTextures.glow)
+    private let core = SKSpriteNode(color: .white, size: CGSize(width: 1, height: 2))
+    private let gate = SKSpriteNode(texture: SceneTextures.glow)
+    private let gateLine = SKSpriteNode(color: .white, size: CGSize(width: 1, height: 2))
+
+    private enum Feel {
+        static let bandHeight: CGFloat = 110
+        static let bandAlpha: CGFloat = 0.5
+        static let coreAlpha: CGFloat = 0.85
+        static let gateHeight: CGFloat = 150
+        static let gateAlpha: CGFloat = 0.7
+        static let gateLow: CGFloat = 0.22
+    }
+
+    override init() {
+        super.init()
+        for node in [band, core, gate, gateLine] {
+            node.blendMode = .add
+            node.colorBlendFactor = 1
+            node.alpha = 0
+            addChild(node)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) { fatalError() }
+
+    /// A soft band with a bright hairline at its heart, gliding from `fromY` to `toY` (scene
+    /// space) with ease-in-out and fading at both ends.
+    func sweep(width: CGFloat, from fromY: CGFloat, to toY: CGFloat, color: UIColor, duration: Double) {
+        let hold = max(0, duration - 0.3)
+        for (node, height, peak) in [(band, Feel.bandHeight, Feel.bandAlpha), (core, 2, Feel.coreAlpha)] {
+            node.removeAllActions()
+            node.size = CGSize(width: width * (node === band ? 1.4 : 1), height: height)
+            node.position = CGPoint(x: width / 2, y: fromY)
+            node.color = node === core ? color.mixed(with: .white, by: 0.5) : color
+            node.alpha = 0
+            let move = SKAction.moveTo(y: toY, duration: duration)
+            move.timingMode = .easeInEaseOut
+            node.run(.group([
+                move,
+                .sequence([.fadeAlpha(to: peak, duration: 0.08), .wait(forDuration: hold), .fadeOut(withDuration: 0.22)]),
+            ]))
+        }
+    }
+
+    /// The top edge lights up and breathes `pulses` times (the boss gets three), then dims away.
+    func openGate(width: CGFloat, topY: CGFloat, color: UIColor, pulses: Int) {
+        gate.removeAllActions()
+        gateLine.removeAllActions()
+        gate.size = CGSize(width: width * 1.5, height: Feel.gateHeight)
+        gate.position = CGPoint(x: width / 2, y: topY)
+        gate.color = color
+        gate.yScale = 0.4
+        gateLine.size = CGSize(width: width, height: 2)
+        gateLine.position = CGPoint(x: width / 2, y: topY - 1)
+        gateLine.color = color.mixed(with: .white, by: 0.4)
+        let open = SKAction.scaleY(to: 1, duration: 0.18)
+        open.timingMode = .easeOut
+        let pulse = SKAction.sequence([
+            .fadeAlpha(to: Feel.gateAlpha, duration: 0.1),
+            .fadeAlpha(to: Feel.gateLow, duration: 0.24),
+        ])
+        gate.run(.group([open, .sequence([.repeat(pulse, count: max(1, pulses)), .fadeOut(withDuration: 0.6)])]))
+        gateLine.run(.sequence([
+            .repeat(.sequence([.fadeAlpha(to: 1, duration: 0.1), .fadeAlpha(to: 0.4, duration: 0.24)]), count: max(1, pulses)),
+            .fadeOut(withDuration: 0.6),
+        ]))
     }
 }

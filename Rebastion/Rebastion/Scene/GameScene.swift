@@ -325,6 +325,33 @@ final class GameScene: SKScene {
     private var heroMoveTime = 0.0
     private var heroMoveSign: CGFloat = 1
     private var heroLastStopDust = -10.0
+    /// Motion feel on top of the frames: stretch along the dash, a forward tip that springs
+    /// back on the brake, and pooled speed lines behind a fast dash.
+    private var heroStretch: CGFloat = 0
+    private var heroBrakeClock = 10.0
+    private var heroBrakeDirection: CGFloat = 1
+    private var heroStreakTimer = 0.0
+    private var heroStreakPool: [SKSpriteNode] = []
+    private var activeHeroStreaks = 0
+    /// Wave transitions (sweep and top gate) and the rifts enemies drop in through.
+    private let arenaTransition = ArenaTransition()
+    private var riftPool: [SKSpriteNode] = []
+    private var activeRifts = 0
+
+    private enum MotionFeel {
+        /// Dash stretch: up to 10% wider (and 6% shorter), reached at 320 pt/s.
+        static let dashStretchMax: CGFloat = 0.1
+        static let dashStretchSpeed: CGFloat = 3200
+        /// Crouch on the push-off and on the brake (`heroRecoilSquash` units).
+        static let pushSquash: CGFloat = 0.08
+        static let brakeSquash: CGFloat = 0.1
+        /// Forward tip on the brake (radians), a damped wobble gone in ~0.4 s.
+        static let brakeTip: CGFloat = 0.14
+        static let streakEvery = 0.045
+        static let streakMinSpeed: CGFloat = 260
+        static let maxStreaks = 8
+        static let maxRifts = 10
+    }
 
     init(engine: GameEngine, feedback: FeedbackHub) {
         self.engine = engine
@@ -357,6 +384,9 @@ final class GameScene: SKScene {
             layer.zPosition = z
             addChild(layer)
         }
+        // Under enemies, balls and shots: a transition never covers a threat.
+        arenaTransition.zPosition = 0.5
+        addChild(arenaTransition)
 
         heroShadow.size = CGSize(width: 54, height: 16)
         heroShadow.color = .black
@@ -637,6 +667,11 @@ final class GameScene: SKScene {
                 node.onCue = { [weak self] cue, node in self?.enemyCue(cue, node: node) }
                 enemyNodes[enemy.id] = node
                 enemyLayer.addChild(node)
+                // Dropping in from above the arena: a rift opens on the top edge.
+                if enemy.kind != .boss, enemy.position.y <= enemy.radius {
+                    spawnRift(atX: enemy.position.x, radius: enemy.radius,
+                              color: enemy.isElite ? Neon.gold : enemy.kind.particleColor)
+                }
             }
             node.position = point(enemy.position)
             node.sync(enemy, dt: dt, lineY: engine.heroY, time: engine.time)
@@ -1223,6 +1258,13 @@ final class GameScene: SKScene {
         }
         let facingScale = heroPose == .idle ? (heroFacing >= 0 ? 1 : -1) * (0.82 + 0.18 * abs(heroFacing)) : 1
 
+        let stretchGoal = heroIsDashing ? min(MotionFeel.dashStretchMax, abs(heroVelocity) / MotionFeel.dashStretchSpeed) : 0
+        heroStretch += (stretchGoal - heroStretch) * CGFloat(min(1, dt * 18))
+        heroBrakeClock += dt
+        let brakeTip = heroBrakeClock < 0.6
+            ? -heroBrakeDirection * MotionFeel.brakeTip * CGFloat(exp(-heroBrakeClock * 9) * sin(heroBrakeClock * 24))
+            : 0
+
         let recoilDecay = CGFloat(exp(-dt * 14))
         heroRecoil.dx *= recoilDecay
         heroRecoil.dy *= recoilDecay
@@ -1237,9 +1279,9 @@ final class GameScene: SKScene {
         let lean: CGFloat = heroPose == .dash ? 0.06 : 0.12
 
         hero.position = CGPoint(x: position.x + heroRecoil.dx, y: position.y + heroRecoil.dy + bob)
-        hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + heroRecoilSquash * 0.75)
-        hero.yScale = 1 + breath * breathAmount - heroRecoilSquash
-        hero.zRotation = max(-0.18, min(0.18, -heroVelocity / 220 * lean)) + hurtWobble
+        hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + heroRecoilSquash * 0.75) * (1 + heroStretch)
+        hero.yScale = (1 + breath * breathAmount - heroRecoilSquash) * (1 - heroStretch * 0.6)
+        hero.zRotation = max(-0.18, min(0.18, -heroVelocity / 220 * lean)) + hurtWobble + brakeTip
         heroAnimator.syncGhost()
 
         let stretch = heroPose == .dash ? min(0.35, abs(heroVelocity) / 900) : 0
@@ -1462,8 +1504,17 @@ final class GameScene: SKScene {
                 heroAfterimageTimer = 0.035
                 spawnHeroAfterimage()
             }
+            heroStreakTimer -= dt
+            if heroStreakTimer <= 0, abs(heroVelocity) > MotionFeel.streakMinSpeed {
+                heroStreakTimer = MotionFeel.streakEvery
+                spawnHeroStreak()
+            }
         } else if heroIsDashing {
-            // Brake on the landing frame and kick up dust ahead of the feet.
+            // Brake on the landing frame and kick up dust ahead of the feet; the body crouches
+            // and tips forward, then springs back upright.
+            heroRecoilSquash = max(heroRecoilSquash, MotionFeel.brakeSquash)
+            heroBrakeClock = 0
+            heroBrakeDirection = heroDashDirection
             heroPose = .dashOut
             heroAnimator.play("dashOut", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [3], fps: 9, playback: .once, fade: 0.05)
             heroDust(direction: heroDashDirection, count: 8)
@@ -1498,6 +1549,11 @@ final class GameScene: SKScene {
         heroAfterimageTimer = 0
         heroAnimator.play("dashIn", frames: heroFrames(direction > 0 ? "DashRight" : "DashLeft"), sequence: [0], fps: 20, playback: .once, fade: reversing ? 0.07 : 0.06)
         heroDust(direction: -direction, count: reversing ? 12 : 8)
+        heroStreakTimer = 0
+        if !reversing {
+            // Crouch into the push-off.
+            heroRecoilSquash = max(heroRecoilSquash, MotionFeel.pushSquash)
+        }
         if reversing {
             // Hard cut back: a squash and a flare at the feet.
             heroRecoilSquash = 0.12
@@ -1654,6 +1710,101 @@ final class GameScene: SKScene {
             .group([.fadeOut(withDuration: 0.2), .scaleX(to: hero.xScale * 0.9, duration: 0.2)]),
             .removeFromParent(),
         ]))
+    }
+
+    /// A thin speed line left behind the dashing hero: it trails off backwards and thins out.
+    /// Pooled and capped at `MotionFeel.maxStreaks`.
+    private func spawnHeroStreak() {
+        guard activeHeroStreaks < MotionFeel.maxStreaks else { return }
+        let streak = heroStreakPool.popLast() ?? {
+            let node = SKSpriteNode(color: .white, size: CGSize(width: 1, height: 2))
+            node.blendMode = .add
+            node.colorBlendFactor = 1
+            node.zPosition = -0.6
+            return node
+        }()
+        let back = -heroDashDirection
+        streak.anchorPoint = CGPoint(x: back > 0 ? 0 : 1, y: 0.5)
+        streak.size = CGSize(width: CGFloat.random(in: 18...34), height: CGFloat.random(in: 1.5...2.5))
+        streak.position = CGPoint(x: hero.position.x + back * 14, y: hero.position.y + CGFloat.random(in: -12...18))
+        streak.color = engine.config.character.tint.mixed(with: .white, by: 0.5)
+        streak.alpha = 0.7
+        streak.xScale = 1
+        heroLayer.addChild(streak)
+        activeHeroStreaks += 1
+        let drift = SKAction.moveBy(x: back * 26, y: 0, duration: 0.18)
+        drift.timingMode = .easeOut
+        streak.run(.sequence([
+            .group([drift, .scaleX(to: 0.2, duration: 0.18), .fadeOut(withDuration: 0.18)]),
+            .removeFromParent(),
+        ])) { [weak self, weak streak] in
+            guard let self else { return }
+            self.activeHeroStreaks -= 1
+            if let streak { self.heroStreakPool.append(streak) }
+        }
+    }
+
+    /// A flat glow on the top edge where an enemy drops in: it opens wide and closes in 0.3 s.
+    /// Pooled and capped at `MotionFeel.maxRifts`, dimmer when the field is busy.
+    private func spawnRift(atX x: CGFloat, radius: CGFloat, color: UIColor) {
+        guard activeRifts < MotionFeel.maxRifts else { return }
+        let rift = riftPool.popLast() ?? {
+            let node = SKSpriteNode(texture: SceneTextures.glow)
+            node.blendMode = .add
+            node.colorBlendFactor = 1
+            return node
+        }()
+        rift.color = color
+        rift.size = CGSize(width: radius * 5, height: radius * 3)
+        rift.position = CGPoint(x: x, y: size.height)
+        rift.xScale = 0.3
+        rift.yScale = 0.5
+        rift.alpha = 0.85 * (1 - 0.5 * fieldCrowd())
+        arenaTransition.addChild(rift)
+        activeRifts += 1
+        let open = SKAction.scaleX(to: 1.2, duration: 0.3)
+        open.timingMode = .easeOut
+        rift.run(.sequence([
+            .group([open, .scaleY(to: 0.15, duration: 0.3), .fadeOut(withDuration: 0.3)]),
+            .removeFromParent(),
+        ])) { [weak self, weak rift] in
+            guard let self else { return }
+            self.activeRifts -= 1
+            if let rift, self.riftPool.count < MotionFeel.maxRifts { self.riftPool.append(rift) }
+        }
+    }
+
+    /// Wave colors, matching the wave banner's tint.
+    private func waveTint(_ modifier: WaveModifier) -> UIColor {
+        switch modifier {
+        case .standard: Neon.primary
+        case .frenzy: Neon.coral
+        case .armored: UIColor(red: 0.66, green: 0.76, blue: 0.95, alpha: 1)
+        case .swarm: Neon.lime
+        }
+    }
+
+    /// Wave start: the top edge opens and a band of light runs down to mid-field (the boss
+    /// wave gets a red gate that pulses three times and a slower sweep down to the barrier).
+    private func waveOpening(boss: Bool) {
+        let width = size.width, top = size.height
+        let barrier = size.height - engine.barrierY
+        if boss {
+            arenaTransition.openGate(width: width, topY: top, color: Neon.coral, pulses: 3)
+            arenaTransition.sweep(width: width, from: top, to: barrier, color: Neon.coral, duration: 0.9)
+        } else {
+            let modifier = engine.waveModifier
+            let tint = waveTint(modifier)
+            arenaTransition.openGate(width: width, topY: top, color: tint, pulses: modifier == .standard ? 1 : 2)
+            arenaTransition.sweep(width: width, from: top, to: top - (top - barrier) * 0.55, color: tint, duration: 0.55)
+        }
+    }
+
+    /// Wave cleared: a golden band rises from the barrier to the top, and a ring leaves the hero.
+    private func waveClosing() {
+        let barrier = size.height - engine.barrierY
+        arenaTransition.sweep(width: size.width, from: barrier, to: size.height + 30, color: Neon.gold, duration: 0.7)
+        ring(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: Neon.gold, from: 14, to: 150, duration: 0.55, width: 3)
     }
 
     /// Dust kicked from the hero's feet; `direction` is where it flies (±1 horizontally).
@@ -2549,11 +2700,18 @@ final class GameScene: SKScene {
                     sound.play(.waveStart, volume: 0.7)
                     if (wave + 1) % 5 == 0 { BossIntroArt.prepare(BossVariant.forWave(wave + 1)) }
                 }
+                waveOpening(boss: isBoss)
             case .waveCleared:
                 // Broken slabs stay broken for the rest of the run.
+                waveClosing()
                 sound.play(.waveClear)
                 haptics.notify(.success)
             case .bossSpawned:
+                if let zone = bossZone() {
+                    // Arrival shockwave: a thin white ring and a coral one, wider than the boss.
+                    ring(at: zone.center, color: .white, from: zone.radius, to: zone.radius * 4, duration: 0.5, width: 3)
+                    ring(at: zone.center, color: Neon.coral, from: zone.radius * 0.8, to: zone.radius * 3, duration: 0.7, width: 4)
+                }
                 addTrauma(0.4)
                 haptics.impact(.heavy)
                 sound.play(.eliteKill, volume: 0.8)
