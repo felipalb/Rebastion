@@ -392,6 +392,13 @@ final class SoundEngine {
     /// `impactTrimDB` higher, and only when they pour in (over ~10 a second: a swarm melting, a
     /// chain clear) the music glides down by up to `roomDB`, slowly enough (in 0.3 s, back in
     /// 1.2 s) to breathe, never to pump. A normal fight leaves the music where it was.
+    /// On a phase-3 boss the room is carved instead of only dipped: the fury's braams and
+    /// tremolo sit right where the hits, crits and kill pops speak (500 Hz–2 kHz in the band
+    /// split of the offline harness, where a hit was 7 dB under the cue). In a burst the fury
+    /// alone loses up to `furyCarveDB` around `furyCarveHz` and the whole cue dips `furyRoomDB`
+    /// instead of `roomDB`. Measured at full room: phase-3 mean −30.03 → −30.24 dB (steady
+    /// −27.53, untouched), and the hit over the cue gains in every band (250–500 Hz +2.4 →
+    /// +2.9, 500 Hz–1 kHz −4.8 → −3.8, 1–2 kHz −3.8 → −2.1, 2–4 kHz +4.9 → +5.8 dB).
     fileprivate enum CombatMix {
         static let impactTrimDB: Float = 2.5
         static let impactGain = pow(10, impactTrimDB / 20)
@@ -404,6 +411,15 @@ final class SoundEngine {
         static let roomDB: Double = 2.5
         static let roomAttack = 0.3
         static let roomRelease = 1.2
+        /// Phase-3 boss: the cue dips this much at full room while the fury is carved.
+        static let furyRoomDB: Double = 1.5
+        /// The fury's carve at full room: a parametric cut, `furyCarveOctaves` wide.
+        static let furyCarveDB: Float = -10
+        static let furyCarveHz: Float = 800
+        static let furyCarveOctaves: Float = 2.5
+        /// How fast the carve mode follows the boss into (and out of) phase 3, so the room's
+        /// depth never jumps.
+        static let furyModeTau = 0.5
 
         static func decayed(_ burst: Double, over seconds: Double) -> Double {
             burst * exp(-max(0, seconds) / burstTau)
@@ -420,7 +436,13 @@ final class SoundEngine {
             return room + (target - room) * (1 - exp(-dt / tau))
         }
 
-        static func musicGain(_ room: Double) -> Float { Float(pow(10, -roomDB * room / 20)) }
+        /// The whole music's gain at `room`; `fury` 0…1 = how far into the phase-3 carve mode.
+        static func musicGain(_ room: Double, fury: Double) -> Float {
+            Float(pow(10, -(roomDB + (furyRoomDB - roomDB) * fury) * room / 20))
+        }
+
+        /// The fury's carve (dB) at `room` in carve mode `fury`.
+        static func furyCarve(_ room: Double, fury: Double) -> Float { furyCarveDB * Float(room * fury) }
     }
 
 
@@ -538,6 +560,20 @@ final class SoundEngine {
     private var impactBurst = 0.0
     private var lastImpact: CFTimeInterval = 0
     private var musicRoom = 0.0
+    /// Phase-3 carve mode (0…1, glides) and the cut last written to the fury's EQ.
+    private var furyMode = 0.0
+    private var appliedFuryCarve: Float = 0
+    /// The boss fury's own parametric cut (`CombatMix.furyCarve*`), flat outside a burst.
+    private let furyEQ: AVAudioUnitEQ = {
+        let eq = AVAudioUnitEQ(numberOfBands: 1)
+        let band = eq.bands[0]
+        band.filterType = .parametric
+        band.frequency = CombatMix.furyCarveHz
+        band.bandwidth = CombatMix.furyCarveOctaves
+        band.gain = 0
+        band.bypass = false
+        return eq
+    }()
     private let sampleRate = 44_100.0
     private let format: AVAudioFormat
     private var configurationObserver: NSObjectProtocol?
@@ -808,11 +844,18 @@ final class SoundEngine {
     private func installMusic(_ loops: [[Float]]) {
         let lap = MusicSynth.frameCount(sampleRate)
         musicVoices = loops.map { LoopVoice(chunks: chunked($0, lap: lap)) }
-        for loop in musicVoices {
+        for (part, loop) in zip(MusicPart.allCases, musicVoices) {
             engine.attach(loop.player)
-            engine.connect(loop.player, to: sfxBus, format: format)
             loop.player.volume = 0
+            if part != .bossFury { engine.connect(loop.player, to: sfxBus, format: format) }
         }
+        // The fury goes through its own EQ, so a burst can carve it (`CombatMix.furyCarve`).
+        // Wired source first, then onto an explicit free bus: an EQ hooked to the bus with no
+        // source yet lost its bus to the next loop connected (player then "disconnected").
+        let fury = musicVoices[MusicPart.bossFury.rawValue].player
+        engine.attach(furyEQ)
+        engine.connect(fury, to: furyEQ, format: format)
+        engine.connect(furyEQ, to: sfxBus, fromBus: 0, toBus: sfxBus.nextAvailableInputBus, format: format)
     }
 
     /// Call every frame (menu included). Levels glide toward the mood's targets; all loops are
@@ -870,7 +913,16 @@ final class SoundEngine {
         guard engine.isRunning else { return }
         musicRoom = CombatMix.glide(
             musicRoom, to: CombatMix.roomTarget(CombatMix.decayed(impactBurst, over: now - lastImpact)), dt: dt)
-        let duck = duckGain(at: now) * CombatMix.musicGain(musicRoom)
+        var furyPhase = false
+        if case let .boss(phase) = mood, phase >= 3 { furyPhase = true }
+        furyMode += ((furyPhase ? 1 : 0) - furyMode) * (1 - exp(-dt / CombatMix.furyModeTau))
+        let carve = CombatMix.furyCarve(musicRoom, fury: furyMode)
+        // Written only when it moves a twentieth of a dB: flat (and untouched) outside a burst.
+        if abs(carve - appliedFuryCarve) > 0.05 || (carve == 0 && appliedFuryCarve != 0) {
+            appliedFuryCarve = abs(carve) < 0.05 ? 0 : carve
+            furyEQ.bands[0].gain = appliedFuryCarve
+        }
+        let duck = duckGain(at: now) * CombatMix.musicGain(musicRoom, fury: furyMode)
         for (voice, level) in zip(musicVoices, musicLevels) {
             voice.player.volume = level * duck
             voice.feed(lead: Mix.sizzleLead)
