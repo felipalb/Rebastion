@@ -1,8 +1,8 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** Livre (2026-12-18: ult sem disparos magros e carga 1/90 em `c38d096`, hooks em `c8e197e`; A/B fechado, ver Histórico Curto)
-- **Design/Animação/Áudio:** Livre (2026-12-18: pavio sonoro `0682325`, música em 2 voltas `6b8950b`, mistura `a7eaa51`, XP visível `2210954`, chips do rodapé `a49494f`)
+- **Engenharia/Balanceamento:** EM USO (2026-12-18, ritmo da ult nas ondas 1–10: carga por tempo no chefe e nas primeiras ondas, rampa mínima do pavio; só `Game/GameEngine.swift`)
+- **Design/Animação/Áudio:** EM USO (2026-12-18, 3º ciclo: `Scene/GameScene.swift` só nos casos `.ultimate`/faíscas de XP, `Feedback/SoundEngine.swift`; não toco `Game/`)
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [x] [CONCLUÍDO] [2026-12-18] A música está SEMPRE muito calma, até nos chefes. Quer música com muito mais energia e intensidade, principalmente em chefes e ondas pesadas. (Design, `bd2b54e`: 140 BPM, bateria e baixo no combate, chefe com bateria própria, baixo rosnado, braams e riser; loudness medida offline no código exato, combate −47…−45,6 → −34…−31 dB e chefe −47,3/−45,1/−43,8 → −31/−29,5/−27,5 dB; testado no iPhone 16e sem crash. Falta só a escuta do jogador no aparelho.)
