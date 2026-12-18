@@ -92,6 +92,39 @@ final class GameScene: SKScene {
         static let auraFast = 21.0
         static let quietAfterReady = 0.45
     }
+    /// XP motes: a kill sends 1 (elite 3, boss 8) small hero-blue sparks out of the enemy that
+    /// swoop into the hero (quadratic Bézier from the kill, through a point thrown up and out,
+    /// to the hero's current spot, eased in), stretched along their motion. Each landing blinks
+    /// the hero and the `gem` chime climbs while they keep landing. Pooled; the cap drops in a
+    /// busy field, and they draw under the bullets, so they never hide a threat.
+    private enum XPMotes {
+        static let cap = 18
+        static let busyCap = 8
+        static let size: CGFloat = 10
+        static let flight: ClosedRange<Double> = 0.42...0.6
+        static let throwDistance: ClosedRange<CGFloat> = 40...90
+        /// Stretch along the motion: +1 per `stretchSpeed` pt/s, up to `maxStretch`.
+        static let stretchSpeed: CGFloat = 700
+        static let maxStretch: CGFloat = 2.6
+        static let fadeIn = 0.08
+        static let gemEvery = 0.09
+        static let gemStreakWindow = 0.6
+        static let gemVolume: Float = 0.3
+        static let gemSteps = 12
+    }
+    private struct XPMote {
+        let node: SKSpriteNode
+        let start: CGPoint
+        let control: CGPoint
+        let duration: Double
+        var age = 0.0
+        var last: CGPoint
+    }
+    private var xpMotes: [XPMote] = []
+    private var xpMotePool: [SKSpriteNode] = []
+    private var xpGemStep = 0
+    private var xpLastGem = -Double.infinity
+
     /// Slow neon motes drifting up the empty arena while it doubles as the home screen.
     private let menuMotes = SKEmitterNode()
     private static let menuMoteRate: CGFloat = 1.6
@@ -587,6 +620,7 @@ final class GameScene: SKScene {
         syncBullets()
         syncPowers(raw)
         syncHero(raw)
+        syncXPMotes(animDT)
         syncBankHints(raw)
         syncUltimateFuse(raw)
         updateShake(raw)
@@ -1405,6 +1439,70 @@ final class GameScene: SKScene {
         }
         let breath = 0.75 + 0.25 * CGFloat(sin(sceneTime * 3))
         bankHints.forEach { $0.alpha = 0.5 * bankHintAmount * breath }
+    }
+
+    private func spawnXPMotes(at p: CGPoint, count: Int) {
+        let cap = fieldCrowd() > 0.5 ? XPMotes.busyCap : XPMotes.cap
+        for _ in 0..<count where xpMotes.count < cap {
+            let node = xpMotePool.popLast() ?? {
+                let node = SKSpriteNode(texture: SceneTextures.glow)
+                node.size = CGSize(width: XPMotes.size, height: XPMotes.size)
+                node.color = Neon.heroBlue.mixed(with: .white, by: 0.35)
+                node.colorBlendFactor = 1
+                node.blendMode = .add
+                node.zPosition = Self.underBulletsZ
+                return node
+            }()
+            // Thrown up and out of the kill first, so the swoop down reads as "coming to you".
+            let angle = CGFloat.random(in: (.pi * 0.12)...(.pi * 0.88))
+            let reach = CGFloat.random(in: XPMotes.throwDistance)
+            let control = CGPoint(x: p.x + cos(angle) * reach, y: p.y + sin(angle) * reach)
+            node.position = p
+            node.alpha = 0
+            node.xScale = 1
+            fxLayer.addChild(node)
+            xpMotes.append(XPMote(node: node, start: p, control: control,
+                                  duration: .random(in: XPMotes.flight), last: p))
+        }
+    }
+
+    private func syncXPMotes(_ dt: Double) {
+        guard !xpMotes.isEmpty else { return }
+        let target = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+        var landed = 0
+        for i in xpMotes.indices.reversed() {
+            xpMotes[i].age += dt
+            let mote = xpMotes[i]
+            let u = min(1, mote.age / mote.duration)
+            guard u < 1 else {
+                mote.node.removeFromParent()
+                xpMotePool.append(mote.node)
+                xpMotes.remove(at: i)
+                landed += 1
+                continue
+            }
+            // Ease-in along the curve: a lazy lift off the kill, then a fast dive into the hero.
+            let e = CGFloat(u * u)
+            let a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e
+            let position = CGPoint(x: a * mote.start.x + b * mote.control.x + c * target.x,
+                                   y: a * mote.start.y + b * mote.control.y + c * target.y)
+            let dx = position.x - mote.last.x, dy = position.y - mote.last.y
+            if dt > 0, dx != 0 || dy != 0 {
+                mote.node.zRotation = atan2(dy, dx)
+                mote.node.xScale = min(XPMotes.maxStretch, 1 + hypot(dx, dy) / CGFloat(dt) / XPMotes.stretchSpeed)
+            }
+            mote.node.position = position
+            mote.node.alpha = CGFloat(min(1, mote.age / XPMotes.fadeIn))
+            xpMotes[i].last = position
+        }
+        guard landed > 0 else { return }
+        // Landings blink the hero (flares there merge into one) and ring the climbing chime.
+        flare(at: target, color: Neon.heroBlue, size: 34 + 6 * CGFloat(min(3, landed)), duration: 0.12)
+        if sceneTime - xpLastGem >= XPMotes.gemEvery {
+            xpGemStep = sceneTime - xpLastGem < XPMotes.gemStreakWindow ? min(XPMotes.gemSteps - 1, xpGemStep + 1) : 0
+            xpLastGem = sceneTime
+            feedback.sound.play(.gem, variant: xpGemStep, volume: XPMotes.gemVolume)
+        }
     }
 
     private func syncUltimateFuse(_ dt: Double) {
@@ -2488,6 +2586,7 @@ final class GameScene: SKScene {
                 // White core pop: a brief flash that sells the burst without hiding the arena.
                 flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)), showcase: kind == .boss)
                 if kind == .splitter { splitterSplitCue(at: p) }
+                spawnXPMotes(at: p, count: kind == .boss ? 8 : (elite ? 3 : 1))
                 if elite || kind == .boss {
                     sound.play(.eliteKill)
                     haptics.impact(.heavy, minInterval: 0.08)
@@ -2827,6 +2926,11 @@ final class GameScene: SKScene {
                 addTrauma(0.6)
             case .runStarted:
                 resetGround(animated: false)
+                for mote in xpMotes {
+                    mote.node.removeFromParent()
+                    xpMotePool.append(mote.node)
+                }
+                xpMotes.removeAll()
                 ricochetHintsShown = 0
                 // The hero jumps in a startled "!!" reaction before Wave 1 enemies drop in.
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
