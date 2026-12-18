@@ -576,7 +576,8 @@ final class GameScene: SKScene {
 
     /// Background music follows the run: the chord bed alone on the home screen and whenever
     /// there is nothing to shoot (between waves, pause, card pick), the pluck pulse fading in
-    /// with the enemies (fuller as the field crowds), full under a boss, silent at game over.
+    /// with the enemies (fuller as the field crowds), the E minor boss cue while a boss lives
+    /// (tenser at each of its phases), silent at game over.
     private func syncMusic() {
         let mood: SoundEngine.MusicMood
         switch engine.phase {
@@ -584,7 +585,9 @@ final class GameScene: SKScene {
             mood = .menu
         case .playing:
             if engine.bossHealthRatio != nil {
-                mood = .boss
+                // The furthest phase among living bosses (the Hydra can split into several).
+                let phase = engine.enemies.reduce(1) { $1.kind == .boss && $1.isAlive ? max($0, $1.bossPhase) : $0 }
+                mood = .boss(phase: phase)
             } else if engine.enemies.isEmpty {
                 mood = .calm
             } else {

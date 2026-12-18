@@ -432,12 +432,11 @@ final class SoundEngine {
     private var sizzleNearness: Float = 0
     private var sizzleLastUpdate: CFTimeInterval = 0
 
-    /// Background music: two loops built off the main thread at launch (nil until ready) and
+    /// Background music: five loops built off the main thread at launch (empty until ready) and
     /// fed like the sizzle, so if the scene ever stops asking, the music runs dry and stops.
-    private var musicPad: LoopVoice?
-    private var musicPulse: LoopVoice?
-    private var musicPadLevel: Float = 0
-    private var musicPulseLevel: Float = 0
+    /// Indexed by `MusicPart`; all are fed together so they stay on the same beat.
+    private var musicVoices: [LoopVoice] = []
+    private var musicLevels = [Float](repeating: 0, count: MusicPart.allCases.count)
     private var musicLastUpdate: CFTimeInterval = 0
     /// Another app playing audio (the player's own music or a podcast): ours stays silent.
     private var otherAudioPlaying = false
@@ -476,11 +475,17 @@ final class SoundEngine {
             loop.player.volume = 0
         }
         startEngine()
-        let padPeak = MusicMix.padPeak, pulsePeak = MusicMix.pulsePeak, rate = sampleRate
+        // Peaks in `MusicPart` order (pad, pulse, bossPad, bossDrive, bossFury).
+        let peaks = MusicMix.peaks, rate = sampleRate
         Task.detached(priority: .utility) { [weak self] in
-            let pad = MusicSynth.pad(sampleRate: rate, peak: padPeak)
-            let pulse = MusicSynth.pulse(sampleRate: rate, peak: pulsePeak)
-            await self?.installMusic(pad: pad, pulse: pulse)
+            // The five loops build in parallel and install together, so they start on one beat.
+            async let pad = MusicSynth.pad(sampleRate: rate, peak: peaks[0])
+            async let pulse = MusicSynth.pulse(sampleRate: rate, peak: peaks[1])
+            async let bossPad = MusicSynth.bossPad(sampleRate: rate, peak: peaks[2])
+            async let bossDrive = MusicSynth.bossDrive(sampleRate: rate, peak: peaks[3])
+            async let bossFury = MusicSynth.bossFury(sampleRate: rate, peak: peaks[4])
+            let loops = await [pad, pulse, bossPad, bossDrive, bossFury]
+            await self?.installMusic(loops)
         }
 
         configurationObserver = NotificationCenter.default.addObserver(
@@ -626,25 +631,39 @@ final class SoundEngine {
         case calm
         /// Enemies on the field: the bed under the pluck pulse. `intensity` 0…1 (crowd size).
         case combat(intensity: Float)
-        /// A boss on the field: the pulse at full.
-        case boss
+        /// A boss on the field: the E minor tension cue. `phase` 1…3 (the boss's own phase:
+        /// enraged at 2, fury at 3) adds the tremolo layer and pushes the drive forward.
+        case boss(phase: Int)
         /// Game over (its cadence plays alone) or nothing at all.
         case silent
     }
 
-    /// Music levels. Both loops are normalized to −34 dB (the same speaker weighting as the
-    /// effects: HP 400 Hz + shelf +4 dB @ 2 kHz, max RMS over 50 ms; measured in Python).
+    /// The music loops, all 16 s on one 120 BPM grid of four 4 s chords. The first two are
+    /// the E major run music; the last three are the boss cue in E minor (same tempo and bar
+    /// lines, so the cross-fade between them never stumbles).
+    fileprivate enum MusicPart: Int, CaseIterable {
+        case pad, pulse, bossPad, bossDrive, bossFury
+    }
+
+    /// Music levels. Every loop is normalized to the same loudness, −34 dB (the speaker
+    /// weighting used for the effects: HP 400 Hz + shelf +4 dB @ 2 kHz, max RMS over 50 ms;
+    /// measured in Python on the exact Swift output), so the levels below are the whole mix.
     /// Through the 0.8 master, the menu bed sits at ≈ −38.5 dB, ~8 dB under the `select` tick;
     /// in combat the bed (−42) and pulse (−41 → −38) stay 10–15 dB under the hit stream.
+    /// The boss cue climbs by phase: −36.7, −35.5 and −34.5 dB summed (combat tops out at
+    /// −36.6), still ~10 dB under the hits.
     private enum MusicMix {
-        static let padPeak: Float = 0.092
-        static let pulsePeak: Float = 0.108
+        /// Normalization peaks per `MusicPart` (each gives −34 dB weighted).
+        static let peaks: [Float] = [0.092, 0.108, 0.100, 0.119, 0.054]
         static let menuPad: Float = 0.75
         static let calmPad: Float = 0.55
         static let combatPad: Float = 0.45
         static let pulseLow: Float = 0.55
         static let pulseHigh: Float = 0.85
-        static let bossPulse: Float = 0.95
+        /// Boss cue per phase 1, 2, 3: (minor bed, drive, tremolo fury).
+        static let boss: [(pad: Float, drive: Float, fury: Float)] = [
+            (0.45, 0.75, 0), (0.42, 0.8, 0.5), (0.38, 0.85, 0.7),
+        ]
         /// Fade times (seconds to ~63%): slow swell in, quicker fade out, very quick into game over.
         static let rise: Double = 1.6
         static let fall: Double = 0.9
@@ -654,28 +673,26 @@ final class SoundEngine {
         static let resumeGap: Double = 0.25
     }
 
-    private func installMusic(pad: [Float], pulse: [Float]) {
-        let voices = [LoopVoice(chunks: chunked(pad)), LoopVoice(chunks: chunked(pulse))]
-        for loop in voices {
+    private func installMusic(_ loops: [[Float]]) {
+        musicVoices = loops.map { LoopVoice(chunks: chunked($0)) }
+        for loop in musicVoices {
             engine.attach(loop.player)
             engine.connect(loop.player, to: sfxBus, format: format)
             loop.player.volume = 0
         }
-        musicPad = voices[0]
-        musicPulse = voices[1]
     }
 
-    /// Call every frame (menu included). Levels glide toward the mood's targets; both loops are
-    /// always fed together, so the pulse comes back in step with the chords. Silent while the
-    /// sound setting is off or another app is playing audio, and ducked under the big cues.
+    /// Call every frame (menu included). Levels glide toward the mood's targets; all loops are
+    /// always fed together, so the pulse and the boss cue come back in step with the chords.
+    /// Silent while the sound setting is off or another app is playing audio, and ducked
+    /// under the big cues.
     func updateMusic(_ mood: MusicMood) {
-        guard let pad = musicPad, let pulse = musicPulse else { return }
+        guard musicVoices.count == MusicPart.allCases.count else { return }
         let now = CACurrentMediaTime()
         // Not fed for a while (app in the background): the loops ran dry, so come back with a
         // fresh fade-in instead of popping in at the old level.
         if now - musicLastUpdate > MusicMix.resumeGap {
-            musicPadLevel = 0
-            musicPulseLevel = 0
+            for i in musicLevels.indices { musicLevels[i] = 0 }
         }
         let dt = min(0.05, max(0, now - musicLastUpdate))
         musicLastUpdate = now
@@ -683,38 +700,45 @@ final class SoundEngine {
             otherAudioChecked = now
             otherAudioPlaying = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
         }
-        var target: (pad: Float, pulse: Float)
+        var target = [Float](repeating: 0, count: MusicPart.allCases.count)
         switch mood {
-        case .menu: target = (MusicMix.menuPad, 0)
-        case .calm: target = (MusicMix.calmPad, 0)
+        case .menu:
+            target[MusicPart.pad.rawValue] = MusicMix.menuPad
+        case .calm:
+            target[MusicPart.pad.rawValue] = MusicMix.calmPad
         case let .combat(intensity):
             let i = max(0, min(1, intensity))
-            target = (MusicMix.combatPad, MusicMix.pulseLow + (MusicMix.pulseHigh - MusicMix.pulseLow) * i)
-        case .boss: target = (MusicMix.combatPad, MusicMix.bossPulse)
-        case .silent: target = (0, 0)
+            target[MusicPart.pad.rawValue] = MusicMix.combatPad
+            target[MusicPart.pulse.rawValue] = MusicMix.pulseLow + (MusicMix.pulseHigh - MusicMix.pulseLow) * i
+        case let .boss(phase):
+            let cue = MusicMix.boss[max(1, min(3, phase)) - 1]
+            target[MusicPart.bossPad.rawValue] = cue.pad
+            target[MusicPart.bossDrive.rawValue] = cue.drive
+            target[MusicPart.bossFury.rawValue] = cue.fury
+        case .silent:
+            break
         }
-        if !isEnabled || otherAudioPlaying { target = (0, 0) }
-        func glide(_ level: inout Float, to goal: Float) {
+        if !isEnabled || otherAudioPlaying { target = target.map { _ in 0 } }
+        var audible = false
+        for i in musicLevels.indices {
+            let goal = target[i], level = musicLevels[i]
             let tau = goal > level ? MusicMix.rise : (mood == .silent ? MusicMix.toSilence : MusicMix.fall)
-            level += (goal - level) * Float(1 - exp(-dt / tau))
+            musicLevels[i] += (goal - level) * Float(1 - exp(-dt / tau))
+            if musicLevels[i] > 0.002 { audible = true }
         }
-        glide(&musicPadLevel, to: target.pad)
-        glide(&musicPulseLevel, to: target.pulse)
 
-        guard musicPadLevel > 0.002 || musicPulseLevel > 0.002 else {
-            musicPadLevel = 0
-            musicPulseLevel = 0
-            pad.stop()
-            pulse.stop()
+        guard audible else {
+            for i in musicLevels.indices { musicLevels[i] = 0 }
+            musicVoices.forEach { $0.stop() }
             return
         }
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
         let duck = duckGain(at: now)
-        pad.player.volume = musicPadLevel * duck
-        pulse.player.volume = musicPulseLevel * duck
-        pad.feed(lead: Mix.sizzleLead)
-        pulse.feed(lead: Mix.sizzleLead)
+        for (voice, level) in zip(musicVoices, musicLevels) {
+            voice.player.volume = level * duck
+            voice.feed(lead: Mix.sizzleLead)
+        }
     }
 
     private func startEngine() {
@@ -1510,8 +1534,10 @@ private final class LoopVoice {
     }
 }
 
-/// Background music, synthesized off the main thread: two seamless 16 s loops in E major that
-/// share one chord cycle (Eadd9 → C#m7 → Amaj9 → Bsus4–B, 4 s each), so they always line up.
+/// Background music, synthesized off the main thread: seamless 16 s loops on one 120 BPM grid.
+/// The run music is two loops in E major that share one chord cycle (Eadd9 → C#m7 → Amaj9 →
+/// Bsus4–B, 4 s each), so they always line up; the boss cue (`bossPad`, `bossDrive`,
+/// `bossFury`) is the parallel minor on the same bar lines.
 /// `pad` is a slow, soft-edged chord bed (detuned pairs, gentle attack, long release that
 /// rings into the next chord); `pulse` is a muted pluck arpeggio on eighths at 120 BPM over a
 /// soft heartbeat, faded in only while enemies are on the field. Pure math on plain arrays,
@@ -1656,6 +1682,124 @@ nonisolated private enum MusicSynth {
             }
         }
         lowPass(&out, cutoff: 2400, sampleRate: sampleRate)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    // MARK: Boss cue (E minor)
+
+    /// The boss cycle, the parallel minor on the same 4 s grid: Em9 → Cmaj7 → Am7 → B7. The bass
+    /// walks E → C → A → B and the B7's D# pulls back to E each lap. `pedal` is the fury
+    /// layer's tremolo note: B4, B4, C5 (rubbing against the B before it), D#5 (leading tone).
+    private static let bossChords: [(bass: Int, pad: [Int], pedal: Int)] = [
+        (40, [52, 55, 59, 66], 71), // Em9: E G B F#
+        (36, [48, 55, 59, 64], 71), // Cmaj7: C G B E
+        (45, [57, 60, 64, 67], 72), // Am7: A C E G
+        (47, [59, 63, 66, 69], 75), // B7: B D# F# A
+    ]
+
+    /// Boss bed: darker and quicker to bloom than the run bed (reedier tone, ±7 cent twins,
+    /// filtered lower) and throbbing with every 2 s bar instead of the slow 8 s breath.
+    static func bossPad(sampleRate: Double, peak: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: Int(loopSeconds * sampleRate))
+        let tone: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.3), (3, 0.14), (4, 0.05), (5, 0.03)]
+        for (c, chord) in bossChords.enumerated() {
+            let t0 = Double(c) * chordSeconds
+            for (k, note) in chord.pad.enumerated() {
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.03 * Double(k), hold: chordSeconds - 0.03 * Double(k),
+                        release: 1.2, attack: 0.5, freq: hz(Double(note)), partials: tone, detuneCents: [-7, 7], gain: 0.2)
+            }
+            addNote(into: &out, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 0.8, attack: 0.25,
+                    freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.4), (3, 0.15)], detuneCents: [0], gain: 0.3)
+        }
+        lowPass(&out, cutoff: 1400, sampleRate: sampleRate)
+        // Swells into each bar's downbeat and dips on the half-bar.
+        for i in out.indices {
+            let t = Double(i) / sampleRate
+            out[i] *= Float(0.8 + 0.2 * cos(2 * Double.pi * t / 2))
+        }
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Boss drive: a palm-muted pluck ostinato on sixteenths (twice the run pulse's rate) on the
+    /// chord root, accented 3-3-2 with an octave pop and a fifth, over a heartbeat on every
+    /// beat. The last bar walks down B → F# → D# into the next lap's E.
+    static func bossDrive(sampleRate: Double, peak: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: Int(loopSeconds * sampleRate))
+        let step = 0.125 // sixteenths at 120 BPM
+        let pluck: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.45), (3, 0.2), (4, 0.08)]
+        for (c, chord) in bossChords.enumerated() {
+            let t0 = Double(c) * chordSeconds
+            let root = chord.bass + 12
+            for s in 0..<32 {
+                let inGroup = s % 8
+                let accent = inGroup == 0 || inGroup == 3 || inGroup == 6
+                var midi = inGroup == 6 ? root + 12 : root
+                if s % 16 == 14 { midi = root + 7 }
+                if c == 3 && s == 28 { midi = root - 5 }
+                if c == 3 && s == 30 { midi = root - 8 }
+                let gain = 0.2 * (s % 16 == 0 ? 1.0 : (accent ? 0.85 : 0.45))
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + Double(s) * step, hold: 0.01, release: 0.14,
+                        attack: 0.003, freq: hz(Double(midi)), partials: pluck, detuneCents: [0], gain: gain,
+                        decay: accent ? 0.07 : 0.04)
+            }
+            for beat in 0..<8 {
+                addNote(into: &out, sampleRate: sampleRate, start: t0 + Double(beat) * 0.5, hold: 0.01, release: 0.2,
+                        attack: 0.003, freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.25)], detuneCents: [0],
+                        gain: beat % 4 == 0 ? 0.4 : 0.26, decay: 0.07)
+            }
+        }
+        lowPass(&out, cutoff: 2200, sampleRate: sampleRate)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Boss fury (enraged phases only): a bowed tremolo pedal on the sixteenth grid, with a
+    /// soft octave under it, and quiet noise ticks between the beats, brightest on the "and".
+    static func bossFury(sampleRate: Double, peak: Float) -> [Float] {
+        let count = Int(loopSeconds * sampleRate)
+        var pedal = [Float](repeating: 0, count: count)
+        let bow: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.35), (3, 0.18), (4, 0.06)]
+        for (c, chord) in bossChords.enumerated() {
+            let t0 = Double(c) * chordSeconds
+            addNote(into: &pedal, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 0.5, attack: 0.15,
+                    freq: hz(Double(chord.pedal)), partials: bow, detuneCents: [-4, 4], gain: 0.2)
+            addNote(into: &pedal, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 0.5, attack: 0.15,
+                    freq: hz(Double(chord.pedal - 12)), partials: bow, detuneCents: [0], gain: 0.1)
+        }
+        lowPass(&pedal, cutoff: 2500, sampleRate: sampleRate)
+        // Tremolo at 8 Hz (one swell per sixteenth, peaking 20 ms after it; 128 whole cycles
+        // per loop, so it stays seamless).
+        for i in pedal.indices {
+            let t = Double(i) / sampleRate
+            let swell = 0.5 + 0.5 * cos(2 * Double.pi * 8 * (t - 0.02))
+            pedal[i] *= Float(0.25 + 0.75 * swell * swell)
+        }
+        // Ticks: 40 ms of differentiated (high-passed) noise decaying in ~12 ms, on the three
+        // sixteenths after each beat; a fixed seed, so the loop is the same every launch.
+        var ticks = [Float](repeating: 0, count: count)
+        var seed: UInt32 = 0xF0E1
+        let length = Int(0.04 * sampleRate)
+        let decayK = exp(-1 / (0.012 * sampleRate))
+        for s in 0..<128 where s % 4 != 0 {
+            let start = Int(Double(s) * 0.125 * sampleRate)
+            let gain: Double = s % 4 == 2 ? 1 : 0.45
+            var previous = 0.0
+            var level = gain
+            for j in 0..<length {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let white = Double(Int32(bitPattern: seed)) / Double(Int32.max)
+                ticks[(start + j) % count] += Float((white - previous) * level)
+                previous = white
+                level *= decayK
+            }
+        }
+        lowPass(&ticks, cutoff: 7000, sampleRate: sampleRate)
+        normalize(&pedal, peak: 1)
+        normalize(&ticks, peak: 0.12)
+        var out = pedal
+        for i in out.indices { out[i] += ticks[i] }
         normalize(&out, peak: peak)
         return out
     }
