@@ -118,8 +118,11 @@ struct GameView: View {
     let session: GameSession
 
     @State private var sheet: MenuSheet?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var engine: GameEngine { session.engine }
+    /// Banners flip in and out in 3D (`AnyTransition.flip3D`); a plain fade with Reduce Motion.
+    private var bannerTransition: AnyTransition { reduceMotion ? .opacity : .flip3D }
     private var inMenu: Bool { engine.phase == .menu }
     private var showsMenu: Bool { inMenu && !session.isLaunching }
 
@@ -161,7 +164,7 @@ struct GameView: View {
                     if let banner = engine.banner {
                         BannerView(banner: banner)
                             .id(banner.id)
-                            .transition(.scale(scale: 1.6).combined(with: .opacity))
+                            .transition(bannerTransition)
                     }
                 }
                 .padding(.top, 8)

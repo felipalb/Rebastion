@@ -125,8 +125,9 @@ extension View {
     }
 }
 
-/// Card entrance: from 92% and 22 pt low to rest on a slightly bouncy spring. With Reduce
-/// Motion on, the card just fades in with the overlay.
+/// Card entrance: swings up from lying tilted back (hinged at its bottom edge, in perspective),
+/// from 92% and 22 pt low, to rest on a slightly bouncy spring. With Reduce Motion on, the card
+/// just fades in with the overlay.
 private struct ModalCardEntrance: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
@@ -134,11 +135,74 @@ private struct ModalCardEntrance: ViewModifier {
     func body(content: Content) -> some View {
         let settled = shown || reduceMotion
         content
+            .rotation3DEffect(.degrees(settled ? 0 : Depth3D.modalTilt), axis: (1, 0, 0), anchor: .bottom, perspective: Depth3D.perspective)
             .scaleEffect(settled ? 1 : 0.92)
             .offset(y: settled ? 0 : 22)
             .onAppear {
-                withAnimation(.spring(duration: 0.38, bounce: 0.32)) { shown = true }
+                withAnimation(.spring(duration: 0.5, bounce: 0.34)) { shown = true }
             }
+    }
+}
+
+/// The interface's 3D language: cards and banners turn on a hinge in perspective, like slabs
+/// in the arena, and titles are extruded toward the bottom right (the key light is top left,
+/// as in the arena's shadows).
+enum Depth3D {
+    static let perspective: CGFloat = 0.55
+    static let modalTilt: Double = 38
+    /// Banner flip: in from edge-on (top edge away), out tipping toward the player.
+    static let bannerIn: Double = -84
+    static let bannerOut: Double = 70
+    /// Upgrade cards are dealt turning on their vertical axis, one after another.
+    static let cardTurn: Double = 82
+    static let cardStagger = 0.07
+    /// Extruded text: layers behind the face and the step between them (points).
+    static let extrudeLayers = 6
+    static let extrudeStep = CGSize(width: 0.45, height: 1.05)
+}
+
+/// Turns content around the x axis, in perspective, hinged at `anchor`.
+struct Tilt3D: ViewModifier {
+    let degrees: Double
+    var anchor: UnitPoint = .center
+
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(.degrees(degrees), axis: (1, 0, 0), anchor: anchor, perspective: Depth3D.perspective)
+    }
+}
+
+extension AnyTransition {
+    /// In: swings down from edge-on (hinged at the top). Out: tips over toward the player and fades.
+    static var flip3D: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(active: Tilt3D(degrees: Depth3D.bannerIn, anchor: .top), identity: Tilt3D(degrees: 0, anchor: .top))
+                .combined(with: .opacity),
+            removal: .modifier(active: Tilt3D(degrees: Depth3D.bannerOut, anchor: .bottom), identity: Tilt3D(degrees: 0, anchor: .bottom))
+                .combined(with: .opacity)
+        )
+    }
+}
+
+/// A title with depth: darker copies stacked down and to the right behind a lit face.
+struct DepthText: View {
+    let text: String
+    let font: Font
+    let color: Color
+    var layers = Depth3D.extrudeLayers
+
+    var body: some View {
+        ZStack {
+            ForEach((1...layers).reversed(), id: \.self) { i in
+                Text(text)
+                    .font(font)
+                    .foregroundStyle(color)
+                    .brightness(-0.5 - 0.04 * Double(i))
+                    .offset(x: Depth3D.extrudeStep.width * CGFloat(i), y: Depth3D.extrudeStep.height * CGFloat(i))
+            }
+            Text(text)
+                .font(font)
+                .foregroundStyle(LinearGradient(colors: [.white, color, color], startPoint: .top, endPoint: .bottom))
+        }
     }
 }
 

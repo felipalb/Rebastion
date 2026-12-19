@@ -129,12 +129,25 @@ private struct SpellCutInCard: View {
     }
 }
 
-/// The boss's cutscene over the whole screen: fades in, plays the frames (once and holding the last,
-/// or looping the action frames), with a slow push-in, then fades out.
+/// The boss's cutscene over the whole screen, as a slab in 3D: it swings up from lying tilted
+/// back (with a spring overshoot), hovers with a slow turn while the frames play (once and
+/// holding the last, or looping the action frames) and pushes in, then tips over toward the
+/// player, hinged at its bottom edge, uncovering the arena where the boss's 3D model drops in.
 private struct BossIntroCard: View {
     let frames: [UIImage]
     let loops: Bool
     let time: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 3D swing: entry length and tilt, hover turn, exit tilt and push.
+    private enum Swing {
+        static let enter = 0.42
+        static let enterTilt = 72.0
+        static let hoverTurn = 5.0
+        static let exit = 0.34
+        static let exitTilt = -78.0
+        static let exitPush = 0.28
+    }
 
     private static let frameStep = 0.13
     private static let fadeIn = 0.15
@@ -157,6 +170,14 @@ private struct BossIntroCard: View {
         let holdUntil = duration - Self.fadeOut
         let enter = min(1, time / Self.fadeIn)
         let exit = max(0, (time - holdUntil) / Self.fadeOut)
+        let motion = reduceMotion ? 0.0 : 1.0
+        // Ease-out-back: overshoots a little past flat and settles, like a slab landing.
+        let k = min(1, time / Swing.enter)
+        let back = 1 + 2.2 * pow(k - 1, 3) + 1.2 * pow(k - 1, 2)
+        let tipStart = duration - Swing.exit
+        let tip = max(0, min(1, (time - tipStart) / Swing.exit))
+        let tilt = motion * ((1 - back) * Swing.enterTilt + Swing.exitTilt * tip * tip)
+        let turn = motion * Swing.hoverTurn * sin(time * 2.4) * (1 - tip)
         Color.black
             .overlay {
                 if !frames.isEmpty {
@@ -167,6 +188,9 @@ private struct BossIntroCard: View {
                 }
             }
             .clipped()
+            .rotation3DEffect(.degrees(turn), axis: (0, 1, 0), perspective: Depth3D.perspective)
+            .rotation3DEffect(.degrees(tilt), axis: (1, 0, 0), anchor: tip > 0 ? .bottom : .center, perspective: Depth3D.perspective)
+            .scaleEffect((0.84 + 0.16 * min(1, back)) * (1 + motion * Swing.exitPush * tip))
             .opacity(min(enter, 1 - exit))
             .ignoresSafeArea()
             .allowsHitTesting(false)

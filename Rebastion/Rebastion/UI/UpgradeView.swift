@@ -18,6 +18,25 @@ private enum PickBeat {
 
 /// The level-up choice. It opens with a burst of sparkles, then slides up
 /// as a bottom sheet over a barely tinted arena, so it reads as a reward and never as a loss.
+/// Cards are dealt in 3D: each turns face up on its vertical axis, in perspective, one after
+/// another (`Depth3D.cardStagger`), with a little swing on the hinge. Reduce Motion: no turn.
+private struct CardDeal: ViewModifier {
+    let index: Int
+    let reduceMotion: Bool
+    @State private var dealt = false
+
+    func body(content: Content) -> some View {
+        let shown = dealt || reduceMotion
+        content
+            .rotation3DEffect(.degrees(shown ? 0 : Depth3D.cardTurn * (index % 2 == 0 ? 1 : -1)), axis: (0, 1, 0), perspective: Depth3D.perspective)
+            .rotation3DEffect(.degrees(shown ? 0 : 18), axis: (1, 0, 0), anchor: .bottom, perspective: Depth3D.perspective)
+            .opacity(shown ? 1 : 0)
+            .onAppear {
+                withAnimation(.spring(duration: 0.5, bounce: 0.28).delay(0.12 + Double(index) * Depth3D.cardStagger)) { dealt = true }
+            }
+    }
+}
+
 struct UpgradeView: View {
     let engine: GameEngine
     let feedback: FeedbackHub
@@ -45,6 +64,7 @@ struct UpgradeView: View {
                     }
                     .disabled(engine.upgradeLockRemaining > 0)
                     .allowsHitTesting(picked == nil)
+                    .modifier(CardDeal(index: index, reduceMotion: reduceMotion))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .animation(.spring(duration: 0.35, bounce: 0.3).delay(Double(index) * 0.06), value: engine.upgradeChoices)
                 }

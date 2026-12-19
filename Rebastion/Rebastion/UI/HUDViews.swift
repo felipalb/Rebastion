@@ -225,9 +225,7 @@ struct BannerView: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(banner.title)
-                .font(.system(size: banner.style == .combo ? 30 : 34, weight: .black, design: .rounded))
-                .foregroundStyle(color)
+            DepthText(text: banner.title, font: .system(size: banner.style == .combo ? 30 : 34, weight: .black, design: .rounded), color: color)
                 // One line, shrunk to fit: "ARMADURA COMPLETA" is ~402 pt at 34 pt, wider than
                 // the iPhone 16e (390 pt), and a two-line title jumps the banner's height.
                 .lineLimit(1)
