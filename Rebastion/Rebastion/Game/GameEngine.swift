@@ -589,6 +589,9 @@ final class GameEngine {
     /// 3 s: the old walk-in took ~4 s at 40 pt/s with no rule around it, and the escorts' 3 s
     /// timer already marked the start of the fight.
     static let bossEntranceDuration = 3.0
+    /// From a boss wave's `.waveStarted(isBoss: true)` to its `.bossSpawned`, in real time (the
+    /// intro card plays inside it). The music's riser counts on it.
+    static let bossSpawnLead = 2.2
     /// Opening beat: the hero's surprised "!" reaction before the first enemies drop in.
     static let runIntroDuration = 2.15
 
@@ -1364,7 +1367,7 @@ final class GameEngine {
         updateTimedPowers(dt)
         // Sobrecarga Temporal slows the world; the hero and their balls keep full speed.
         let world = overclockTimer > 0 ? dt * Self.overclockWorldScale : dt
-        updateSpawning(world)
+        updateSpawning(world, real: dt)
         updateEnemies(world)
         updateLaunching(dt)
         updateBalls(dt)
@@ -1449,7 +1452,7 @@ final class GameEngine {
         if isBossWave {
             bossPending = true
             spawnRemaining = 3 + number / 2
-            spawnTimer = 2.2
+            spawnTimer = Self.bossSpawnLead
             bossVariant = BossVariant.forWave(number)
             bossIntroElapsed = 0
             // The boss's name is on its intro card.
@@ -1488,9 +1491,11 @@ final class GameEngine {
         return waveModifier == .swarm ? base * 0.55 : base
     }
 
-    private func updateSpawning(_ dt: Double) {
+    /// `real` is the frame's unscaled time: the boss's lead-in ignores Sobrecarga, so the
+    /// music and the cinematic can count on `bossSpawnLead`.
+    private func updateSpawning(_ dt: Double, real: Double) {
         guard waveClearTimer == nil else { return }
-        spawnTimer -= dt
+        spawnTimer -= bossPending ? real : dt
         guard spawnTimer <= 0 else { return }
         if bossPending {
             bossPending = false
