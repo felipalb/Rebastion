@@ -2779,7 +2779,7 @@ final class GameScene: SKScene {
                         ricochetChevron(at: top.point, radius: top.radius)
                     }
                 }
-                // Hits in a row climb the E major scale (E F# G# A B, capped), like the combo,
+                // Hits in a row climb the music's mode (C# D E F# G#, capped), like the combo,
                 // a touch softer per step so the higher snaps don't get louder.
                 let step = RicochetHint.snapSteps[min(max(streak, 1), RicochetHint.snapSteps.count) - 1]
                 sound.play(.shieldBypass, volume: 0.55 * (1 - 0.03 * Float(step) / 2), pitch: pow(2, Float(step) / 12))
@@ -2796,8 +2796,8 @@ final class GameScene: SKScene {
                 sound.play(.freeze, volume: 0.6)
             case let .enemyKilled(position, kind, elite, radius, _, combo):
                 let p = point(position)
-                // Combo tier 0–6: each step lifts the kill pop a semitone and fattens its ring,
-                // so a chain audibly and visibly climbs.
+                // Combo tier 0–6 fattens the ring; the kill pop climbs the music's mode with the
+                // chain (`playKill`), so a chain audibly and visibly climbs.
                 let comboTier = min(6, combo / 4)
                 burst(at: p, color: kind.particleColor, count: elite ? 40 : 18, speed: elite ? 260 : 170, lifetime: elite ? 0.7 : 0.45, scale: elite ? 0.8 : 0.55)
                 ring(at: p, color: kind.particleColor, from: radius * 0.6, to: radius * 2.2, duration: 0.25, width: 3 + CGFloat(comboTier) * 0.3)
@@ -2815,7 +2815,7 @@ final class GameScene: SKScene {
                     hitStop = max(hitStop, 0.045)
                     addTrauma(0.18)
                 } else {
-                    sound.play(.kill, volume: 0.6, pitch: pow(2, Float(comboTier) / 12))
+                    sound.playKill(combo: combo, volume: 0.6)
                     haptics.impact(.medium, intensity: 0.5, minInterval: 0.06)
                 }
             case let .enemyEscaped(position, costLife):
@@ -3764,6 +3764,6 @@ private enum RicochetHint {
     static let width: CGFloat = 14
     static let rise: CGFloat = 26
     static let duration = 0.6
-    /// Semitones of the E major scale (E F# G# A B) per open-side hit in a row; caps at B.
-    static let snapSteps: [Float] = [0, 2, 4, 5, 7]
+    /// Semitones of the music's mode (C# D E F# G#) per open-side hit in a row; caps at G#.
+    static let snapSteps: [Float] = [0, 1, 3, 5, 7]
 }

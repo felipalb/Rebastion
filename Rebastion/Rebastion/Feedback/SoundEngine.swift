@@ -17,46 +17,46 @@ final class SoundEngine {
         /// An enemy slipping past inside the escape grace (no life lost): a light stone "thud"
         /// and a little grit on the deck, with no "ow". Says "one got through", not "you got hurt".
         case breach
-        /// A queued text appearing over the hero: a soft wooden tick in E that climbs one step of
-        /// the E major scale per item in a row (variant = step, E5 up to E6).
+        /// A queued text appearing over the hero: a soft wooden tick in C# that climbs one step of
+        /// C# Phrygian per item in a row, B# leading into the top (variant = step, C#5 up to C#6).
         case heroTick
-        /// The "+N ITENS" summary line: a quick riffle of cards gathered into a soft E5–B5 fifth.
+        /// The "+N ITENS" summary line: a quick riffle of cards gathered into a soft C#5–G#5 fifth.
         case heroMore
         /// A ball stopped by a `shielded` enemy's plate (hit from below): a dull, muffled metal
-        /// "clank" (E4 or B3 plate, drawn per play) with a low thud. Says "that did not work".
+        /// "clank" (E4 or C#4 plate, drawn per play) with a low thud. Says "that did not work".
         case shieldBlock
-        /// A ball hitting a `shielded` enemy on its open side: a bright, sharp E6–B6 snap with
-        /// an E7 glint. Says "this is the way", on top of the normal hit.
+        /// A ball hitting a `shielded` enemy on its open side: a bright, sharp C#6–G#6 snap with
+        /// a C#7 glint. Says "this is the way", on top of the normal hit.
         case shieldBypass
         /// A splitter dying: two quick downward "fwip"s, one per fast runner it drops.
         case splitterSplit
-        /// A ball banking off the ceiling: a brighter glassy "tonk" (B5 or G#5) over a soft E5
+        /// A ball banking off the ceiling: a brighter glassy "tonk" (C#6 or G#5) over a soft C#5
         /// body, a step over the side-wall `bounce`. Says "bank shot", the way past a `shielded`.
         case ceilingBounce
-        /// Tiro de Tabela charging: a quiet glassy "ting" over the wall knock, one step of the E
-        /// major pentatonic per wall the ball has banked this flight (variant 0…3 = G#5 B5 C#6 E6).
+        /// Tiro de Tabela charging: a quiet glassy "ting" over the wall knock, one step up the
+        /// mode per wall the ball has banked this flight (variant 0…3 = G#5 A5 B5 B#5).
         /// Thinned out when many balls bank at once (see `BankMix`).
         case bankCharge
-        /// Tiro de Tabela full: a rolled B5–E6–G#6 at the 5th wall, where the bonus stops growing.
+        /// Tiro de Tabela full: a rolled G#5–C#6–G#6 at the 5th wall, where the bonus stops growing.
         /// Its own sound (and cooldown), so a stream of charge tings can never swallow it.
         case bankCap
         /// The player committing a level-up / chest / pact card: a card snapped onto the table
-        /// and a short phrase in E that grows with the card's rarity (variant = `UpgradeRarity`
-        /// raw value: wooden B5–E6 tock, glassy E5–B5–E6 roll, E major bells over an E4 glow,
-        /// and the bells with a detuned shimmer and a B6 glint for fusions).
+        /// and a short phrase in C# that grows with the card's rarity (variant = `UpgradeRarity`
+        /// raw value: wooden G#5–C#6 tock, glassy C#5–G#5–C#6 roll, C#5 G#5 B#5 C#6 bells over a
+        /// C#4 glow, and the bells with a detuned shimmer and a G#6 glint for fusions).
         case upgradePick
-        /// Game-over score count, one tick per step of the E minor pentatonic (variant = step,
-        /// E5 G5 A5 B5 D6 E6), so the tally climbs inside the game-over chord still ringing.
+        /// Game-over score count, one tick per step of the C# minor pentatonic (variant = step,
+        /// C#5 E5 F#5 G#5 B5 C#6), so the tally climbs inside the game-over chord still ringing.
         case tally
-        /// The score count landing on the final number: a soft clack and a glassy B5–E6.
+        /// The score count landing on the final number: a soft clack and a glassy G#5–C#6.
         case tallyLand
-        /// A new-record chip stamped on the game-over card: a stamp thump, then the home key turns
-        /// back to major (variant 0: E major bell roll to E6 with a B6 glint, for the first chip;
-        /// variant 1: a shorter B5–E6–G#6 answer, for a second chip right after).
+        /// A new-record chip stamped on the game-over card: a stamp thump like a war drum, then a
+        /// brass fifth on C# and a bell (variant 0: B#4 pulling into C#5–G#5, C#6 and a G#6 glint,
+        /// for the first chip; variant 1: a shorter G#4–C#5 answer and a G#5, for a second chip).
         case recordStamp
         /// The full ultimate's fuse burning: one dry tick per ring closing on the hero, a soft
-        /// E5 "tik" with a few sparks of the fuse (2 spark draws). `playFuseTick` raises it up to
-        /// a fifth as the fuse runs out.
+        /// C#5 "tik" with a few sparks of the fuse (2 spark draws). `playFuseTick` climbs it up the
+        /// mode to the fifth as the fuse runs out.
         case fuseTick
 
         var minInterval: CFTimeInterval {
@@ -84,7 +84,10 @@ final class SoundEngine {
         /// sounds machine-gunned. Musical cues (arpeggios, combo stings) stay in tune.
         var pitchJitter: Float {
             switch self {
-            case .launch, .kill, .hit, .gem, .enemyShot, .ignite, .breach: 0.04
+            case .launch, .enemyShot, .ignite, .breach: 0.04
+            // Chain cues climb the mode: a smaller spread keeps each step on its note.
+            case .kill, .hit: 0.02
+            case .gem: 0.012
             // The side-wall knock already moves with the impact height (`playBounce`).
             case .bounce, .ceilingBounce: 0.02
             case .crit, .explosion, .zap, .shield, .freeze, .hurt, .eliteKill, .shieldBlock: 0.025
@@ -154,23 +157,37 @@ final class SoundEngine {
     /// One partial of a synthesized note: frequency ratio, amplitude, decay time (0 = none).
     fileprivate typealias Partial = (ratio: Double, amp: Double, decay: Double)
 
-    /// Musical frame shared by the chain sounds. Home key is E major: the hit's body sits on
-    /// E4 (330 Hz), so the level-up arpeggio is in E and every chain cue climbs from there.
-    /// The hit and the kill pop both rise with the chain (up to +6 semitones), so a combo
-    /// sting is built on the very note the chain has reached when it fires.
+    /// Musical frame shared by the chain sounds, in the music's key: C# Phrygian (C# D E F# G#
+    /// A B). Every chain cue climbs the mode, not a major scale: the hit, the crit and the kill
+    /// pop rise one degree of the mode per `combosPerStep` in the chain, up to `maxSteps` (a
+    /// fifth from any of their notes), and the combo stings are power fifths on C#.
     fileprivate enum ChainMusic {
-        /// E5: one octave over the hit's body, where phone speakers ring clearly.
-        static let home = 659.255
-        /// Combo milestones the scene maps to tiers (`.comboMilestone`: 10, 25, 50, 100, 200+).
-        static let milestones = [10, 25, 50, 100, 200]
-        /// Semitones the kill pop has climbed at each milestone (scene: `min(6, combo / 4)`).
-        static func lift(atCombo combo: Int) -> Double { Double(min(Int(HitMix.maxSemitones), combo / 4)) }
-        /// Major-triad stings that grow a note or two per tier instead of getting shriller.
+        /// C#5: where phone speakers ring clearly, the tonic of the music.
+        static let home = 554.37
+        /// C# Phrygian, semitones over C#.
+        static let mode: [Double] = [0, 1, 3, 5, 7, 8, 10]
+        static let combosPerStep = 6
+        static let maxSteps = 4
+
+        /// Semitones from mode degree `degree` (0 = C#) up `steps` degrees of the mode.
+        static func semitones(fromDegree degree: Int, steps: Int) -> Double {
+            func absolute(_ k: Int) -> Double { Double(12 * (k / 7)) + mode[k % 7] }
+            return absolute(degree + max(0, steps)) - absolute(degree)
+        }
+
+        /// Playback rate for a chain cue whose note sits on mode degree `degree`, with this chain.
+        static func rate(degree: Int, combo: Int) -> Float {
+            let steps = min(maxSteps, max(0, combo) / combosPerStep)
+            return Float(pow(2, semitones(fromDegree: degree, steps: steps) / 12))
+        }
+
+        /// Power-fifth stings on C# (no third: neither bright major nor a plain minor), growing
+        /// by a note per tier instead of getting shriller.
         static let stingIntervals: [[Double]] = [
-            [0, 4, 7], [0, 4, 7, 12], [-5, 0, 4, 7, 12], [-5, 0, 4, 7, 12, 16], [-12, -5, 0, 4, 7, 12, 16],
+            [0, 7, 12], [0, 7, 12, 19], [-5, 0, 7, 12, 19], [-5, 0, 7, 12, 19, 24], [-12, -5, 0, 7, 12, 19, 24],
         ]
         /// Per-tier peaks matched to the old square stings (speaker-weighted, max 50 ms RMS).
-        static let stingPeaks: [Float] = [0.195, 0.206, 0.222, 0.228, 0.242]
+        static let stingPeaks: [Float] = [0.2347, 0.2322, 0.2415, 0.248, 0.2442]
         /// Soft bell: a sine with a quick octave and twelfth that fade, so notes speak and then glow.
         static let chime: [Partial] = [(1, 1, 0), (2, 0.22, 0.05), (3, 0.08, 0.025)]
         /// Warmer bell for low chords (game over): stronger, slower overtones so E4-range notes
@@ -182,8 +199,14 @@ final class SoundEngine {
         static let glow: [Partial] = [(1, 1, 0), (2, 0.3, 0.1)]
     }
 
-    /// Note frequencies (Hz) for the run cues, all in the home key (E major; game over in E minor).
+    /// Note frequencies (Hz) for the cues. The effects speak the music's language, C# Phrygian
+    /// (C# D E F# G# A B, with the harmonic minor's B# as a leading tone and no major third):
+    /// the `cs`/`gs`/`bs` names below. The older E names stay for the cues that are not tonal
+    /// (wall knocks, launch bodies, the boss alarm's tritones).
     fileprivate enum Note {
+        static let cs1 = 34.65, gs2 = 103.83, cs3 = 138.59, gs3 = 207.65, a3 = 220.0, bs3 = 261.63, cs4 = 277.18
+        static let d4 = 293.66, bs4 = 523.25, cs5 = 554.37, d5 = 587.33, bs5 = 1046.5, cs6 = 1108.73
+        static let fs6 = 1479.98, a6 = 1760.0, bs6 = 2093.0, cs7 = 2217.46
         static let e1 = 41.2, b2 = 123.47, e3 = 164.81, b3 = 246.94, ds4 = 311.13, e4 = 329.63, f4 = 349.23, fs4 = 369.99, g4 = 392.0
         static let gs4 = 415.3, a4 = 440.0, as4 = 466.16, b4 = 493.88, c5 = 523.25, ds5 = 622.25, e5 = 659.26
         static let fs5 = 739.99, g5 = 783.99, gs5 = 830.61, a5 = 880.0, b5 = 987.77, d6 = 1174.66, ds6 = 1244.51, e6 = 1318.51
@@ -193,89 +216,97 @@ final class SoundEngine {
     /// Peaks that put each run cue at its old version's speaker-weighted loudness
     /// (HP 400 Hz + high shelf +4 dB @ 2 kHz, max RMS over 50 ms), measured in Python.
     fileprivate enum CueMix {
-        /// Hero text tick, one per scale step (E5 F#5 G#5 A5 B5 C#6 D#6 E6): −34.7 dB each,
+        /// Hero text tick, one per scale step (C#5 D5 E5 F#5 G#5 A5 B#5 C#6): −34.7 dB each,
         /// 4 dB under the UI `select` tick, so a stack of texts murmurs instead of clicking.
-        static let heroTickPeaks: [Float] = [0.066, 0.067, 0.060, 0.063, 0.065, 0.060, 0.059, 0.058]
+        static let heroTickPeaks: [Float] = [0.0709, 0.0702, 0.0644, 0.0668, 0.065, 0.0653, 0.0582, 0.0617]
         /// "+N ITENS" riffle and fifth: −31.8 dB, 1 dB under `select`.
-        static let heroMorePeak: Float = 0.057
+        static let heroMorePeak: Float = 0.0603
         /// Chain-lightning crackle, one per timbre ("snap", "buzz", "fizz"): −16.8 dB each.
         static let zapPeaks: [Float] = [0.496, 0.605, 0.354]
-        static let waveStartPeak: Float = 0.220 // −19.7 dB
-        static let waveClearPeak: Float = 0.373 // −17.7 dB
+        static let waveStartPeak: Float = 0.2355 // −19.7 dB
+        static let waveClearPeak: Float = 0.6452 // −17.7 dB
         static let bossAlarmPeak: Float = 0.434 // −20.7 dB
         /// Short boss warning (two strikes, one strike), at the full alarm's level: −20.7 dB.
         static let bossWarnPeaks: [Float] = [0.444, 0.427]
-        static let eliteKillPeak: Float = 0.924 // −15.3 dB
-        static let bossDownPeak: Float = 0.791 // −11.7 dB
-        static let fusionPeak: Float = 0.313 // −19.5 dB
-        static let healPeak: Float = 0.333 // −18.4 dB
-        /// Deflect "tink" (E6, D#6): −21.6 dB each.
-        static let shieldPeaks: [Float] = [0.459, 0.348]
-        /// `shielded` block clank (E4, B3 plate): −22.5 dB each, under the tink it replaces, since
+        static let eliteKillPeak: Float = 0.8594 // −15.3 dB
+        static let bossDownPeak: Float = 0.939 // −11.7 dB
+        static let fusionPeak: Float = 0.2924 // −19.5 dB
+        static let healPeak: Float = 0.3303 // −18.4 dB
+        /// Deflect "tink" (C#6, B5): −21.6 dB each.
+        static let shieldPeaks: [Float] = [0.3684, 0.4174]
+        /// `shielded` block clank (E4, C#4 plate): −22.5 dB each, under the tink it replaces, since
         /// a ball fired from below can hit the plate several times a second.
-        static let shieldBlockPeaks: [Float] = [0.738, 0.899]
+        static let shieldBlockPeaks: [Float] = [0.738, 0.8313]
         /// Open-side snap: −21.0 dB, a hair over the tink, so the reward reads over the hit.
-        static let shieldBypassPeak: Float = 0.397
+        static let shieldBypassPeak: Float = 0.421
         /// Splitter jets: two soft triangle "fwip"s, under the kill pop that plays with them.
-        static let splitterSplitPeak: Float = 0.3
-        static let freezePeak: Float = 0.162 // −24.6 dB
-        static let gameOverPeak: Float = 0.438 // −19.3 dB
+        static let splitterSplitPeak: Float = 0.2784
+        static let freezePeak: Float = 0.1689 // −24.6 dB
+        static let gameOverPeak: Float = 0.4726 // −19.3 dB
         /// Blast, one per timbre ("boom", "crunch", "whump"): −16.7 dB each, the old blast's
         /// level (which clipped at 1.0 inside `mix`; the new mixes never do).
-        static let explosionPeaks: [Float] = [0.693, 0.635, 0.695]
-        static let pulsePeak: Float = 0.834 // −19.1 dB
+        static let explosionPeaks: [Float] = [0.6198, 0.7495, 0.6737]
+        /// Per tail (`UltimateTail` order): the blast at −19.1 dB whichever tail rides on it.
+        static let pulsePeaks: [Float] = [0.7033, 0.7615, 0.7033, 0.6873, 0.6961, 0.7156]
         /// Grace-escape thud, one per timbre ("thud", "crumble"): −23.1 dB each, so at the
         /// scene's 0.8 it sits ~5 dB under `hurt` (−19.8 dB) and a little over the hit stream.
         static let breachPeaks: [Float] = [0.465, 0.441]
         /// Card pick, one per rarity (common, rare, legendary, fusion): 3, 4, 5.5 and 6 dB over
         /// the `select` tick it replaces (−27.8, −26.8, −25.3, −24.8 dB), all well under
         /// `levelUp` (−17.9 dB) and the gear cue that can follow it.
-        static let upgradePickPeaks: [Float] = [0.164, 0.143, 0.184, 0.179]
+        static let upgradePickPeaks: [Float] = [0.1631, 0.1404, 0.1739, 0.1692]
         /// Score count ticks, one per pentatonic step: −35.8 dB each, 5 dB under `select` and
         /// 1 dB under the hero tick, so a dozen in a second patter under the game-over chord.
-        static let tallyPeaks: [Float] = [0.070, 0.068, 0.066, 0.065, 0.062, 0.063]
+        static let tallyPeaks: [Float] = [0.0698, 0.0709, 0.0655, 0.0683, 0.066, 0.0644]
         /// Count landing: −29.8 dB, 1 dB over `select`.
-        static let tallyLandPeak: Float = 0.098
+        static let tallyLandPeak: Float = 0.1081
         /// Record stamps (first chip, second chip): −24.3 and −25.3 dB, level with the legendary
         /// card pick and 5 dB under the game-over cadence they answer.
-        static let recordStampPeaks: [Float] = [0.266, 0.240]
+        static let recordStampPeaks: [Float] = [0.2018, 0.2619]
         /// Tiro de Tabela charge, walls 1–4: −38.0, −37.5, −37.0, −36.5 dB, 2–4 dB under the side
         /// knock it rides on (−34.4 dB, same scene volume), so it colours the knock instead of
         /// doubling it and climbs a hair with each wall. 5th wall (the cap): −33.5 dB, the one
         /// that should be noticed.
-        static let bankChargePeaks: [Float] = [0.042, 0.043, 0.050, 0.047, 0.053]
+        static let bankChargePeaks: [Float] = [0.042, 0.0457, 0.045, 0.0526, 0.0559]
         /// Fuse tick, per spark draw: −30 dB weighted, level with the `select` tick and well under
         /// the hits, so it reads through the combat music without nagging.
-        static let fuseTickPeaks: [Float] = [0.21, 0.244]
+        static let fuseTickPeaks: [Float] = [0.2043, 0.2027]
     }
 
     /// Crit "clank": a low body thump under a metallic ring (free-bar modes 1, 2.76, 5.4 plus a
     /// detuned twin that beats). (body Hz, ring Hz, seed, peak) per timbre; peaks match the old
     /// square crit's speaker-weighted loudness, so it is fuller, not louder.
+    /// Rings on E5, C#5 and F#5 (mode degrees `critDegrees`), so the chain climbs the mode.
     fileprivate static let critTimbres: [(body: Double, ring: Double, seed: UInt32, peak: Float)] = [
-        (247, 659, 0xC417, 0.683), (220, 622, 0x3E9B, 0.656), (262, 740, 0x8A21, 0.681),
+        (247, 659.26, 0xC417, 0.683), (220, 554.37, 0x3E9B, 0.8931), (277.18, 739.99, 0x8A21, 0.7339),
     ]
+    fileprivate static let critDegrees = [2, 0, 3]
 
     /// Tuning for the ball-hits-enemy sound, the most frequent sound in the game. The streak
-    /// brightens it (a tier per `comboPerTier`) and lifts it slowly (`semitonesPerCombo`, capped
+    /// brightens it (a tier per `comboPerTier`) and lifts it up the mode (`ChainMusic.rate`, capped
     /// like the kill pop). Peaks are matched to the old hit's speaker-weighted loudness
     /// (≈ −24 dB over 40 ms), so a long streak gets brighter, not louder.
     fileprivate enum HitMix {
-        /// (body pitch Hz, peak, noise seed) per timbre: round "thock", tight "knock", dusty "snap".
+        /// (body pitch Hz, peak, noise seed) per timbre: round "thock", tight "knock", dusty "snap",
+        /// on E4, F#4 and C#4 (mode degrees `degrees`).
         static let timbres: [(f: Double, peak: Float, seed: UInt32)] = [
-            (330, 0.44, 0x2D1A), (370, 0.4, 0x7C33), (300, 0.37, 0xB0E5),
+            (329.63, 0.44, 0x2D1A), (369.99, 0.4, 0x7C33), (277.18, 0.3767, 0xB0E5),
         ]
+        static let degrees = [2, 3, 0]
         static let tiers = 4
         static let comboPerTier = 6
-        static let semitonesPerCombo: Float = 0.25
-        static let maxSemitones: Float = 6
         /// Brighter tiers sit a hair lower so the added glint does not read as a volume jump.
         static let peakTrimPerTier: Float = 0.015
+        /// The C#4 "snap" (timbre 2) per tier, so every tier keeps the old snap's loudness.
+        static let snapTierTrims: [Float] = [0.946, 0.9495, 1.016, 1.0556]
+    }
 
-        /// Playback rate for a hit (or crit) landing with this chain running.
-        static func pitch(combo: Int) -> Float {
-            pow(2, min(maxSemitones, Float(max(0, combo)) * semitonesPerCombo) / 12)
-        }
+    /// Kill pop bodies on C#5, B4 and E5 (mode degrees `degrees`), peak per timbre.
+    fileprivate enum KillMix {
+        static let timbres: [(f: Double, cutoff: Double, peak: Float)] = [
+            (554.37, 0.25, 0.4254), (493.88, 0.2, 0.42), (659.26, 0.3, 0.4166),
+        ]
+        static let degrees = [0, 6, 2]
     }
 
     /// Tuning for the launch, the most frequent sound in the game (one per ball fired, up to
@@ -298,7 +329,7 @@ final class SoundEngine {
         ]
         /// Peaks per family (in `families` order), per timbre.
         static let peaks: [[Float]] = [
-            [0.388, 0.362], [0.458, 0.435], [0.312, 0.386], [0.365, 0.391], [0.285, 0.324], [0.403, 0.466],
+            [0.3796, 0.3538], [0.458, 0.435], [0.312, 0.386], [0.3546, 0.3834], [0.3194, 0.3323], [0.347, 0.4897],
         ]
 
         static func variant(for slot: HeroGearSlot) -> Int { families.firstIndex(of: slot) ?? 0 }
@@ -328,7 +359,7 @@ final class SoundEngine {
     /// (power centroid ~2.6 kHz, 15% over 4 kHz), the new ones sit at 1.2–1.6 kHz and ≤ 6%.
     fileprivate enum BounceMix {
         static let sidePeaks: [Float] = [0.122, 0.111]
-        static let ceilingPeaks: [Float] = [0.106, 0.115]
+        static let ceilingPeaks: [Float] = [0.1362, 0.1037]
         static let lowSemitones: Float = -1
         static let highSemitones: Float = 2
     }
@@ -457,6 +488,14 @@ final class SoundEngine {
         static let gapCalm = 0.09
         static let gapFull = 0.16
         static let trimDB: Float = -6
+        /// The scale: semitones over C#5 (E5 F#5 G#5 A5 B5 C#6 E6 F#6 G#6 A6 B6 C#7).
+        static let steps: [Double] = [3, 5, 7, 8, 10, 12, 15, 17, 19, 20, 22, 24]
+        /// Gain per step (glint, sparkle) that puts it at the old chromatic glint's loudness.
+        static let stepTrims: [(Double, Double)] = [
+            (1.0977, 1.1117), (1.0802, 1.0990), (1.0728, 1.1015), (1.0789, 1.1041),
+            (1.0789, 1.0990), (1.0740, 1.0952), (1.0544, 1.0629), (1.0435, 1.0447),
+            (1.0245, 1.0363), (1.0257, 1.0233), (1.0000, 1.0000), (0.9739, 0.9795),
+        ]
 
         static func depth(_ burst: Double) -> Double {
             max(0, min(1, (burst - burstCalm) / (burstFull - burstCalm)))
@@ -514,23 +553,40 @@ final class SoundEngine {
     }
 
     /// Ball hitting an enemy. `combo` = kill streak running when the hit landed (0 = none).
+    /// The timbre is drawn here, so the chain lifts its own note up the mode (`ChainMusic`).
     func playHit(combo: Int, volume: Float) {
         let tier = min(HitMix.tiers - 1, max(0, combo) / HitMix.comboPerTier)
-        play(.hit, variant: tier, volume: volume, pitch: HitMix.pitch(combo: combo))
+        let timbre = Int.random(in: 0..<HitMix.timbres.count)
+        play(.hit, variant: tier, timbre: timbre, volume: volume,
+             pitch: ChainMusic.rate(degree: HitMix.degrees[timbre], combo: combo))
     }
 
     /// Critical hit: a random "clank" timbre that climbs with the chain exactly like `playHit`.
     func playCrit(combo: Int, volume: Float) {
-        play(.crit, volume: volume, pitch: HitMix.pitch(combo: combo))
+        let timbre = Int.random(in: 0..<Self.critTimbres.count)
+        play(.crit, timbre: timbre, volume: volume, pitch: ChainMusic.rate(degree: Self.critDegrees[timbre], combo: combo))
+    }
+
+    /// Kill pop. `combo` = chain length with this kill (1 = first): the pop climbs the mode
+    /// like the hit, one degree per `ChainMusic.combosPerStep`, up to a fifth.
+    func playKill(combo: Int, volume: Float) {
+        let timbre = Int.random(in: 0..<KillMix.timbres.count)
+        play(.kill, timbre: timbre, volume: volume, pitch: ChainMusic.rate(degree: KillMix.degrees[timbre], combo: combo))
     }
 
     /// The ultimate fuse: `ratio` 0…1 = how far the full charge has burned toward its forced shot
-    /// (`GameEngine.ultimateHoldRatio`). The tick climbs a fifth (E5 → B5) and leans in from
-    /// −2.5 dB to full as the fuse runs out; its 0.12 s cooldown caps it under the rings' fastest
-    /// beat (0.15 s).
+    /// (`GameEngine.ultimateHoldRatio`). The tick climbs the mode a step at a time from C#5 to
+    /// the fifth (C# D E F# G#) and leans in from −2.5 dB to full as the fuse runs out; its
+    /// 0.12 s cooldown caps it under the rings' fastest beat (0.15 s).
     func playFuseTick(ratio: Double) {
-        let r = Float(max(0, min(1, ratio)))
-        play(.fuseTick, volume: 0.75 + 0.25 * r, pitch: pow(2, 7 * r / 12))
+        let r = max(0, min(1, ratio))
+        play(.fuseTick, volume: 0.75 + 0.25 * Float(r), pitch: Self.fuseRate(r))
+    }
+
+    /// The fuse tick's rate at `ratio`: five equal spans, one mode degree each.
+    fileprivate nonisolated static func fuseRate(_ ratio: Double) -> Float {
+        let steps = min(ChainMusic.maxSteps, Int(max(0, min(1, ratio)) * Double(ChainMusic.maxSteps + 1)))
+        return Float(pow(2, ChainMusic.semitones(fromDegree: 0, steps: steps) / 12))
     }
 
     /// The ultimate going off. Every trigger shares the blast; the quiet tail after it tells
@@ -703,8 +759,9 @@ final class SoundEngine {
 
     private static let voiceCount = 12
 
+    /// - Parameter timbre: picks the timbre instead of drawing it (for cues whose pitch depends on it).
     /// - Parameter pitch: playback rate on top of the sound's own jitter (2 = an octave up).
-    func play(_ sound: Sound, variant: Int = 0, volume: Float = 1, pitch: Float = 1) {
+    func play(_ sound: Sound, variant: Int = 0, timbre: Int? = nil, volume: Float = 1, pitch: Float = 1) {
         guard isEnabled, let variants = buffers[sound], !variants.isEmpty else { return }
         let now = CACurrentMediaTime()
         if let last = lastPlayed[sound], now - last < sound.minInterval { return }
@@ -714,11 +771,11 @@ final class SoundEngine {
 
         let index: Int
         if sound.picksRandomVariant {
-            index = Int.random(in: 0..<variants.count)
+            index = min(max(timbre ?? Int.random(in: 0..<variants.count), 0), variants.count - 1)
         } else {
             let timbres = max(1, sound.timbresPerVariant)
             let tier = min(max(variant, 0), variants.count / timbres - 1)
-            index = tier * timbres + Int.random(in: 0..<timbres)
+            index = tier * timbres + min(max(timbre ?? Int.random(in: 0..<timbres), 0), timbres - 1)
         }
         let buffer = variants[index]
         let jitter = sound.pitchJitter
@@ -1103,36 +1160,37 @@ final class SoundEngine {
                 partialTone(0.035, f: f, partials: [(2.57, 0.35, 0.008), (4.1, 0.12, 0.004)], gain: 0.5, attack: 0.0015),
             ]), peak: peak)
         }
-        // Ceiling knock: a brighter glassy "tonk" (B5, G#5: free-bar modes that ring ~0.1 s)
-        // over a soft E5 body, so a bank off the top reads apart from the side walls.
-        buffers[.ceilingBounce] = zip([(Note.b5, UInt32(0xCE01)), (Note.gs5, UInt32(0xCE02))], BounceMix.ceilingPeaks).map { spec, peak in
+        // Ceiling knock: a brighter glassy "tonk" (C#6, G#5: free-bar modes that ring ~0.1 s)
+        // over a soft C#5 body, so a bank off the top reads apart from the side walls.
+        buffers[.ceilingBounce] = zip([(Note.cs6, UInt32(0xCE01)), (Note.gs5, UInt32(0xCE02))], BounceMix.ceilingPeaks).map { spec, peak in
             let (f, seed) = spec
             return normalized(mix([
                 noise(0.005, gain: 0.4, cutoff: 0.7, seed: seed, attack: 0.001),
                 partialTone(0.11, f: f, partials: [(1, 1, 0.035), (2.76, 0.28, 0.012), (5.4, 0.08, 0.005)], gain: 0.32, attack: 0.0015),
-                tone(0.05, from: Note.e5, to: Note.e5 * 0.9, wave: .sine, gain: 0.25, attack: 0.0015),
+                tone(0.05, from: Note.cs5, to: Note.cs5 * 0.9, wave: .sine, gain: 0.25, attack: 0.0015),
             ]), peak: peak)
         }
         // Tiro de Tabela charge: a short glassy ting (sine, a quick inharmonic 2.76× and an
-        // octave) climbing the E major pentatonic per wall banked; the cap is a rolled E major.
+        // octave) climbing G#5 A5 B5 B#5 per wall banked, so the 4th wall hangs on the leading
+        // tone; the cap resolves it, a rolled G#5–C#6–G#6 fifth.
         let bankGlass: [Partial] = [(1, 1, 0), (2.76, 0.16, 0.01), (2, 0.1, 0.03)]
-        buffers[.bankCharge] = [4.0, 7, 9, 12].enumerated().map { step, semitones in
+        buffers[.bankCharge] = [Note.gs5, Note.a5, Note.b5, Note.bs5].enumerated().map { step, f in
             normalized(mix([
                 noise(0.003, gain: 0.12, cutoff: 0.8, seed: 0xBA01 + UInt32(step), attack: 0.001),
-                partialTone(0.1, f: Note.e5 * pow(2, semitones / 12), partials: bankGlass, gain: 0.3, attack: 0.0015),
+                partialTone(0.1, f: f, partials: bankGlass, gain: 0.3, attack: 0.0015),
             ]), peak: CueMix.bankChargePeaks[step])
         }
         buffers[.bankCap] = [normalized(mix([
             noise(0.004, gain: 0.16, cutoff: 0.85, seed: 0xBA05, attack: 0.001),
-            strikes([(0, Note.b5, 0.22, 0.14), (0.035, Note.e6, 0.2, 0.16), (0.07, Note.gs6, 0.18, 0.32)],
+            strikes([(0, Note.gs5, 0.22, 0.14), (0.035, Note.cs6, 0.2, 0.16), (0.07, Note.gs6, 0.18, 0.32)],
                     partials: bankGlass, attack: 0.0015),
         ]), peak: CueMix.bankChargePeaks[4])]
-        // Fuse tick: a 3 ms click, a dry E5 "tik" (sine and a glassy 2.76× that die in ~20 ms)
+        // Fuse tick: a 3 ms click, a dry C#5 "tik" (sine and a glassy 2.76× that die in ~20 ms)
         // and a pinch of sparks off the burning fuse, all gone in 60 ms.
         buffers[.fuseTick] = zip([UInt32(0xF05E), 0xF05F], CueMix.fuseTickPeaks).map { seed, peak in
             normalized(mix([
                 noise(0.003, gain: 0.3, cutoff: 0.8, seed: seed, attack: 0.001),
-                partialTone(0.05, f: Note.e5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007), (2, 0.15, 0.012)],
+                partialTone(0.05, f: Note.cs5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007), (2, 0.15, 0.012)],
                             gain: 0.4, attack: 0.001),
                 crackles(0.06, rate: 260, seed: seed ^ 0x5A5A, gain: 0.35),
             ]), peak: peak)
@@ -1162,7 +1220,8 @@ final class SoundEngine {
                 if tier >= 2 {
                     parts.append(tone(0.05, from: f * 4.3, to: f * 4.2, wave: .sine, gain: 0.03 * (t - 1)))
                 }
-                return normalized(mix(parts), peak: spec.peak * (1 - HitMix.peakTrimPerTier * Float(tier)))
+                let snapTrim = timbre == 2 ? HitMix.snapTierTrims[tier] : 1
+                return normalized(mix(parts), peak: spec.peak * (1 - HitMix.peakTrimPerTier * Float(tier)) * snapTrim)
             }
         }
         // Crit "clank": lower and fuller than the hit, with a short metallic ring (≈ 0.15 s).
@@ -1176,76 +1235,80 @@ final class SoundEngine {
         }
         // Kill "pop": bright transient, a falling body thump and a dusty tail. Three timbres,
         // plus per-play jitter and combo pitch steps, so a cleared wave never repeats one sample.
-        buffers[.kill] = [(560.0, 0.25), (500.0, 0.2), (640.0, 0.3)].map { f, cutoff in
+        buffers[.kill] = KillMix.timbres.map { f, cutoff, peak in
             normalized(mix([
                 noise(0.008, gain: 0.7, cutoff: 0.95),
                 tone(0.17, from: f, to: f * 0.3, wave: .sine, gain: 0.45),
                 tone(0.09, from: f * 1.5, to: f * 0.6, wave: .triangle, gain: 0.16),
                 noise(0.14, gain: 0.3, cutoff: cutoff),
-            ]), peak: 0.42)
+            ]), peak: peak)
         }
-        // Elite kill: the kill pop's big brother. A sharp crack, a deep E3 thump that drops away,
-        // a dusty tail and a short low-bell E power chord ringing out of the blast.
+        // Elite kill: the kill pop's big brother. A sharp crack, a deep C#3 thump that drops away,
+        // a dusty tail and a short low-bell C# power chord ringing out of the blast.
         buffers[.eliteKill] = [normalized(mix([
             noise(0.008, gain: 0.5, cutoff: 0.95, seed: 0xE117),
-            tone(0.34, from: Note.e3, to: 55, wave: .sine, gain: 0.55),
-            tone(0.14, from: Note.e4, to: Note.e4 * 0.45, wave: .triangle, gain: 0.2),
+            tone(0.34, from: Note.cs3, to: 52, wave: .sine, gain: 0.55),
+            tone(0.14, from: Note.cs4, to: Note.cs4 * 0.45, wave: .triangle, gain: 0.2),
             noise(0.26, gain: 0.32, cutoff: 0.18, seed: 0xE118),
-            strikes([(0.012, Note.e4, 0.17, 0.32), (0.012, Note.b4, 0.13, 0.32), (0.02, Note.e5, 0.09, 0.26)],
+            strikes([(0.012, Note.cs4, 0.17, 0.32), (0.012, Note.gs4, 0.13, 0.32), (0.02, Note.cs5, 0.09, 0.26)],
                     partials: ChainMusic.lowBell),
         ]), peak: CueMix.eliteKillPeak)]
-        // Gem: 12 semitone steps from C#6 (in E major), two timbres each, one drawn per play:
-        // a single soft glint, or a quick note-and-fifth sparkle. Fixed gains keep each step at
-        // the old sine's speaker-weighted loudness (within 0.2 dB).
-        buffers[.gem] = (0..<12).flatMap { i -> [AVAudioPCMBuffer] in
-            let f = 1108.73 * pow(2, Double(i) / 12)
+        // Gem: 12 steps up the mode from E5 to C#7 (C# minor pentatonic over two octaves, the
+        // D left out so a streak never rubs the drone), two timbres each, one drawn per play: a
+        // single soft glint, or a quick note-and-fifth sparkle (a fourth on G#, so it stays in
+        // the mode). `GemMix.stepTrims` keep each step at the old glints' loudness.
+        buffers[.gem] = GemMix.steps.enumerated().flatMap { i, step -> [AVAudioPCMBuffer] in
+            let f = Note.cs5 * pow(2, step / 12)
+            let upper = step.truncatingRemainder(dividingBy: 12) == 7 ? 4.0 / 3 : 1.5
+            let (glint, sparkle) = GemMix.stepTrims[i]
             return [
-                mix([noise(0.003, gain: 0.034, cutoff: 0.9, seed: 0x6E31),
-                     partialTone(0.13, f: f, partials: [(1, 1, 0), (2, 0.18, 0.03), (4.01, 0.12, 0.015)], gain: 0.1136, attack: 0.003)]),
-                chimes([(f, 0.103), (f * 1.5, 0.0708)], step: 0.035, tail: 0.11, partials: [(1, 1, 0), (2, 0.15, 0.03)], attack: 0.003),
+                mix([noise(0.003, gain: 0.034 * glint, cutoff: 0.9, seed: 0x6E31),
+                     partialTone(0.13, f: f, partials: [(1, 1, 0), (2, 0.18, 0.03), (4.01, 0.12, 0.015)], gain: 0.1136 * glint, attack: 0.003)]),
+                chimes([(f, 0.103 * sparkle), (f * upper, 0.0708 * sparkle)], step: 0.035, tail: 0.11, partials: [(1, 1, 0), (2, 0.15, 0.03)], attack: 0.003),
             ]
         }
-        // Level up: the home key's arpeggio (E5 G#5 B5 E6 G#6) in soft bells over a low E4 glow,
-        // the hit's own note. The last bell rings longer.
-        let levelNotes = [0.0, 4, 7, 12, 16].map { s in
+        // Level up: the home key in soft bells, rising in fifths with the minor third on top
+        // (C#5 G#5 C#6 E6 G#6), over a low C#4 glow. The last bell rings longer.
+        let levelNotes = [0.0, 7, 12, 15, 19].map { s in
             (f: ChainMusic.home * pow(2, s / 12), gain: 0.28 * (s >= 12 ? 0.65 : 1))
         }
         buffers[.levelUp] = [normalized(mix([
             chimes(levelNotes, step: 0.07, tail: 0.3, partials: ChainMusic.chime, lastRing: 1.7),
             partialTone(0.6, f: ChainMusic.home / 2, partials: [(1, 1, 0), (2, 0.3, 0.1)], gain: 0.16, attack: 0.02),
-        ]), peak: 0.368)]
+        ]), peak: 0.3853)]
         // Ultimate pulse: the blast's crack and E3 thump, then an E power-fifth sweeping up three
         // octaves (E3 → E6 with B on top) over a rising whoosh as the ring flies out, and an E
         // chord in soft bells struck inside the blast. The blast's big, tuned sibling.
         // One per `UltimateTail`: the same blast, then a quiet tail that says why it went off.
         // The tails come in after the blast's peak, so every variant keeps its level.
+        // (In C#: the thump on C#3, the fifth sweeping C#3 → C#6 with G# on top, C# bells.)
         let pulseBlast: [AVAudioPCMBuffer] = [
             noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0x9E15),
-            tone(0.4, from: Note.e3, to: 55, wave: .sine, gain: 0.2),
-            tone(0.6, from: Note.e3, to: Note.e6, wave: .sine, gain: 0.12),
-            tone(0.6, from: Note.b3, to: Note.b6, wave: .sine, gain: 0.048),
+            tone(0.4, from: Note.cs3, to: 52, wave: .sine, gain: 0.2),
+            tone(0.6, from: Note.cs3, to: Note.cs6, wave: .sine, gain: 0.12),
+            tone(0.6, from: Note.gs3, to: Note.gs6, wave: .sine, gain: 0.048),
             sweptNoise(0.5, from: 0.05, to: 0.6, gain: 0.12),
-            strikes([(0.03, Note.e4, 0.08, 0.5), (0.04, Note.b4, 0.065, 0.5), (0.05, Note.e5, 0.05, 0.55)],
+            strikes([(0.03, Note.cs4, 0.08, 0.5), (0.04, Note.gs4, 0.065, 0.5), (0.05, Note.cs5, 0.05, 0.55)],
                     partials: ChainMusic.chime),
         ]
         let pulseTails: [[AVAudioPCMBuffer]] = [
             // plain: the blast alone.
             [],
-            // fuse: the fuse's last tick at the top of its fifth (B5) and its sparks dying out.
-            [partialTone(0.05, f: Note.b5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007)], gain: 0.05, attack: 0.001),
+            // fuse: the fuse's last tick at the top of its fifth (G#5) and its sparks dying out.
+            [partialTone(0.05, f: Note.gs5, partials: [(1, 1, 0.02), (2.76, 0.22, 0.007)], gain: 0.05, attack: 0.001),
              delayed(crackles(0.45, rate: 140, seed: 0xF0F1, gain: 0.05), by: 0.12)],
-            // boss: the boss cue's E minor answered low (G4 B4 E5 in warm bells).
-            [strikes([(0.2, Note.g4, 0.05, 0.75), (0.24, Note.b4, 0.04, 0.75), (0.28, Note.e5, 0.032, 0.8)],
+            // boss: the boss cue answered low, C# minor (E4 G#4 C#5 in warm bells).
+            [strikes([(0.2, Note.e4, 0.05, 0.75), (0.24, Note.gs4, 0.04, 0.75), (0.28, Note.cs5, 0.032, 0.8)],
                      partials: ChainMusic.lowBell)],
-            // crowd: a sparkle swept up over the field (E6 G#6 B6).
-            [strikes([(0.16, Note.e6, 0.022, 0.3), (0.2, Note.gs6, 0.02, 0.3), (0.24, Note.b6, 0.018, 0.4)],
+            // crowd: a sparkle swept up over the field (C#6 G#6 C#7).
+            [strikes([(0.16, Note.cs6, 0.022, 0.3), (0.2, Note.gs6, 0.02, 0.3), (0.24, Note.cs7, 0.018, 0.4)],
                      partials: ChainMusic.chime, attack: 0.003)],
-            // danger: a quick glassy "saved" fourth (B5 → E6).
-            [strikes([(0.13, Note.b5, 0.03, 0.22), (0.18, Note.e6, 0.03, 0.45)], partials: bankGlass, attack: 0.002)],
-            // ward (Espelho, Muralha): a glassy E6–B6 ring that hangs on like a shield.
-            [strikes([(0.15, Note.e6, 0.024, 0.7), (0.15, Note.b6, 0.012, 0.7)], partials: bankGlass, attack: 0.004)],
+            // danger: a quick glassy "saved" fourth (G#5 → C#6).
+            [strikes([(0.13, Note.gs5, 0.03, 0.22), (0.18, Note.cs6, 0.03, 0.45)], partials: bankGlass, attack: 0.002)],
+            // ward (Espelho, Muralha): a glassy C#6–G#6 ring that hangs on like a shield.
+            [strikes([(0.15, Note.cs6, 0.024, 0.7), (0.15, Note.gs6, 0.012, 0.7)], partials: bankGlass, attack: 0.004)],
         ]
-        buffers[.pulse] = pulseTails.map { tail in normalized(mix(pulseBlast + tail), peak: CueMix.pulsePeak) }
+        buffers[.pulse] = zip(pulseTails, CueMix.pulsePeaks).map { tail, peak in normalized(mix(pulseBlast + tail), peak: peak) }
         // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
         // range (where phone speakers live). No square wave, so it hurts without grating.
         buffers[.hurt] = [1.0, 0.89].map { m in
@@ -1272,21 +1335,21 @@ final class SoundEngine {
         // Blast (Supernova, Mine, bombs): frequent, so three timbres drawn per play, each a crack,
         // a body thump tuned to the home key falling away, a mid "punch" a phone speaker can
         // carry, debris noise whose filter closes (bright → dark rumble) and a few embers.
-        // "boom" (E3 thump), "crunch" (B3, shorter, gritty), "whump" (E3 → E1, darker, airy).
+        // "boom" (C#3 thump), "crunch" (G#3, shorter, gritty), "whump" (C#3 → C#1, darker, airy).
         buffers[.explosion] = zip([
             mix([noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0xB10A),
-                 tone(0.32, from: Note.e3, to: 55, wave: .sine, gain: 0.22),
-                 tone(0.12, from: Note.e4, to: Note.e4 / 2, wave: .triangle, gain: 0.056),
+                 tone(0.32, from: Note.cs3, to: 52, wave: .sine, gain: 0.22),
+                 tone(0.12, from: Note.cs4, to: Note.cs4 / 2, wave: .triangle, gain: 0.056),
                  blast(0.42, from: 0.35, to: 0.03, gain: 0.2, seed: 0xB10B),
                  crackles(0.3, rate: 90, seed: 0xB10C, gain: 0.12)]),
             mix([noise(0.008, gain: 0.3, cutoff: 0.95, seed: 0xB20A),
-                 tone(0.24, from: Note.b3, to: Note.b2 / 2, wave: .sine, gain: 0.2),
-                 tone(0.09, from: Note.b4, to: Note.b4 / 2, wave: .triangle, gain: 0.056),
+                 tone(0.24, from: Note.gs3, to: Note.gs2 / 2, wave: .sine, gain: 0.2),
+                 tone(0.09, from: Note.gs4, to: Note.gs4 / 2, wave: .triangle, gain: 0.056),
                  blast(0.34, from: 0.55, to: 0.05, gain: 0.18, seed: 0xB20B),
                  crackles(0.26, rate: 240, seed: 0xB20C, gain: 0.16)]),
             mix([noise(0.005, gain: 0.15, cutoff: 0.6, seed: 0xB30A),
-                 tone(0.4, from: Note.e3, to: Note.e1, wave: .sine, gain: 0.24),
-                 tone(0.14, from: Note.b3, to: Note.e3, wave: .triangle, gain: 0.056),
+                 tone(0.4, from: Note.cs3, to: Note.cs1, wave: .sine, gain: 0.24),
+                 tone(0.14, from: Note.gs3, to: Note.cs3, wave: .triangle, gain: 0.056),
                  blast(0.46, from: 0.22, to: 0.02, gain: 0.22, seed: 0xB30B),
                  crackles(0.36, rate: 45, seed: 0xB30C, gain: 0.12)]),
         ], CueMix.explosionPeaks).map { normalized($0, peak: $1) }
@@ -1304,9 +1367,9 @@ final class SoundEngine {
                  noise(0.1, gain: 0.25, cutoff: 0.7, seed: 0xC3EA),
                  crackles(0.12, rate: 260, seed: 0xC3EB, gain: 0.5)]),
         ], CueMix.zapPeaks).map { normalized($0, peak: $1) }
-        // Shield / deflect: a bright metal "tink" (E6 or D#6, drawn per play) with a detuned twin
+        // Shield / deflect: a bright metal "tink" (C#6 or B5, drawn per play) with a detuned twin
         // that shimmers and a free-bar overtone, over a tiny click and a short low knock.
-        buffers[.shield] = zip([(Note.e6, UInt32(0x5D10)), (Note.ds6, UInt32(0x5D11))], CueMix.shieldPeaks).map { spec, peak in
+        buffers[.shield] = zip([(Note.cs6, UInt32(0x5D10)), (Note.b5, UInt32(0x5D11))], CueMix.shieldPeaks).map { spec, peak in
             normalized(mix([
                 noise(0.004, gain: 0.4, cutoff: 0.9, seed: spec.1),
                 partialTone(0.14, f: spec.0, partials: [(1, 1, 0.07), (1.008, 0.5, 0.09), (2.76, 0.35, 0.03)], gain: 0.3, attack: 0.002),
@@ -1316,7 +1379,7 @@ final class SoundEngine {
         // Shielded block: a muffled metal plate. Inharmonic partials (1, 1.47, 2.09, 2.76) that
         // die in 12–40 ms (a dampened plate, not a ringing bell), a low thud falling an octave
         // and a half under the plate, a dark click and a little dull grit. Two plates per play.
-        buffers[.shieldBlock] = zip([(Note.e4, UInt32(0x5B10)), (Note.b3, UInt32(0x5B11))], CueMix.shieldBlockPeaks).map { spec, peak in
+        buffers[.shieldBlock] = zip([(Note.e4, UInt32(0x5B10)), (Note.cs4, UInt32(0x5B11))], CueMix.shieldBlockPeaks).map { spec, peak in
             normalized(mix([
                 noise(0.005, gain: 0.3, cutoff: 0.35, seed: spec.1),
                 tone(0.09, from: spec.0 * 0.5, to: spec.0 * 0.35, wave: .sine, gain: 0.45),
@@ -1325,25 +1388,26 @@ final class SoundEngine {
                 noise(0.05, gain: 0.15, cutoff: 0.12, seed: spec.1 ^ 0x5A5A),
             ]), peak: peak)
         }
-        // Open-side snap: a bright click, then E6 flicked up to B6 18 ms later and an E7 glint at
-        // 34 ms, all with 1 ms attacks and fast decays. Sharp and short, in the home key.
+        // Open-side snap: a bright click, then C#6 flicked up to G#6 18 ms later and a C#7 glint
+        // at 34 ms, all with 1 ms attacks and fast decays. Sharp and short, in the home key.
         buffers[.shieldBypass] = [normalized(mix([
             noise(0.003, gain: 0.5, cutoff: 0.95, seed: 0xB7E1),
-            partialTone(0.11, f: Note.e6, partials: [(1, 1, 0.05), (2, 0.3, 0.02), (3, 0.15, 0.01)], gain: 0.3, attack: 0.001),
-            delayed(partialTone(0.12, f: Note.b6, partials: [(1, 1, 0.04), (2, 0.2, 0.015)], gain: 0.18, attack: 0.001), by: 0.018),
-            delayed(partialTone(0.06, f: Note.e6 * 2, partials: [(1, 1, 0.02)], gain: 0.06, attack: 0.001), by: 0.034),
+            partialTone(0.11, f: Note.cs6, partials: [(1, 1, 0.05), (2, 0.3, 0.02), (3, 0.15, 0.01)], gain: 0.3, attack: 0.001),
+            delayed(partialTone(0.12, f: Note.gs6, partials: [(1, 1, 0.04), (2, 0.2, 0.015)], gain: 0.18, attack: 0.001), by: 0.018),
+            delayed(partialTone(0.06, f: Note.cs7, partials: [(1, 1, 0.02)], gain: 0.06, attack: 0.001), by: 0.034),
         ]), peak: CueMix.shieldBypassPeak)]
-        // Splitter: two downward triangle flicks (B5 → E5, then G#5 → E5 35 ms later) with a
+        // Splitter: two downward triangle flicks (G#5 → C#5, then E5 → C#5 35 ms later) with a
         // breath of air, like two small things shooting off. Short, light, in the home key.
         buffers[.splitterSplit] = [normalized(mix([
             noise(0.03, gain: 0.08, cutoff: 0.5, seed: 0x5711),
-            tone(0.055, from: Note.b5, to: Note.e5, wave: .triangle, gain: 0.3),
-            delayed(tone(0.055, from: Note.gs5, to: Note.e5, wave: .triangle, gain: 0.26), by: 0.035),
+            tone(0.055, from: Note.gs5, to: Note.cs5, wave: .triangle, gain: 0.3),
+            delayed(tone(0.055, from: Note.e5, to: Note.cs5, wave: .triangle, gain: 0.26), by: 0.035),
         ]), peak: CueMix.splitterSplitPeak)]
-        // Freeze: glassy E-major-seventh bells (E6 B6 D#7) struck a hair apart with ice crackle,
-        // under a fast shiver (the old freeze's tremolo).
+        // Freeze: glassy bells on C#6 G#6 and the leading tone B#6 a major seventh up (the cold
+        // rub is on purpose, like the old E–B–D#), struck a hair apart with ice crackle, under a
+        // fast shiver (the old freeze's tremolo).
         buffers[.freeze] = [normalized(tremolo(mix([
-            strikes([(0, Note.e6, 0.2, 0.28), (0.025, Note.b6, 0.14, 0.26), (0.05, Note.ds7, 0.1, 0.24)],
+            strikes([(0, Note.cs6, 0.2, 0.28), (0.025, Note.gs6, 0.14, 0.26), (0.05, Note.bs6, 0.1, 0.24)],
                     partials: [(1, 1, 0), (2.32, 0.3, 0.04), (4.25, 0.12, 0.02)], attack: 0.003),
             crackles(0.22, rate: 150, seed: 0x1CE5, gain: 0.25),
         ]), rate: 24), peak: CueMix.freezePeak)]
@@ -1362,18 +1426,22 @@ final class SoundEngine {
             tone(0.16, from: 190, to: 80, wave: .sine, gain: 0.45),
             crackles(0.22, rate: 70, seed: 0x1617, gain: 0.5),
         ]), peak: 0.3)]
-        // Wave start: a rising fifth in bells, E5 → B5, over a soft E4 glow ("go").
+        // Wave start: a rising fifth in bells, C#5 → G#5, over a soft C#4 glow ("go").
         buffers[.waveStart] = [normalized(mix([
-            chimes([(Note.e5, 0.3), (Note.b5, 0.26)], step: 0.11, tail: 0.25, partials: ChainMusic.chime, lastRing: 1.4),
-            partialTone(0.35, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02),
+            chimes([(Note.cs5, 0.3), (Note.gs5, 0.26)], step: 0.11, tail: 0.25, partials: ChainMusic.chime, lastRing: 1.4),
+            partialTone(0.35, f: Note.cs4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02),
         ]), peak: CueMix.waveStartPeak)]
-        // Wave clear: a V → I cadence in bells (B major rolled, then E major) and a high E6 sparkle.
-        // Struck chords, so it never sounds like the level-up arpeggio.
+        // Wave clear: a war triumph, not a happy cadence. A small war-drum hit under a short
+        // brass stab on the Phrygian D (D–A, the music's own rub, on purpose), then a big drum
+        // hit and the brass landing on the C# fifth (C#4 G#4 C#5, a detuned twin for width) over
+        // a low C#3 glow. No third: dark and heavy, but it lands.
         buffers[.waveClear] = [normalized(mix([
-            strikes([(0, Note.b4, 0.2, 0.22), (0.015, Note.ds5, 0.18, 0.22), (0.03, Note.fs5, 0.16, 0.22),
-                     (0.13, Note.e5, 0.24, 0.45), (0.145, Note.gs5, 0.2, 0.45), (0.16, Note.b5, 0.18, 0.45),
-                     (0.22, Note.e6, 0.14, 0.5)], partials: ChainMusic.chime),
-            delayed(partialTone(0.45, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02), by: 0.13),
+            warDrum(at: 0, size: 0.55, seed: 0xC1E0),
+            warDrum(at: 0.14, size: 1, seed: 0xC1E1),
+            strikes([(0, Note.d4, 0.14, 0.15), (0.008, Note.a4, 0.1, 0.15),
+                     (0.14, Note.cs4, 0.2, 0.55), (0.148, Note.gs4, 0.16, 0.55), (0.156, Note.cs5, 0.11, 0.6),
+                     (0.156, Note.cs5 * 1.004, 0.06, 0.6)], partials: Self.warBrass, attack: 0.012),
+            delayed(partialTone(0.45, f: Note.cs3, partials: ChainMusic.glow, gain: 0.12, attack: 0.02), by: 0.14),
         ]), peak: CueMix.waveClearPeak)]
         // Boss alarm: four soft-horn tritones sliding a semitone, F–B / E–A# (tense, rooted on E,
         // never resolved), with a low thump on each pair. Round sines, not a square buzzer, so it
@@ -1401,105 +1469,114 @@ final class SoundEngine {
         ], CueMix.bossWarnPeaks).map { notes, peak in
             normalized(mix([strikes(notes, partials: ChainMusic.horn, attack: 0.015), alarmThump]), peak: peak)
         }
-        // Boss down: a deep falling boom (to E1) with a long rumble, then the alarm's tension
-        // resolves: an E major chord in low bells rings out of the blast, E3 glow underneath.
+        // Boss down: a deep falling boom (to C#1) with a long rumble, then a war triumph: a drum
+        // hit and a brass stab on D–A, then two drum hits and the brass power chord on C#
+        // (C#4 G#4 C#5, a G#5 on top, a detuned twin for width) ringing out, C#3 glow underneath.
+        // Heavy and dark, never a major chord.
         buffers[.bossDown] = [normalized(mix([
             noise(0.01, gain: 0.3, cutoff: 0.95, seed: 0xB055),
-            tone(1.2, from: Note.b4, to: Note.e1, wave: .sine, gain: 0.5),
+            tone(1.2, from: Note.gs4, to: Note.cs1, wave: .sine, gain: 0.5),
             noise(1.2, gain: 0.5, cutoff: 0.06, seed: 0xB056),
-            strikes([(0.3, Note.e4, 0.2, 1.0), (0.32, Note.gs4, 0.17, 1.0), (0.34, Note.b4, 0.17, 1.0),
-                     (0.38, Note.e5, 0.13, 1.0)], partials: ChainMusic.lowBell, attack: 0.01),
-            delayed(partialTone(0.9, f: Note.e3, partials: ChainMusic.glow, gain: 0.16, attack: 0.03), by: 0.3),
+            warDrum(at: 0.22, size: 0.6, seed: 0xB0D0),
+            warDrum(at: 0.34, size: 1, seed: 0xB0D1),
+            warDrum(at: 0.46, size: 0.8, seed: 0xB0D2),
+            strikes([(0.22, Note.d4, 0.12, 0.16), (0.228, Note.a4, 0.09, 0.16),
+                     (0.34, Note.cs4, 0.2, 1.0), (0.348, Note.gs4, 0.17, 1.0), (0.356, Note.cs5, 0.13, 1.0),
+                     (0.356, Note.cs5 * 1.004, 0.07, 1.0), (0.4, Note.gs5, 0.06, 0.9)], partials: Self.warBrass, attack: 0.012),
+            delayed(partialTone(0.9, f: Note.cs3, partials: ChainMusic.glow, gain: 0.16, attack: 0.03), by: 0.34),
         ]), peak: CueMix.bossDownPeak)]
-        // Fusion: an E major triad (E4 G#4 B4) gliding up an octave over a rising whoosh, landing
-        // on the same chord in bells an octave up with an E6 on top: two things becoming one.
-        buffers[.fusion] = [normalized(mix([Note.e4, Note.gs4, Note.b4].map { f in
+        // Fusion: a C# fifth (C#4 G#4 C#5) gliding up an octave over a rising whoosh, landing on
+        // the same fifth in bells an octave up with the minor third E6 on top: two becoming one.
+        buffers[.fusion] = [normalized(mix([Note.cs4, Note.gs4, Note.cs5].map { f in
             tone(0.6, from: f, to: f * 2, wave: .sine, gain: 0.18)
         } + [
             sweptNoise(0.5, from: 0.05, to: 0.6, gain: 0.2),
-            strikes([(0.45, Note.e5, 0.22, 0.6), (0.462, Note.gs5, 0.18, 0.6), (0.474, Note.b5, 0.16, 0.6),
+            strikes([(0.45, Note.cs5, 0.22, 0.6), (0.462, Note.gs5, 0.18, 0.6), (0.474, Note.cs6, 0.16, 0.6),
                      (0.51, Note.e6, 0.12, 0.7)], partials: ChainMusic.chime),
-            delayed(partialTone(0.6, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02), by: 0.45),
+            delayed(partialTone(0.6, f: Note.cs4, partials: ChainMusic.glow, gain: 0.12, attack: 0.02), by: 0.45),
         ]), peak: CueMix.fusionPeak)]
-        // Combo sting: a bell triad rooted on the note the chain has climbed to at that milestone
-        // (home + the kill pop's lift), growing by notes per tier rather than by shrillness.
+        // Combo sting: bell power fifths on C#5 (the tonic), growing by notes per tier rather
+        // than by shrillness.
         buffers[.combo] = ChainMusic.stingIntervals.enumerated().map { tier, intervals -> AVAudioPCMBuffer in
-            let root = ChainMusic.home * pow(2, ChainMusic.lift(atCombo: ChainMusic.milestones[tier]) / 12)
+            let root = ChainMusic.home
             let notes = intervals.map { s in (f: root * pow(2, s / 12), gain: 0.3 * (s >= 12 ? 0.6 : 1)) }
             return normalized(chimes(notes, step: tier < 2 ? 0.05 : 0.045, tail: 0.2, partials: ChainMusic.chime, lastRing: 1.6),
                               peak: ChainMusic.stingPeaks[tier])
         }
-        // Heal: a warm swell of E major (E5 G#5 B5, soft attack, not struck) with an E6 sparkle
+        // Heal: a warm swell of C# minor (C#5 E5 G#5, soft attack, not struck) with a C#6 sparkle
         // on top. A glow rather than a bell phrase, so it never reads as a level-up or a wave cue.
-        buffers[.heal] = [normalized(mix([Note.e5, Note.gs5, Note.b5].map { f in
+        buffers[.heal] = [normalized(mix([Note.cs5, Note.e5, Note.gs5].map { f in
             partialTone(0.32, f: f, partials: ChainMusic.glow, gain: 0.12, attack: 0.04)
         } + [
-            delayed(partialTone(0.24, f: Note.e6, partials: ChainMusic.chime, gain: 0.1, attack: 0.004), by: 0.05),
+            delayed(partialTone(0.24, f: Note.cs6, partials: ChainMusic.chime, gain: 0.1, attack: 0.004), by: 0.05),
         ]), peak: CueMix.healPeak)]
-        // UI tick: a soft B5 (the home key's fifth) with a tiny click, instead of a square blip.
+        // UI tick: a soft G#5 (the home key's fifth) with a tiny click, instead of a square blip.
         buffers[.select] = [normalized(mix([
             noise(0.003, gain: 0.15, cutoff: 0.9, seed: 0x5E1C),
-            partialTone(0.045, f: 987.77, partials: [(1, 1, 0), (2, 0.2, 0.015)], gain: 0.3, attack: 0.002),
-        ]), peak: 0.149)]
-        // Hero text tick: E major scale steps from E5 to E6, a soft wooden "tock" (sine with a
-        // quick 2nd and 4th that die in ~10 ms) and a tiny click. Short (75 ms) and quiet.
+            partialTone(0.045, f: Note.gs5, partials: [(1, 1, 0), (2, 0.2, 0.015)], gain: 0.3, attack: 0.002),
+        ]), peak: 0.1451)]
+        // Hero text tick: C# Phrygian steps from C#5 to C#6 with the B# leading tone under the
+        // top (C# D E F# G# A B# C#), a soft wooden "tock" (sine with a quick 2nd and 4th that
+        // die in ~10 ms) and a tiny click. Short (75 ms) and quiet.
         let tickPartials: [Partial] = [(1, 1, 0), (2, 0.14, 0.012), (4, 0.07, 0.006)]
-        buffers[.heroTick] = zip([0.0, 2, 4, 5, 7, 9, 11, 12].enumerated(), CueMix.heroTickPeaks).map { step, peak in
+        buffers[.heroTick] = zip([0.0, 1, 3, 5, 7, 8, 11, 12].enumerated(), CueMix.heroTickPeaks).map { step, peak in
             normalized(mix([
                 noise(0.0025, gain: 0.06, cutoff: 0.7, seed: 0x71C0 + UInt32(step.offset)),
-                partialTone(0.075, f: Note.e5 * pow(2, step.element / 12), partials: tickPartials, gain: 0.3, attack: 0.002),
+                partialTone(0.075, f: Note.cs5 * pow(2, step.element / 12), partials: tickPartials, gain: 0.3, attack: 0.002),
             ]), peak: peak)
         }
         // "+N ITENS": four soft clicks getting darker (cards riffled together), then the tick's
-        // timbre on an E5–B5 fifth that rings a little longer. Says "and more", not "level up".
+        // timbre on a C#5–G#5 fifth that rings a little longer. Says "and more", not "level up".
         // Card pick: every tier opens with the card snapped down (a bright click and a short
-        // papery slap), then a phrase in E that grows with rarity instead of getting louder.
+        // papery slap), then a phrase in C# that grows with rarity instead of getting louder.
         let cardSnap = { (seed: UInt32) -> [AVAudioPCMBuffer] in
             [self.noise(0.004, gain: 0.22, cutoff: 0.85, seed: seed),
              self.noise(0.03, gain: 0.22, cutoff: 0.22, seed: seed ^ 0x55)]
         }
         let glass: [Partial] = [(1, 1, 0), (2.76, 0.22, 0.012), (2, 0.1, 0.03)]
         let pickBells: [(at: Double, f: Double, gain: Double, ring: Double)] = [
-            (0.01, Note.e5, 0.22, 0.16), (0.04, Note.gs5, 0.19, 0.16), (0.07, Note.b5, 0.17, 0.18),
+            (0.01, Note.cs5, 0.22, 0.16), (0.04, Note.gs5, 0.19, 0.16), (0.07, Note.bs5, 0.17, 0.18),
         ]
         buffers[.upgradePick] = zip([
-            // Common: a wooden tock on the fifth, B5, resolving up to E6.
-            cardSnap(0x9C01) + [delayed(chimes([(Note.b5, 0.26), (Note.e6, 0.2)], step: 0.045, tail: 0.09,
+            // Common: a wooden tock on the fifth, G#5, resolving up to C#6.
+            cardSnap(0x9C01) + [delayed(chimes([(Note.gs5, 0.26), (Note.cs6, 0.2)], step: 0.045, tail: 0.09,
                                                partials: tickPartials, lastRing: 1.6, attack: 0.002), by: 0.004)],
-            // Rare: a glassy E5–B5–E6 roll.
-            cardSnap(0x9C02) + [delayed(chimes([(Note.e5, 0.24), (Note.b5, 0.2), (Note.e6, 0.16)], step: 0.035, tail: 0.12,
+            // Rare: a glassy C#5–G#5–C#6 roll.
+            cardSnap(0x9C02) + [delayed(chimes([(Note.cs5, 0.24), (Note.gs5, 0.2), (Note.cs6, 0.16)], step: 0.035, tail: 0.12,
                                                partials: glass, lastRing: 1.8, attack: 0.003), by: 0.004)],
-            // Legendary: an E4 glow and a quick swell under an E major bell roll up to E6.
+            // Legendary: a C#4 glow and a quick swell under a bell roll C#5 G#5, the B#5 leading
+            // tone resolving up to C#6.
             cardSnap(0x9C03) + [
-                partialTone(0.22, f: Note.e4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
+                partialTone(0.22, f: Note.cs4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
                 sweptNoise(0.14, from: 0.05, to: 0.5, gain: 0.12),
-                strikes(pickBells + [(0.1, Note.e6, 0.13, 0.3)], partials: ChainMusic.chime, attack: 0.004),
+                strikes(pickBells + [(0.1, Note.cs6, 0.13, 0.3)], partials: ChainMusic.chime, attack: 0.004),
             ],
-            // Fusion: the legendary roll with a detuned E6 twin that shimmers and a B6 glint.
+            // Fusion: the legendary roll with a detuned C#6 twin that shimmers and a G#6 glint.
             cardSnap(0x9C04) + [
-                partialTone(0.24, f: Note.e4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
+                partialTone(0.24, f: Note.cs4, partials: ChainMusic.glow, gain: 0.16, attack: 0.006),
                 sweptNoise(0.16, from: 0.05, to: 0.6, gain: 0.14),
-                strikes(pickBells + [(0.1, Note.e6, 0.13, 0.32), (0.1, Note.e6 * 1.006, 0.09, 0.32), (0.13, Note.b6, 0.06, 0.2)],
+                strikes(pickBells + [(0.1, Note.cs6, 0.13, 0.32), (0.1, Note.cs6 * 1.006, 0.09, 0.32), (0.13, Note.gs6, 0.06, 0.2)],
                         partials: ChainMusic.chime, attack: 0.004),
             ],
         ], CueMix.upgradePickPeaks).map { parts, peak in normalized(mix(parts), peak: peak) }
         buffers[.heroMore] = [normalized(mix([0.9, 0.75, 0.6, 0.45].enumerated().map { k, cutoff in
             delayed(noise(0.004, gain: 0.12, cutoff: cutoff, seed: 0x3A00 + UInt32(k)), by: Double(k) * 0.022)
         } + [
-            delayed(chimes([(Note.e5, 0.24), (Note.b5, 0.17)], step: 0.04, tail: 0.16, partials: tickPartials,
+            delayed(chimes([(Note.cs5, 0.24), (Note.gs5, 0.17)], step: 0.04, tail: 0.16, partials: tickPartials,
                            lastRing: 1.4, attack: 0.003), by: 0.075),
         ]), peak: CueMix.heroMorePeak)]
-        // Game over: the home key turns minor. A iv – V – i cadence in E minor in warm low bells,
-        // (E4 A4 C5) → (D#4 F#4 B4) → (E4 G4 B4), with an E3 glow and a faint E5 on the last chord.
+        // Game over: a Phrygian cadence into C# minor in warm low bells, iv – bII5 – i:
+        // (F#4 A4 C#5) → (D4 A4 D5, the dark half step down) → (C#4 E4 G#4), with a C#3 glow
+        // and a faint C#5 on the last chord.
         buffers[.gameOver] = [normalized(mix([
-            strikes([(0, Note.e4, 0.2, 0.45), (0.03, Note.a4, 0.2, 0.45), (0.06, Note.c5, 0.22, 0.45),
-                     (0.32, Note.ds4, 0.2, 0.45), (0.35, Note.fs4, 0.2, 0.45), (0.38, Note.b4, 0.22, 0.45),
-                     (0.7, Note.e4, 0.22, 1.1), (0.73, Note.g4, 0.2, 1.1), (0.76, Note.b4, 0.2, 1.1),
-                     (0.8, Note.e5, 0.08, 1.0)], partials: ChainMusic.lowBell, attack: 0.01),
-            delayed(partialTone(1.1, f: Note.e3, partials: [(1, 1, 0), (2, 0.4, 0.3)], gain: 0.2, attack: 0.03), by: 0.7),
+            strikes([(0, Note.fs4, 0.2, 0.45), (0.03, Note.a4, 0.2, 0.45), (0.06, Note.cs5, 0.22, 0.45),
+                     (0.32, Note.d4, 0.2, 0.45), (0.35, Note.a4, 0.2, 0.45), (0.38, Note.d5, 0.22, 0.45),
+                     (0.7, Note.cs4, 0.22, 1.1), (0.73, Note.e4, 0.2, 1.1), (0.76, Note.gs4, 0.2, 1.1),
+                     (0.8, Note.cs5, 0.08, 1.0)], partials: ChainMusic.lowBell, attack: 0.01),
+            delayed(partialTone(1.1, f: Note.cs3, partials: [(1, 1, 0), (2, 0.4, 0.3)], gain: 0.2, attack: 0.03), by: 0.7),
         ]), peak: CueMix.gameOverPeak)]
-        // Game-over tally: the hero tick's wooden "tock", shorter, climbing E minor pentatonic.
-        buffers[.tally] = zip([Note.e5, Note.g5, Note.a5, Note.b5, Note.d6, Note.e6].enumerated(), CueMix.tallyPeaks).map { step, peak in
+        // Game-over tally: the hero tick's wooden "tock", shorter, climbing C# minor pentatonic.
+        buffers[.tally] = zip([Note.cs5, Note.e5, Note.fs5, Note.gs5, Note.b5, Note.cs6].enumerated(), CueMix.tallyPeaks).map { step, peak in
             normalized(mix([
                 noise(0.002, gain: 0.05, cutoff: 0.75, seed: 0x7A11 + UInt32(step.offset)),
                 partialTone(0.05, f: step.element, partials: tickPartials, gain: 0.3, attack: 0.0015),
@@ -1508,11 +1585,12 @@ final class SoundEngine {
         buffers[.tallyLand] = [normalized(mix([
             noise(0.004, gain: 0.18, cutoff: 0.8, seed: 0x7A40),
             noise(0.02, gain: 0.14, cutoff: 0.25, seed: 0x7A41),
-            delayed(chimes([(Note.b5, 0.22), (Note.e6, 0.2)], step: 0.03, tail: 0.14, partials: glass,
+            delayed(chimes([(Note.gs5, 0.22), (Note.cs6, 0.2)], step: 0.03, tail: 0.14, partials: glass,
                            lastRing: 1.7, attack: 0.002), by: 0.003),
         ]), peak: CueMix.tallyLandPeak)]
-        // Record stamp: a rubber-stamp thump (falling 190→85 Hz body, a click and a short slap),
-        // then major bells: the minor game-over cadence answered by the home key.
+        // Record stamp: a rubber-stamp thump (falling 190→85 Hz body, a click and a short slap)
+        // that lands like a war drum, then a brass fifth on C# (the B#4 leading tone pulling
+        // into it on the first chip) and a high bell: a dark triumph over the game-over cadence.
         let stamp = { (seed: UInt32) -> [AVAudioPCMBuffer] in
             [self.tone(0.09, from: 190, to: 85, wave: .sine, gain: 0.35, attack: 0.002),
              self.noise(0.004, gain: 0.25, cutoff: 0.85, seed: seed),
@@ -1520,15 +1598,32 @@ final class SoundEngine {
         }
         buffers[.recordStamp] = zip([
             stamp(0x5C01) + [
-                partialTone(0.3, f: Note.e4, partials: ChainMusic.glow, gain: 0.12, attack: 0.01),
-                strikes([(0.03, Note.e5, 0.22, 0.18), (0.06, Note.gs5, 0.19, 0.18), (0.09, Note.b5, 0.17, 0.2),
-                         (0.12, Note.e6, 0.14, 0.42), (0.15, Note.b6, 0.05, 0.25)], partials: ChainMusic.chime, attack: 0.004),
+                partialTone(0.3, f: Note.cs4, partials: ChainMusic.glow, gain: 0.12, attack: 0.01),
+                strikes([(0, Note.bs4, 0.1, 0.06),
+                         (0.05, Note.cs5, 0.2, 0.32), (0.058, Note.gs5, 0.15, 0.32), (0.058, Note.cs5 * 1.004, 0.08, 0.32)],
+                        partials: Self.warBrass, attack: 0.01),
+                strikes([(0.1, Note.cs6, 0.12, 0.42), (0.13, Note.gs6, 0.04, 0.25)], partials: ChainMusic.chime, attack: 0.004),
             ],
             stamp(0x5C02) + [
-                strikes([(0.03, Note.b5, 0.2, 0.16), (0.055, Note.e6, 0.16, 0.2), (0.08, Note.gs6, 0.1, 0.34)],
-                        partials: ChainMusic.chime, attack: 0.004),
+                strikes([(0.03, Note.gs4, 0.16, 0.22), (0.038, Note.cs5, 0.13, 0.24)], partials: Self.warBrass, attack: 0.01),
+                strikes([(0.08, Note.gs5, 0.09, 0.34)], partials: ChainMusic.chime, attack: 0.004),
             ],
         ], CueMix.recordStampPeaks).map { parts, peak in normalized(mix(parts), peak: peak) }
+    }
+
+    /// Brass for the war-triumph cues: harmonic partials with a strong 2nd and 3rd that fade
+    /// top-down, so the stab speaks brassy on a phone and then rings as a round fifth.
+    fileprivate static let warBrass: [Partial] = [(1, 1, 0), (2, 0.6, 0.16), (3, 0.38, 0.09), (4, 0.2, 0.05), (5, 0.1, 0.03)]
+
+    /// A war-drum (taiko) hit `at` seconds in: a low skin thump falling from ~150 Hz, the
+    /// 2nd-harmonic knock a phone speaker can carry, and a dark slap of the stick. `size` 0…1.
+    private func warDrum(at: Double, size: Double, seed: UInt32) -> AVAudioPCMBuffer {
+        delayed(mix([
+            tone(0.3 + 0.1 * size, from: 150, to: 58, wave: .sine, gain: 0.5 * size, attack: 0.002),
+            tone(0.12, from: 300, to: 140, wave: .triangle, gain: 0.16 * size, attack: 0.002),
+            noise(0.005, gain: 0.3 * size, cutoff: 0.5, seed: seed),
+            noise(0.07, gain: 0.22 * size, cutoff: 0.08, seed: seed ^ 0x5A5A),
+        ]), by: at)
     }
 
     /// Launch "thup" per ball family (see `LaunchMix`), laid out family by family.
@@ -1548,9 +1643,9 @@ final class SoundEngine {
                 ]
                 switch slot {
                 case .starCore:
-                    // Clean kinetic tap with a faint E5→B5 lift (the old chirp, far under the thump).
+                    // Clean kinetic tap with a faint C#5→G#5 lift (the old chirp, far under the thump).
                     parts += [noise(0.003, gain: 0.2, cutoff: 0.6, seed: seed ^ 0x77),
-                              tone(0.03, from: Note.e5, to: Note.b5, wave: .sine, gain: 0.05)]
+                              tone(0.03, from: Note.cs5, to: Note.gs5, wave: .sine, gain: 0.05)]
                 case .shoulderPods:
                     // A few embers popping off the muzzle.
                     parts.append(crackles(0.05, rate: 260, seed: seed ^ 0x33, gain: 0.12))
@@ -1558,16 +1653,16 @@ final class SoundEngine {
                     // A tiny electric arc.
                     parts.append(arc(0.03, low: 1400, high: 2800, hop: 0.004, seed: seed ^ 0x99, gain: 0.07, edge: 0.3))
                 case .reactorHalo:
-                    // A short glassy ping (E6, or B5 on the second timbre).
-                    parts.append(partialTone(0.06, f: first ? Note.e6 : Note.b5,
+                    // A short glassy ping (C#6, or G#5 on the second timbre).
+                    parts.append(partialTone(0.06, f: first ? Note.cs6 : Note.gs5,
                                              partials: [(1, 1, 0.02), (2.76, 0.3, 0.008)], gain: 0.09, attack: 0.002))
                 case .voidCape:
-                    // A hollow B4→E4 "whoo" with a slow beat between two detuned sines.
-                    parts += [tone(0.07, from: Note.b4, to: Note.e4, wave: .sine, gain: 0.14, attack: 0.012),
-                              tone(0.07, from: Note.b4 * 1.007, to: Note.e4 * 1.007, wave: .sine, gain: 0.1, attack: 0.012)]
+                    // A hollow G#4→C#4 "whoo" with a slow beat between two detuned sines.
+                    parts += [tone(0.07, from: Note.gs4, to: Note.cs4, wave: .sine, gain: 0.14, attack: 0.012),
+                              tone(0.07, from: Note.gs4 * 1.007, to: Note.cs4 * 1.007, wave: .sine, gain: 0.1, attack: 0.012)]
                 case .plasmaOrbit:
-                    // An upward octave "bloop" (E4→E5; the second timbre starts a few cents sharper).
-                    let f = first ? Note.e4 : Note.b3 * 1.34
+                    // An upward octave "bloop" (C#4→C#5, or G#3→G#4 on the second timbre).
+                    let f = first ? Note.cs4 : Note.gs3
                     parts.append(tone(0.04, from: f, to: f * 2, wave: .sine, gain: 0.16, attack: 0.003))
                 }
                 return normalized(mix(parts), peak: LaunchMix.peaks[family][timbre])
