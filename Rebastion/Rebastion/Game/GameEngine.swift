@@ -843,6 +843,7 @@ final class GameEngine {
             debugAmmo = DebugAmmo()
             debugFlow = DebugFlow()
             debugUlt = DebugUlt()
+            debugBoss = DebugBoss()
             if let testLives = Self.testLives { lives = testLives }
             if let first = Self.waveTest {
                 debugStartAtWave(first)
@@ -1266,6 +1267,7 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugAmmo = DebugAmmo()
     @ObservationIgnored fileprivate var debugFlow = DebugFlow()
     @ObservationIgnored fileprivate var debugUlt = DebugUlt()
+    @ObservationIgnored fileprivate var debugBoss = DebugBoss()
     #endif
 
     // MARK: Update loop
@@ -1320,6 +1322,8 @@ final class GameEngine {
         }
         time += dt
         #if DEBUG
+        let debugEventMark = events.count
+        defer { debugTrackBoss(since: debugEventMark) }
         debugRunClock += dt
         if Self.autoPlay {
             runAutopilot()
@@ -4148,6 +4152,24 @@ struct DebugUlt {
 }
 
 /// The busiest moment of the current wave, for the `-autoPlay` report.
+/// Boss entrance probe for the `-autoPlay` report (see `debugTrackBoss`).
+struct DebugBoss {
+    static let window = 3.0
+    var bossID: Int?
+    var variant = ""
+    var spawnTime: Double?
+    var arrivalTime: Double?
+    var windowOpen = false
+    var heroHurts = 0
+    var healthAtSpawn = 0.0
+    var maxHealth = 1.0
+    var shotsAtSpawn = 0
+    var maxShots = 0
+    var ults = 0
+    var chargeAtSpawn = 0.0
+    var ballsAtSpawn = 0
+}
+
 struct DebugPeak {
     var hotBalls = 0
     var enemies = 0
@@ -4234,6 +4256,53 @@ extension GameEngine {
         let onScreen = enemies.count { $0.kind != .boss && $0.position.y + $0.radius > 0 && $0.position.y < heroY }
             + (enemies.contains { $0.kind == .boss } ? 1 : 0)
         debugUlt.note(wave: wave, onScreen: onScreen, trigger: trigger.rawValue)
+        if debugBoss.windowOpen { debugBoss.ults += 1 }
+    }
+
+    /// Player balls owned right now: in the rack, in flight or stuck (temporary copies apart).
+    fileprivate var debugBallsOwned: Int {
+        ammo.count + balls.count { !$0.isTemporary } + spawnedBalls.count { !$0.isTemporary }
+    }
+
+    /// Boss entrance probe: what happens in the first `DebugBoss.window` seconds after the boss
+    /// spawns (hits on the hero, damage on the boss, shots, ultimates, charge, balls), when it
+    /// settles at its hold height, and how long the fight takes. Logged as `chefe …` lines.
+    fileprivate func debugTrackBoss(since mark: Int) {
+        guard Self.autoPlay else { return }
+        let fresh = events[min(mark, events.count)...]
+        let boss = enemies.first { $0.kind == .boss }
+        if let boss, debugBoss.bossID != boss.id {
+            debugBoss = DebugBoss()
+            debugBoss.bossID = boss.id
+            debugBoss.spawnTime = time
+            debugBoss.variant = "\(boss.bossVariant)"
+            debugBoss.healthAtSpawn = boss.health
+            debugBoss.maxHealth = boss.maxHealth
+            debugBoss.shotsAtSpawn = bullets.count
+            debugBoss.chargeAtSpawn = specialEnergy
+            debugBoss.ballsAtSpawn = debugBallsOwned
+            debugBoss.windowOpen = true
+        }
+        guard let spawn = debugBoss.spawnTime else { return }
+        if debugBoss.windowOpen {
+            for event in fresh { if case .heroHurt = event { debugBoss.heroHurts += 1 } }
+            debugBoss.maxShots = max(debugBoss.maxShots, bullets.count)
+            if time - spawn >= DebugBoss.window {
+                debugBoss.windowOpen = false
+                let lost = boss.map { debugBoss.healthAtSpawn - $0.health } ?? debugBoss.healthAtSpawn
+                debugLog("chefe \(debugBoss.variant) · janela de \(debugFormat(DebugBoss.window)) s após o spawn: golpes no herói \(debugBoss.heroHurts) · dano no chefe \(debugFormat(100 * lost / max(1, debugBoss.maxHealth)))% · tiros no spawn \(debugBoss.shotsAtSpawn), pico \(debugBoss.maxShots) · ults \(debugBoss.ults) · carga \(debugFormat(debugBoss.chargeAtSpawn))→\(debugFormat(specialEnergy)) · bolas \(debugBoss.ballsAtSpawn)→\(debugBallsOwned)")
+            }
+        }
+        if debugBoss.arrivalTime == nil, let boss, boss.position.y >= boss.holdY {
+            debugBoss.arrivalTime = time
+            debugLog("chefe \(debugBoss.variant) chegou: \(debugFormat(time - spawn)) s após o spawn · onda \(wave) · t \(debugFormat(debugRunClock))s")
+        }
+        for event in fresh {
+            guard case .bossDefeated = event else { continue }
+            let arrival = debugBoss.arrivalTime ?? time
+            debugLog("chefe \(debugBoss.variant) derrotado: luta \(debugFormat(time - arrival)) s depois da chegada · total \(debugFormat(time - spawn)) s desde o spawn · onda \(wave) · t \(debugFormat(debugRunClock))s")
+            debugBoss.spawnTime = nil
+        }
     }
 
     fileprivate func debugKindKey(_ enemy: Enemy) -> String {
