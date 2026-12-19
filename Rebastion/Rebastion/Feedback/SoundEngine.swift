@@ -622,12 +622,22 @@ final class SoundEngine {
     private var sizzleNearness: Float = 0
     private var sizzleLastUpdate: CFTimeInterval = 0
 
-    /// Background music: eight loops built off the main thread at launch (empty until ready) and
+    /// Background music: ten loops built off the main thread at launch (empty until ready) and
     /// fed like the sizzle, so if the scene ever stops asking, the music runs dry and stops.
     /// Indexed by `MusicPart`; all are fed together so they stay on the same beat.
     private var musicVoices: [LoopVoice] = []
     private var musicLevels = [Float](repeating: 0, count: MusicPart.allCases.count)
     private var musicLastUpdate: CFTimeInterval = 0
+    /// The boss entrance's one-shots (riser, impact, phase hit), on their own player so they
+    /// never steal an effect voice. Built with the loops; nil until ready.
+    private let stingerPlayer = AVAudioPlayerNode()
+    private var stingers: MusicStingers?
+    /// The mood of the previous frame (to catch the entrance starting and the boss landing) and
+    /// the furthest boss phase heard, for the phase hit.
+    private var lastMood: MusicMood = .silent
+    private var lastBossPhase = 0
+    /// After the impact the boss cue snaps in (`MusicMix.snapRise`) instead of swelling.
+    private var musicSnapUntil: CFTimeInterval = -.infinity
     /// Another app playing audio (the player's own music or a podcast): ours stays silent.
     private var otherAudioPlaying = false
     private var otherAudioChecked: CFTimeInterval = -.infinity
@@ -667,21 +677,19 @@ final class SoundEngine {
             engine.connect(loop.player, to: sfxBus, format: format)
             loop.player.volume = 0
         }
+        engine.attach(stingerPlayer)
+        engine.connect(stingerPlayer, to: sfxBus, format: format)
         startEngine()
-        // Peaks in `MusicPart` order.
         let peaks = MusicMix.peaks, rate = sampleRate
         Task.detached(priority: .utility) { [weak self] in
-            // The loops build in parallel and install together, so they start on one beat.
-            async let pad = MusicSynth.pad(sampleRate: rate, peak: peaks[0])
-            async let pulse = MusicSynth.pulse(sampleRate: rate, peak: peaks[1])
-            async let drums = MusicSynth.drums(sampleRate: rate, peak: peaks[2])
-            async let bass = MusicSynth.bass(sampleRate: rate, peak: peaks[3])
-            async let bossPad = MusicSynth.bossPad(sampleRate: rate, peak: peaks[4])
-            async let bossDrive = MusicSynth.bossDrive(sampleRate: rate, peak: peaks[5])
-            async let bossDrums = MusicSynth.bossDrums(sampleRate: rate, peak: peaks[6])
-            async let bossFury = MusicSynth.bossFury(sampleRate: rate, peak: peaks[7])
-            let loops = await [pad, pulse, drums, bass, bossPad, bossDrive, bossDrums, bossFury]
-            await self?.installMusic(loops)
+            // The run music and the entrance stingers first (the menu needs the music now, and
+            // the stingers are quick), then the boss cue, which no one hears before the first
+            // boss wave. Each set builds in parallel and installs together; the boss entrance
+            // rewinds every loop, so both sets are in step.
+            let (run, stingers) = await MusicSynth.buildRun(sampleRate: rate, peaks: peaks)
+            await self?.installMusic(run, first: .drone, stingers: stingers)
+            let cue = await MusicSynth.buildBoss(sampleRate: rate, peaks: peaks)
+            await self?.installMusic(cue, first: .bossChoir)
         }
 
         configurationObserver = NotificationCenter.default.addObserver(
@@ -825,60 +833,141 @@ final class SoundEngine {
 
     /// What the music should be doing; the scene picks one every frame.
     enum MusicMood: Equatable {
-        /// Home screen: the chord bed alone, a little forward.
+        /// Home screen: tense and held back. The drone, the heartbeat and a war drum far away.
         case menu
-        /// In a run with nothing to shoot (between waves, pause, card pick): the bed, softer.
+        /// In a run with nothing to shoot (between waves, pause, card pick): drone and heartbeat.
         case calm
-        /// Enemies on the field: the full band (bed, pluck, drums, bass). `intensity` 0…1
-        /// (danger, crowd, run progress) pushes the drums, bass and pluck forward.
+        /// Enemies on the field: the war comes in (taikos, string ostinato, then the field snare
+        /// and the low brass). `intensity` 0…1 (danger, crowd, run progress) brings the layers in
+        /// one by one (`MusicMix.combatLayers`), not only louder.
         case combat(intensity: Float)
-        /// A boss on the field: the E minor cue with its own drums and growling bass. `phase`
-        /// 1…3 (the boss's own phase: enraged at 2, fury at 3) adds the braams, tremolo and
-        /// riser and pushes everything forward.
+        /// A boss wave's entrance, before the boss lands: the music drops to silence at once and
+        /// a riser climbs toward the moment the boss should land, `remaining` seconds from now.
+        /// The next `.boss` is the impact: a huge hit, then the boss cue from its first bar.
+        case bossEntrance(remaining: Double)
+        /// A boss on the field: the boss cue (choir, unison brass riff, doubled drums). `phase`
+        /// 1…3 (the boss's own phase: enraged at 2, fury at 3) adds the shrieking strings, the
+        /// braams and the riser, and every new phase lands on a hit.
         case boss(phase: Int)
         /// Game over (its cadence plays alone) or nothing at all.
         case silent
+
+        fileprivate var isEntrance: Bool {
+            if case .bossEntrance = self { return true }
+            return false
+        }
+
+        fileprivate var bossPhase: Int? {
+            if case let .boss(phase) = self { return max(1, min(3, phase)) }
+            return nil
+        }
     }
 
-    /// The music loops, all 8 bars at 140 BPM (13.7 s) on one grid. The first four are the
-    /// E major run music; the last four are the boss cue in E minor (same tempo and bar
-    /// lines, so the cross-fade between them never stumbles).
+    /// The music loops, all 8 bars at 120 BPM (16 s) on one grid, in C# Phrygian (C# D E F# G#
+    /// A B, with the harmonic minor's B# and the G tritone as colours; never a major chord).
+    /// The first six are the run's war music, the last four the boss cue: same tempo and bar
+    /// lines, so the cross-fades between them never stumble.
     fileprivate enum MusicPart: Int, CaseIterable {
-        case pad, pulse, drums, bass, bossPad, bossDrive, bossDrums, bossFury
+        case drone, heart, strings, taiko, march, brass, bossChoir, bossBrass, bossDrums, bossFury
     }
 
     /// Music levels. Every loop is normalized so its loudest 50 ms sits at −24 dB (the speaker
-    /// weighting used for the effects: HP 400 Hz + shelf +4 dB @ 2 kHz; measured offline on
-    /// the exact Swift output), so the levels below are the whole mix. Mean loudness through
-    /// the 0.8 master (same weighting): menu −43, calm −45, combat −34 → −31 with intensity,
-    /// boss −31 / −29.5 / −27.5 by phase (was −44 / −47 / −47…−45.6 / −47.3…−43.8 at 120 BPM
-    /// without drums or bass, ~20 dB under the hits). The big cues still duck it.
-    private enum MusicMix {
-        /// Normalization peaks per `MusicPart` (each gives −24 dB weighted at its loudest). The
-        /// two-lap drums (fill and hats vary on lap B) keep the one-lap drums' mean loudness
-        /// instead, so the moods below did not move (±0.05 dB).
-        static let peaks: [Float] = [0.297, 0.185, 0.384, 0.645, 0.353, 0.231, 0.550, 0.259]
-        static let menuPad: Float = 0.27
-        static let calmPad: Float = 0.22
-        /// Combat layers at intensity 0 and 1: (pad, pulse, drums, bass).
-        static let combatLow: [Float] = [0.35, 0.53, 0.53, 0.44]
-        static let combatHigh: [Float] = [0.32, 0.71, 0.79, 0.71]
-        /// Boss cue per phase 1, 2, 3: (minor bed, drive + growl, drums, fury).
-        static let boss: [[Float]] = [
-            [0.5, 0.74, 0.74, 0], [0.45, 0.82, 0.82, 0.55], [0.44, 0.98, 0.98, 0.88],
+    /// weighting used for the effects: HP 400 Hz + shelf +4 dB @ 2 kHz; measured offline on the
+    /// exact Swift output), so the levels below are the whole mix. They keep the loudness of the
+    /// 140 BPM cut per state (mean through the 0.8 master, same weighting: menu −43, calm −45,
+    /// combat −34 → −31, boss −31 / −29.5 / −27.5), so the effects still sit over it.
+    fileprivate enum MusicMix {
+        /// Normalization peaks per `MusicPart` (each gives −24 dB weighted at its loudest).
+        static let peaks: [Float] = [0.437, 0.597, 0.226, 0.726, 0.239, 0.279, 0.278, 0.308, 0.418, 0.294]
+        /// Menu and calm: (drone, heart, taiko far away).
+        static let menu: [Float] = [0.32, 0.22, 0.1]
+        static let calm: [Float] = [0.21, 0.23, 0]
+        /// Combat layers: (part, level at intensity 0, level at 1, intensity where it starts to
+        /// come in). A layer past its start eases in over the rest of the range, so a quiet wave
+        /// is drums and strings and a heavy one adds the snare and then the brass.
+        static let combatLayers: [(part: MusicPart, low: Float, high: Float, from: Float)] = [
+            (.drone, 0.52, 0.38, 0),
+            (.heart, 0.33, 0, 0),
+            (.taiko, 0.57, 0.72, 0),
+            (.strings, 0.43, 0.6, 0),
+            (.march, 0, 0.55, 0.25),
+            (.brass, 0, 0.64, 0.45),
         ]
-        /// Fade times (seconds to ~63%): swell in, quicker fade out, very quick into game over.
+        /// Boss cue per phase 1, 2, 3: (choir, brass riff, drums, fury).
+        static let boss: [[Float]] = [
+            [0.6, 0.7, 0.75, 0], [0.6, 0.74, 0.79, 0.47], [0.69, 0.85, 0.9, 0.78],
+        ]
+        /// The entrance and phase one-shots, through the same 0.8 master. The impact sits lower
+        /// than the riser so the bus stays under the limiter with the boss cue snapping in.
+        static let stingerLevel: Float = 0.9
+        static let impactLevel: Float = 0.72
+        static let phaseHitLevel: Float = 0.7
+        /// Fade times (seconds to ~63%): swell in, quicker fade out, very quick into game over,
+        /// a cut into the entrance's silence and a snap into the boss cue on the impact.
         static let rise: Double = 1.2
         static let fall: Double = 0.9
         static let toSilence: Double = 0.35
+        static let toEntrance: Double = 0.05
+        static let snapRise: Double = 0.08
+        static let snapFor: Double = 0.5
         static let otherAudioCheckEvery: Double = 1
         /// Longer than the queued audio (`Mix.sizzleLead`, ≈ 0.19 s): the loops have run dry.
         static let resumeGap: Double = 0.25
+
+        /// Level targets per `MusicPart` for `mood`.
+        static func targets(_ mood: MusicMood) -> [Float] {
+            var target = [Float](repeating: 0, count: MusicPart.allCases.count)
+            switch mood {
+            case .menu:
+                for (k, part) in [MusicPart.drone, .heart, .taiko].enumerated() { target[part.rawValue] = menu[k] }
+            case .calm:
+                for (k, part) in [MusicPart.drone, .heart, .taiko].enumerated() { target[part.rawValue] = calm[k] }
+            case let .combat(intensity):
+                let i = max(0, min(1, intensity))
+                for layer in combatLayers {
+                    // Linear for the layers that are always in; a late layer eases in (smoothstep)
+                    // from its start, so it arrives without a step.
+                    let x = max(0, min(1, (i - layer.from) / (1 - layer.from)))
+                    let k = layer.from > 0 ? x * x * (3 - 2 * x) : x
+                    target[layer.part.rawValue] = layer.low + (layer.high - layer.low) * k
+                }
+            case let .boss(phase):
+                let cue = boss[max(1, min(3, phase)) - 1]
+                for (k, part) in [MusicPart.bossChoir, .bossBrass, .bossDrums, .bossFury].enumerated() {
+                    target[part.rawValue] = cue[k]
+                }
+            case .bossEntrance, .silent:
+                break
+            }
+            return target
+        }
+
+        /// The glide's time constant for one part moving from `level` toward `goal`.
+        static func tau(_ mood: MusicMood, goal: Float, level: Float, snapping: Bool) -> Double {
+            if goal > level { return snapping ? snapRise : rise }
+            if mood.isEntrance { return toEntrance }
+            return mood == .silent ? toSilence : fall
+        }
     }
 
-    private func installMusic(_ loops: [[Float]]) {
+    /// Loads `loops` into the voices from `first` on (in `MusicPart` order). The first call
+    /// wires all ten voices (the ones still building stay silent until loaded).
+    private func installMusic(_ loops: [[Float]], first: MusicPart, stingers built: StingerSamples? = nil) {
         let lap = MusicSynth.frameCount(sampleRate)
-        musicVoices = loops.map { LoopVoice(chunks: chunked($0, lap: lap)) }
+        if musicVoices.isEmpty { wireMusicVoices() }
+        for (k, loop) in loops.enumerated() {
+            musicVoices[first.rawValue + k].load(chunked(loop, lap: lap))
+            // Loaded while its mood may already want it: it fades in instead of popping in.
+            musicLevels[first.rawValue + k] = 0
+        }
+        if let built {
+            stingers = MusicStingers(riser: makeBuffer(built.riser), impact: makeBuffer(built.impact),
+                                     phaseHit: makeBuffer(built.phaseHit))
+        }
+    }
+
+    private func wireMusicVoices() {
+        musicVoices = MusicPart.allCases.map { _ in LoopVoice(chunks: []) }
         for (part, loop) in zip(MusicPart.allCases, musicVoices) {
             engine.attach(loop.player)
             loop.player.volume = 0
@@ -894,9 +983,11 @@ final class SoundEngine {
     }
 
     /// Call every frame (menu included). Levels glide toward the mood's targets; all loops are
-    /// always fed together, so the pulse and the boss cue come back in step with the chords.
+    /// always fed together, so every layer comes back in step with the others.
     /// Silent while the music setting is off or another app is playing audio, and ducked
-    /// under the big cues.
+    /// under the big cues. The boss entrance is caught here: the first `.bossEntrance` frame
+    /// cuts to silence and starts the riser, the `.boss` after it plays the impact and restarts
+    /// every loop from bar 1, so the boss cue's first downbeat lands with the hit.
     func updateMusic(_ mood: MusicMood) {
         guard musicVoices.count == MusicPart.allCases.count else { return }
         let now = CACurrentMediaTime()
@@ -911,30 +1002,15 @@ final class SoundEngine {
             otherAudioChecked = now
             otherAudioPlaying = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
         }
-        var target = [Float](repeating: 0, count: MusicPart.allCases.count)
-        switch mood {
-        case .menu:
-            target[MusicPart.pad.rawValue] = MusicMix.menuPad
-        case .calm:
-            target[MusicPart.pad.rawValue] = MusicMix.calmPad
-        case let .combat(intensity):
-            let i = max(0, min(1, intensity))
-            for (k, part) in [MusicPart.pad, .pulse, .drums, .bass].enumerated() {
-                target[part.rawValue] = MusicMix.combatLow[k] + (MusicMix.combatHigh[k] - MusicMix.combatLow[k]) * i
-            }
-        case let .boss(phase):
-            let cue = MusicMix.boss[max(1, min(3, phase)) - 1]
-            for (k, part) in [MusicPart.bossPad, .bossDrive, .bossDrums, .bossFury].enumerated() {
-                target[part.rawValue] = cue[k]
-            }
-        case .silent:
-            break
-        }
-        if !isMusicEnabled || otherAudioPlaying { target = target.map { _ in 0 } }
+        let allowed = isMusicEnabled && !otherAudioPlaying
+        updateStingers(mood, allowed: allowed, now: now)
+        var target = MusicMix.targets(mood)
+        if !allowed { target = target.map { _ in 0 } }
+        let snapping = now < musicSnapUntil
         var audible = false
         for i in musicLevels.indices {
             let goal = target[i], level = musicLevels[i]
-            let tau = goal > level ? MusicMix.rise : (mood == .silent ? MusicMix.toSilence : MusicMix.fall)
+            let tau = MusicMix.tau(mood, goal: goal, level: level, snapping: snapping)
             musicLevels[i] += (goal - level) * Float(1 - exp(-dt / tau))
             if musicLevels[i] > 0.002 { audible = true }
         }
@@ -948,8 +1024,7 @@ final class SoundEngine {
         guard engine.isRunning else { return }
         musicRoom = CombatMix.glide(
             musicRoom, to: CombatMix.roomTarget(CombatMix.decayed(impactBurst, over: now - lastImpact)), dt: dt)
-        var furyPhase = false
-        if case let .boss(phase) = mood, phase >= 3 { furyPhase = true }
+        let furyPhase = (mood.bossPhase ?? 0) >= 3
         furyMode += ((furyPhase ? 1 : 0) - furyMode) * (1 - exp(-dt / CombatMix.furyModeTau))
         let carve = CombatMix.furyCarve(musicRoom, fury: furyMode)
         // Written only when it moves a twentieth of a dB: flat (and untouched) outside a burst.
@@ -962,6 +1037,46 @@ final class SoundEngine {
             voice.player.volume = level * duck
             voice.feed(lead: Mix.sizzleLead)
         }
+    }
+
+    /// The entrance riser on the first entrance frame (lined up so its cut lands just before the
+    /// boss should), the impact and a restart from bar 1 when the boss lands, a shorter hit on
+    /// every new boss phase, and the stinger cut if the entrance ends any other way.
+    private func updateStingers(_ mood: MusicMood, allowed: Bool, now: CFTimeInterval) {
+        defer { lastMood = mood }
+        guard let stingers else { return }
+        let wasEntrance = lastMood.isEntrance
+        if case let .bossEntrance(remaining) = mood, !wasEntrance {
+            lastBossPhase = 0
+            guard allowed, let riser = stingers.riser(landingIn: remaining, format: format) else { return }
+            playStinger(riser, volume: MusicMix.stingerLevel)
+            return
+        }
+        if let phase = mood.bossPhase {
+            if wasEntrance {
+                lastBossPhase = phase
+                // The boss cue restarts on its first bar, under the impact.
+                musicVoices.forEach { $0.rewind() }
+                musicSnapUntil = now + MusicMix.snapFor
+                if allowed { playStinger(stingers.impact, volume: MusicMix.impactLevel) } else { stingerPlayer.stop() }
+            } else if phase > lastBossPhase {
+                // The first phase of a boss that came in without an entrance sets no hit.
+                if lastBossPhase > 0, allowed { playStinger(stingers.phaseHit, volume: MusicMix.phaseHitLevel) }
+                lastBossPhase = phase
+            }
+            return
+        }
+        if wasEntrance && !mood.isEntrance { stingerPlayer.stop() }
+        if mood != lastMood, lastMood.bossPhase != nil { lastBossPhase = 0 }
+    }
+
+    private func playStinger(_ buffer: AVAudioPCMBuffer, volume: Float) {
+        if !engine.isRunning { startEngine() }
+        guard engine.isRunning else { return }
+        stingerPlayer.stop()
+        stingerPlayer.volume = volume
+        stingerPlayer.scheduleBuffer(buffer, completionHandler: nil)
+        stingerPlayer.play()
     }
 
     private func startEngine() {
@@ -1763,7 +1878,7 @@ final class SoundEngine {
 @MainActor
 private final class LoopVoice {
     let player = AVAudioPlayerNode()
-    private let chunks: [AVAudioPCMBuffer]
+    private var chunks: [AVAudioPCMBuffer]
     private var next = 0
     private var scheduledFrames: AVAudioFramePosition = 0
     private var running = false
@@ -1796,88 +1911,163 @@ private final class LoopVoice {
         player.stop()
         running = false
     }
+
+    /// New audio for this voice (stopped, from its first frame).
+    func load(_ newChunks: [AVAudioPCMBuffer]) {
+        stop()
+        chunks = newChunks
+        next = 0
+    }
+
+    /// Back to the loop's first frame (stopped; the next `feed` starts it there). Rewinding
+    /// every loop in the same call keeps them in step.
+    func rewind() {
+        player.stop()
+        running = false
+        next = 0
+    }
 }
 
-/// Background music, synthesized off the main thread: seamless loops of 8 bars at 140 BPM
-/// (13.7 s, exactly 604 800 frames at 44.1 kHz), all on one grid so they always line up.
-/// The run music is in E major over one chord cycle (Eadd9 → C#m7 → Amaj9 → Bsus4–B, two
-/// bars each): `pad` (soft chord bed), `pulse` (muted pluck arpeggio on eighths), `drums`
-/// (kick on 1 and 3 with a push, snare on 2 and 4, hats on the off-beat, crash and roll at
-/// the turnaround) and `bass` (saw eighths with octave pops, ducked under every kick).
-/// The boss cue is the parallel minor on the same bar lines: `bossPad`, `bossDrive` (pluck
-/// ostinato in sixteenths over a growling, saturated bass), `bossDrums` (four on the floor,
-/// sixteenth hats, crash every two bars, tom fill) and `bossFury` (bowed tremolo pedal,
-/// saturated brass "braams" on a 3-3-2 and a riser into each lap). Pure math on plain arrays,
-/// so it can run on any thread.
+/// Plain samples of the boss entrance's one-shots, built off the main thread with the loops.
+nonisolated private struct StingerSamples: Sendable {
+    var riser: [Float]
+    var impact: [Float]
+    var phaseHit: [Float]
+}
+
+/// The boss entrance's one-shots as buffers: the riser that climbs out of the sudden silence,
+/// the impact the boss lands on, and the shorter hit on each new boss phase.
+@MainActor
+private struct MusicStingers {
+    let riser: AVAudioPCMBuffer
+    let impact: AVAudioPCMBuffer
+    let phaseHit: AVAudioPCMBuffer
+
+    /// The riser lined up so its landing point (`MusicSynth.riserLanding`) falls `remaining`
+    /// seconds from now: padded with silence if there is time to spare (at most
+    /// `maxPad`), entered part-way if the entrance is already under way. Nil when too little of
+    /// it is left to be worth playing.
+    func riser(landingIn remaining: Double, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let sr = format.sampleRate
+        let landing = MusicSynth.riserLanding
+        let skip = Int((max(0, landing - remaining) * sr).rounded())
+        let pad = Int((min(Self.maxPad, max(0, remaining - landing)) * sr).rounded())
+        let total = Int(riser.frameLength)
+        guard skip < total - Int(0.25 * sr) else { return nil }
+        let length = pad + total - skip
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(length)),
+              let dst = out.floatChannelData?[0], let src = riser.floatChannelData?[0] else { return nil }
+        out.frameLength = AVAudioFrameCount(length)
+        for i in 0..<pad { dst[i] = 0 }
+        for i in 0..<(total - skip) { dst[pad + i] = src[skip + i] }
+        // Entered part-way: a 10 ms fade-in, so it never clicks on.
+        if skip > 0 {
+            let fade = min(Int(0.01 * sr), total - skip)
+            for i in 0..<fade { dst[pad + i] *= Float(i) / Float(fade) }
+        }
+        return out
+    }
+
+    static let maxPad = 3.0
+}
+
+/// Background music, synthesized off the main thread: war music in C# Phrygian at 120 BPM.
+/// Seamless loops of 8 bars (16 s, exactly 705 600 frames at 44.1 kHz), all on one grid so
+/// they always line up. No major chord anywhere: power fifths, a C# pedal, the Phrygian D
+/// (minor second) and the G tritone, and the harmonic minor's B# as a leading tone that never
+/// quite resolves.
+/// Run: `drone` (saturated C# pedal, a bowed fifth breathing, an upper voice moving G# → A →
+/// G → G# under a D, low wind), `heart` (a heartbeat a phone can hear: a low thump with a
+/// clipped "knock"), `strings` (staccato ostinato in sixteenths, 3-3-2 accents, cellos on the
+/// accents, violins climbing over the last two bars), `taiko` (o-daiko and taikos in a 3-3-2
+/// war groove, rolls every four bars; lap B adds shime ghosts and a unison "DUM DUM DUM DUM"),
+/// `march` (military field snare with flams and buzz rolls, an anvil clang every two bars) and
+/// `brass` (saturated low brass stabs on the fifths and a tritone braam at the turnaround).
+/// Boss: `bossChoir` (low "ah" choir in fifths and the tritone, a high "oh" line rubbing a
+/// minor ninth, over a growling pedal), `bossBrass` (the unison war riff in sixteenths, brass in
+/// two octaves, and braams), `bossDrums` (doubled: o-daiko on every beat, two interlocking taiko
+/// players, shime, field snare, anvils on 2 and 4, a gong, ensemble rolls) and `bossFury`
+/// (shrieking minor-second string clusters in a 32nd tremolo, a braam on every bar and a
+/// riser into each lap).
+/// Pure math on plain arrays, so it can run on any thread.
 nonisolated private enum MusicSynth {
-    static let bpm = 140.0
+    static let bpm = 120.0
     static let beat = 60 / bpm
     static let bar = 4 * beat
-    static let chordSeconds = 2 * bar
-    static let loopSeconds = 4 * chordSeconds
+    static let sixteenth = beat / 4
+    static let bars = 8
+    static let loopSeconds = Double(bars) * bar
 
     static func frameCount(_ sampleRate: Double) -> Int { Int((loopSeconds * sampleRate).rounded()) }
 
-    /// MIDI voicings per chord, kept between E3 and B4 so a phone speaker plays them and they
-    /// sit under the effects (hits and chimes live at E5 and up). `bass` is an octave below.
-    private static let chords: [(bass: Int, pad: [Int], arp: [Int])] = [
-        (40, [52, 59, 66, 68], [52, 59, 64, 66, 68, 66, 64, 59]), // Eadd9: E B F# G#
-        (37, [49, 56, 59, 64], [49, 56, 61, 64, 68, 64, 61, 56]), // C#m7: C# G# B E
-        (45, [57, 64, 68, 71], [57, 64, 68, 69, 71, 69, 68, 64]), // Amaj9: A E G# B
-        (47, [59, 64, 66, 71], [59, 66, 71, 73, 76, 73, 71, 66]), // Bsus4: B E F# B (E falls to D# halfway)
-    ]
+    /// Laps in the varied loops (`taiko`, `bossDrums`): two 8-bar laps (32 s) over the one-lap
+    /// loops, so the drums turn differently every other lap. Chunked lap by lap
+    /// (`chunked(_:lap:)`), so every loop keeps the same chunk boundaries and stays in step.
+    static let variedLaps = 2
 
-    private static func hz(_ midi: Double) -> Double { 440 * pow(2, (midi - 69) / 12) }
+    /// The entrance stinger lines up with the engine's boss wave: the wave starts (sudden
+    /// silence, the boss's card), the boss appears `riseBegin` s later and flies down for 3 s,
+    /// and lands on `riserLanding` (`.bossArrived`). The riser climbs over the descent and cuts
+    /// dead on `riserCut`: a 60 ms hole of silence right before the impact.
+    static let riseBegin = 2.2
+    static let riserCut = 5.14
+    static let riserLanding = 5.2
 
-    /// Adds one note into a circular buffer (the tail past the loop end wraps to the start, so
-    /// the loop has no seam). Sines are advanced by complex rotation, no `sin` per sample.
-    private static func addNote(
-        into out: inout [Float], sampleRate: Double, start: Double, hold: Double, release: Double,
-        attack: Double, freq: Double, partials: [(ratio: Double, amp: Double)], detuneCents: [Double],
-        gain: Double, decay: Double = 0
-    ) {
-        let n = out.count
-        let first = Int((start * sampleRate).rounded())
-        let attackN = max(1, Int(attack * sampleRate))
-        let holdN = Int(hold * sampleRate)
-        let total = holdN + Int(release * sampleRate)
-        let releaseK = exp(-1 / (release / 4.6 * sampleRate))
-        let decayK = decay > 0 ? exp(-1 / (decay * sampleRate)) : 1
-        var oscs: [(c: Double, s: Double, dc: Double, ds: Double, amp: Double)] = []
-        for p in partials {
-            for (k, cents) in detuneCents.enumerated() {
-                let w = 2 * Double.pi * freq * p.ratio * pow(2, cents / 1200) / sampleRate
-                guard w < Double.pi * 0.9 else { continue }
-                // Different start phases per detuned twin, so the pair beats softly from the start.
-                let phase = Double(k) * 1.9 + p.ratio * 0.7
-                oscs.append((cos(phase), sin(phase), cos(w), sin(w), p.amp / Double(detuneCents.count)))
-            }
-        }
-        // One oscillator at a time over raw pointers: the same math, and quick even unoptimized.
-        var note = [Double](repeating: 0, count: total)
-        note.withUnsafeMutableBufferPointer { buf in
-            for o in oscs {
-                var c = o.c, s = o.s
-                for i in 0..<total {
-                    buf[i] += s * o.amp
-                    let turned = c * o.dc - s * o.ds
-                    s = s * o.dc + c * o.ds
-                    c = turned
-                }
-            }
-        }
-        var level = 1.0
-        var decayLevel = 1.0
-        out.withUnsafeMutableBufferPointer { dst in
-            for i in 0..<total {
-                // Raised-cosine attack, flat hold, exponential release (−40 dB at `release`).
-                let a = i < attackN ? 0.5 - 0.5 * cos(Double.pi * Double(i) / Double(attackN)) : 1
-                if i >= holdN { level *= releaseK }
-                decayLevel *= decayK
-                dst[(first + i) % n] += Float(note[i] * a * level * decayLevel * gain)
-            }
+    /// Bass root per bar (MIDI, C#2 = 37). Run: C# for four bars, the Phrygian D for two, C#,
+    /// then the G tritone at the turnaround. Boss: C# C# D D C# C#, G, then B# (C) pulling back.
+    static let runRoots = [37, 37, 37, 37, 38, 38, 37, 43]
+    static let bossRoots = [37, 37, 38, 38, 37, 37, 43, 36]
+
+    /// The ostinato's four notes over `root`: the root, the half step above it, a colour note and
+    /// the half step below (C#: D, E, B#; D: Eb, G, C#; G: G#, C#, F#; C: C#, G, B).
+    private static func cell(_ root: Int) -> [Int] {
+        switch root % 12 {
+        case 1: [root, root + 1, root + 3, root - 1]
+        case 2: [root, root + 1, root + 5, root - 1]
+        case 7: [root, root + 1, root + 6, root - 1]
+        default: [root, root + 1, root + 7, root - 1]
         }
     }
+
+    /// The power chord over `root`: root, fifth and octave, or root, tritone and octave on G.
+    private static func power(_ root: Int) -> [Int] {
+        root % 12 == 7 ? [root, root + 6, root + 12] : [root, root + 7, root + 12]
+    }
+
+    /// Sixteenths of the ostinato (indices into `cell`), accented 3-3-2-3-3-2.
+    private static let ostinato = [0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 3, 0]
+    private static let accents: Set<Int> = [0, 3, 6, 8, 11, 14]
+
+    private static func hz(_ midi: Int) -> Double { 440 * pow(2, (Double(midi) - 69) / 12) }
+
+    private static func zeros(_ n: Int) -> [Float] { [Float](repeating: 0, count: n) }
+
+    /// Builds the six run loops and the entrance stingers in parallel (`peaks` in `MusicPart`
+    /// order).
+    static func buildRun(sampleRate sr: Double, peaks: [Float]) async -> ([[Float]], StingerSamples) {
+        async let l0 = drone(sampleRate: sr, peak: peaks[0])
+        async let l1 = heart(sampleRate: sr, peak: peaks[1])
+        async let l2 = strings(sampleRate: sr, peak: peaks[2])
+        async let l3 = taiko(sampleRate: sr, peak: peaks[3])
+        async let l4 = march(sampleRate: sr, peak: peaks[4])
+        async let l5 = brass(sampleRate: sr, peak: peaks[5])
+        async let riser = entranceRiser(sampleRate: sr)
+        async let impact = entranceImpact(sampleRate: sr)
+        async let phase = phaseHit(sampleRate: sr)
+        let loops = await [l0, l1, l2, l3, l4, l5]
+        return (loops, StingerSamples(riser: await riser, impact: await impact, phaseHit: await phase))
+    }
+
+    /// Builds the four boss loops in parallel.
+    static func buildBoss(sampleRate sr: Double, peaks: [Float]) async -> [[Float]] {
+        async let l6 = bossChoir(sampleRate: sr, peak: peaks[6])
+        async let l7 = bossBrass(sampleRate: sr, peak: peaks[7])
+        async let l8 = bossDrums(sampleRate: sr, peak: peaks[8])
+        async let l9 = bossFury(sampleRate: sr, peak: peaks[9])
+        return await [l6, l7, l8, l9]
+    }
+
+    // MARK: DSP
 
     /// Deterministic white noise in −1…1 (an LCG with a fixed seed), so every launch builds
     /// the same loop.
@@ -1889,19 +2079,140 @@ nonisolated private enum MusicSynth {
         }
     }
 
-    /// Adds `length` seconds of `sample(t)` from `start` into the circular buffer.
+    /// Zero-delay-feedback state-variable filter (Simper): stable at any cutoff and cheap to
+    /// sweep. `band` peaks at `q`, `low` at 1.
+    private struct SVF {
+        var ic1 = 0.0, ic2 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0
+        mutating func set(_ cutoff: Double, q: Double, sr: Double) {
+            let g = tan(Double.pi * min(max(cutoff, 10), sr * 0.45) / sr)
+            let k = 1 / q
+            a1 = 1 / (1 + g * (g + k))
+            a2 = g * a1
+            a3 = g * a2
+        }
+        mutating func run(_ v0: Double) -> (low: Double, band: Double) {
+            let v3 = v0 - ic2
+            let v1 = a1 * ic1 + a2 * v3
+            let v2 = ic2 + a2 * ic1 + a3 * v3
+            ic1 = 2 * v1 - ic1
+            ic2 = 2 * v2 - ic2
+            return (v2, v1)
+        }
+    }
+
+    /// Band-limited sawtooth (PolyBLEP): bright like a bow or a brass reed, without aliasing.
+    private struct Saw {
+        var phase: Double
+        mutating func next(_ dt: Double) -> Double {
+            var y = 2 * phase - 1
+            if phase < dt {
+                let t = phase / dt
+                y -= t + t - t * t - 1
+            } else if phase > 1 - dt {
+                let t = (phase - 1) / dt
+                y -= t * t + t + t + 1
+            }
+            phase += dt
+            if phase >= 1 { phase -= 1 }
+            return y
+        }
+    }
+
+    /// Adds `length` seconds of `sample(t)` from `start`. `wrap` = into a circular loop (the
+    /// tail past the end wraps to the start, so the loop has no seam); otherwise it is cut at
+    /// the end of `out` (one-shots, and the long buffers `fold` turns into loops).
     private static func render(
-        into out: inout [Float], sampleRate: Double, start: Double, length: Double, _ sample: (Double) -> Double
+        into out: inout [Float], sampleRate: Double, start: Double, length: Double, wrap: Bool = true,
+        _ sample: (Double) -> Double
     ) {
         let n = out.count
         let first = Int((start * sampleRate).rounded())
-        let total = Int(length * sampleRate)
+        let wanted = Int(length * sampleRate)
+        let total = wrap ? wanted : max(0, min(wanted, n - first))
         out.withUnsafeMutableBufferPointer { dst in
             for i in 0..<total {
-                dst[(first + i) % n] += Float(sample(Double(i) / sampleRate))
+                let v = Float(sample(Double(i) / sampleRate))
+                dst[wrap ? (first + i) % n : first + i] += v
             }
         }
     }
+
+    /// One synth note: detuned PolyBLEP saws through a swept low-pass (`cutoff(t)` read every 32
+    /// samples, resonance `q`), a raised-cosine attack, a hold, then an exponential release
+    /// (−40 dB at `release`). `glide` multiplies the pitch over the note; `drive` > 0 pushes the
+    /// filtered voice into a tanh (odd harmonics a phone speaker can play, level kept);
+    /// `vibrato` is a 5.3 Hz pitch wobble (fraction), for voices.
+    private static func synth(
+        into out: inout [Float], sampleRate sr: Double, start: Double, hold: Double, release: Double,
+        attack: Double, freq: Double, detune: [Double] = [0], glide: Double = 1, gain: Double,
+        q: Double = 0.7071, drive: Double = 0, vibrato: Double = 0, wrap: Bool = true,
+        cutoff: (Double) -> Double
+    ) {
+        let n = out.count
+        let first = Int((start * sr).rounded())
+        let total = Int((hold + release) * sr)
+        let attackN = max(1, Int(attack * sr)), holdN = Int(hold * sr)
+        let releaseK = exp(-1 / (max(0.001, release) / 4.6 * sr))
+        var saws = detune.indices.map { Saw(phase: (0.37 * Double($0) + 0.11).truncatingRemainder(dividingBy: 1)) }
+        let steps = detune.map { freq * pow(2, $0 / 1200) / sr }
+        let glideK = glide == 1 ? 1 : pow(glide, 1 / Double(max(1, total)))
+        let norm = 1 / Double(detune.count).squareRoot()
+        let driveNorm = drive > 0 ? 1 / tanh(drive) : 1
+        let vibratoW = 2 * Double.pi * 5.3 / sr
+        var filter = SVF()
+        var bend = 1.0, level = 1.0, wobble = 1.0
+        out.withUnsafeMutableBufferPointer { dst in
+            for i in 0..<total {
+                let idx = first + i
+                if !wrap && idx >= n { break }
+                if i & 31 == 0 {
+                    filter.set(cutoff(Double(i) / sr), q: q, sr: sr)
+                    if vibrato > 0 { wobble = 1 + vibrato * sin(vibratoW * Double(i) + freq) }
+                }
+                let m = bend * wobble
+                var s = 0.0
+                for k in saws.indices { s += saws[k].next(min(0.45, steps[k] * m)) }
+                bend *= glideK
+                var y = filter.run(s * norm).low
+                if drive > 0 { y = tanh(y * drive) * driveNorm }
+                let a = i < attackN ? 0.5 - 0.5 * cos(Double.pi * Double(i) / Double(attackN)) : 1
+                if i >= holdN { level *= releaseK }
+                dst[wrap ? idx % n : idx] += Float(y * a * level * gain)
+            }
+        }
+    }
+
+    /// Turns a buffer one crossfade longer than the loop into a seamless loop: its first
+    /// `crossfade` frames fade from the continuation past the end into the head (equal power).
+    /// For the continuous layers (pedals, wind) that no note grid can wrap without a seam.
+    private static func fold(_ x: [Float], period n: Int, crossfade xf: Int) -> [Float] {
+        var out = Array(x[0..<n])
+        for i in 0..<min(xf, x.count - n) {
+            let w = Double.pi / 2 * Double(i) / Double(xf)
+            out[i] = Float(Double(x[i]) * sin(w) + Double(x[n + i]) * cos(w))
+        }
+        return out
+    }
+
+    /// Voices through vowel formants (three band-passes, unit peak each, warmed on the loop's
+    /// tail so the loop stays seamless): the synth choir.
+    private static func formants(_ x: [Float], vowel: [(f: Double, q: Double, gain: Double)], sampleRate sr: Double) -> [Float] {
+        var out = zeros(x.count)
+        let warm = min(x.count, Int(0.3 * sr))
+        for v in vowel {
+            var filter = SVF()
+            filter.set(v.f, q: v.q, sr: sr)
+            for i in (x.count - warm)..<x.count { _ = filter.run(Double(x[i])) }
+            let g = v.gain / v.q
+            for i in x.indices { out[i] += Float(filter.run(Double(x[i])).band * g) }
+        }
+        return out
+    }
+
+    private static let vowelAh: [(f: Double, q: Double, gain: Double)] = [(700, 5, 1), (1150, 6, 0.55), (2600, 9, 0.22)]
+    private static let vowelOh: [(f: Double, q: Double, gain: Double)] = [(450, 5, 1), (800, 6, 0.5), (2830, 10, 0.12)]
+    /// A section of five voices, spread ±15 cents.
+    private static let ensemble: [Double] = [-15, -6, 0, 7, 14]
 
     private static func normalize(_ x: inout [Float], peak: Float) {
         let m = x.reduce(0) { max($0, abs($1)) }
@@ -1919,486 +2230,758 @@ nonisolated private enum MusicSynth {
         for i in x.indices { y += a * (x[i] - y); x[i] = y }
     }
 
-    /// Soft clip: `drive` pushes the note into a tanh, then the level is put back where it was,
-    /// so the saturation adds bite (odd harmonics a phone speaker can play) without getting louder.
+    /// Bus saturation: the loop pushed into a tanh at `drive` (level put back to unit peak).
+    /// On the drums it flattens the hits' peaks (less headroom spent on sub the phone cannot
+    /// play) and thickens their knock harmonics, the way trailer drums are mixed.
     private static func saturate(_ x: inout [Float], drive: Float) {
         normalize(&x, peak: 1)
-        for i in x.indices { x[i] = tanh(x[i] * drive) }
+        let k = 1 / tanh(drive)
+        for i in x.indices { x[i] = tanh(x[i] * drive) * k }
     }
 
-    /// Sidechain: the loop dips by `depth` under each kick and recovers in ~`recover` s, so
-    /// the bass breathes around the beat instead of masking it.
-    private static func duck(_ x: inout [Float], kicks: [Double], depth: Double, recover: Double, sampleRate: Double) {
-        let n = x.count
-        var gain = [Float](repeating: 1, count: n)
-        let length = Int(recover * 4 * sampleRate)
-        for k in kicks {
-            let first = Int((k * sampleRate).rounded())
-            for j in 0..<length {
-                let g = Float(1 - depth * exp(-Double(j) / (recover * sampleRate)))
-                let i = (first + j) % n
-                gain[i] = min(gain[i], g)
-            }
-        }
-        for i in x.indices { x[i] *= gain[i] }
+    /// Low shelf (one pole, seamless like `lowPass`): everything under `cutoff` moved by
+    /// `gainDB`. Run after the saturation, so the knock harmonics it made stay and the sub
+    /// (which a phone cannot play) spends less headroom.
+    private static func lowShelf(_ x: inout [Float], cutoff: Double, gainDB: Float, sampleRate: Double) {
+        var low = x
+        lowPass(&low, cutoff: cutoff, sampleRate: sampleRate)
+        let k = pow(10, gainDB / 20) - 1
+        for i in x.indices { x[i] += k * low[i] }
     }
 
-    // MARK: Drum voices
+    /// The sub trim used on every pedal and drum loop.
+    private static let subShelfHz = 110.0
+    private static let subShelfDB: Float = -6
 
-    /// Kick: a sine body diving 160 → 50 Hz, a short "knock" at 190 Hz and its octave (a
-    /// phone speaker plays almost nothing under ~300 Hz, so this is the beat it hears) and a
-    /// 4 ms click.
-    private static func kick(into out: inout [Float], sampleRate sr: Double, at start: Double, gain: Double, seed: UInt32) {
-        var phase = 0.0, lp = 0.0
-        var noise = Noise(seed: seed)
-        render(into: &out, sampleRate: sr, start: start, length: 0.42) { t in
-            phase += 2 * Double.pi * (50 + 110 * exp(-t / 0.035)) / sr
-            let body = sin(phase) * exp(-t / 0.16)
-            let knock = (sin(2 * Double.pi * 190 * t) + 0.4 * sin(2 * Double.pi * 380 * t)) * exp(-t / 0.045)
-            lp += 0.5 * (noise.next() - lp)
-            let click = t < 0.004 ? lp * (1 - t / 0.004) : 0
-            return gain * (0.8 * body + 0.6 * knock + 0.4 * click)
-        }
+    private static func add(_ x: inout [Float], _ y: [Float], gain: Float = 1) {
+        for i in x.indices where i < y.count { x[i] += y[i] * gain }
     }
 
-    /// Snare: bright noise (differentiated, then tamed) with a fast tail over a two-mode drum
-    /// body at `body` Hz.
-    private static func snare(
-        into out: inout [Float], sampleRate sr: Double, at start: Double, gain: Double, seed: UInt32, body: Double = 185
+    // MARK: Percussion voices
+
+    /// A war drum: a membrane at `f` that sags from 1.7× in ~20 ms, three inharmonic overtones
+    /// (the highest, ~3.9×, is the head's "knock"), the stick's crack and a little dark room.
+    /// The skin goes through a hard tanh, which gives a low drum the 2–5× harmonics a phone
+    /// speaker plays (it reproduces almost nothing under ~200 Hz). Tuned to the key: o-daiko G#1
+    /// (52 Hz), taikos C#2 / D2 / E2, shime E4.
+    private static func drum(
+        into out: inout [Float], sampleRate sr: Double, at start: Double, f: Double, gain: Double,
+        decay: Double, stick: Double, seed: UInt32, wrap: Bool = true
     ) {
         var noise = Noise(seed: seed)
-        var previous = 0.0, lp = 0.0
-        render(into: &out, sampleRate: sr, start: start, length: 0.32) { t in
+        var phase = 0.0, previous = 0.0, crack = 0.0, room = 0.0
+        let k1 = exp(-1 / (decay * sr)), k2 = exp(-1 / (decay * 0.4 * sr)), k3 = exp(-1 / (decay * 0.25 * sr))
+        let k4 = exp(-1 / (decay * 0.12 * sr))
+        var e4 = 1.0
+        let kPitch = exp(-1 / (0.018 * sr)), kStick = exp(-1 / (0.007 * sr)), kRoom = exp(-1 / (decay * 0.9 * sr))
+        var e1 = 1.0, e2 = 1.0, e3 = 1.0, ePitch = 1.0, eStick = 1.0, eRoom = 1.0
+        let skinNorm = 1 / tanh(4.0)
+        render(into: &out, sampleRate: sr, start: start, length: decay * 3.5, wrap: wrap) { t in
+            phase += 2 * Double.pi * f * (1 + 0.7 * ePitch) / sr
+            let body = 0.75 * sin(phase) * e1 + 0.32 * sin(1.59 * phase) * e2 + 0.18 * sin(2.14 * phase) * e3
+                + 0.4 * sin(3.9 * phase) * e4
             let white = noise.next()
-            let bright = white - previous
+            crack += 0.3 * (white - previous - crack)
             previous = white
-            lp += 0.45 * (bright - lp)
-            let rattle = lp * exp(-t / 0.075)
-            let shell = (sin(2 * Double.pi * body * t) + 0.5 * sin(2 * Double.pi * body * 1.78 * t)) * exp(-t / 0.05)
-            return gain * min(1, t / 0.001) * (0.9 * rattle + 0.45 * shell)
+            room += 0.02 * (white - room)
+            let skin = tanh(4.0 * body) * skinNorm
+            let v = 0.85 * skin + crack * eStick * stick * 1.4 + room * eRoom * 0.5 * min(1, t / 0.01)
+            e1 *= k1; e2 *= k2; e3 *= k3; e4 *= k4; ePitch *= kPitch; eStick *= kStick; eRoom *= kRoom
+            return gain * min(1, t / 0.0015) * v
         }
     }
 
-    /// Hi-hat: second-difference noise (all sizzle, no body) with a `decay` tail.
-    private static func hat(into out: inout [Float], sampleRate sr: Double, at start: Double, gain: Double, decay: Double, seed: UInt32) {
-        var noise = Noise(seed: seed)
-        var p1 = 0.0, p2 = 0.0
-        render(into: &out, sampleRate: sr, start: start, length: decay * 5) { t in
-            let white = noise.next()
-            let edge = white - 2 * p1 + p2
-            p2 = p1
-            p1 = white
-            return gain * 0.5 * edge * exp(-t / decay) * min(1, t / 0.0005)
-        }
-    }
-
-    /// Crash: a long, washy burst of bright noise.
-    private static func crash(into out: inout [Float], sampleRate sr: Double, at start: Double, gain: Double, seed: UInt32) {
+    /// Military field snare: a tight, bright head (stick crack), the snare wires buzzing longer,
+    /// and a high shell ring.
+    private static func fieldSnare(into out: inout [Float], sampleRate sr: Double, at start: Double, gain: Double, seed: UInt32) {
         var noise = Noise(seed: seed)
         var previous = 0.0, lp = 0.0
-        render(into: &out, sampleRate: sr, start: start, length: 2.2) { t in
+        let kCrack = exp(-1 / (0.018 * sr)), kWire = exp(-1 / (0.1 * sr)), kShell = exp(-1 / (0.025 * sr))
+        var eCrack = 1.0, eWire = 1.0, eShell = 1.0
+        let w1 = 2 * Double.pi * 330 / sr, w2 = 2 * Double.pi * 520 / sr
+        var i = 0.0
+        render(into: &out, sampleRate: sr, start: start, length: 0.3) { t in
             let white = noise.next()
-            let bright = white - previous
+            lp += 0.55 * (white - previous - lp)
             previous = white
-            lp += 0.6 * (bright - lp)
-            return gain * lp * exp(-t / 0.55) * min(1, t / 0.002)
+            let shell = (sin(w1 * i) + 0.6 * sin(w2 * i)) * eShell
+            i += 1
+            let v = 0.9 * lp * eCrack + 0.55 * lp * eWire + 0.4 * shell
+            eCrack *= kCrack; eWire *= kWire; eShell *= kShell
+            return gain * min(1, t / 0.0007) * v
         }
     }
 
-    /// Tom: a sine that sags 25% from `f` with its octave knock, for fills.
-    private static func tom(into out: inout [Float], sampleRate sr: Double, at start: Double, f: Double, gain: Double) {
-        var phase = 0.0
-        render(into: &out, sampleRate: sr, start: start, length: 0.36) { t in
-            phase += 2 * Double.pi * f * (0.75 + 0.25 * exp(-t / 0.06)) / sr
-            return gain * (sin(phase) + 0.35 * sin(2 * phase)) * exp(-t / 0.13)
+    /// Struck metal (anvil, gong): inharmonic modes at `f` × ratio, each with its own decay
+    /// (× `ring`), sines by complex rotation. `bloom` > 0 makes the upper modes swell in
+    /// (a gong); `strike` is the click of the hammer.
+    private static func metal(
+        into out: inout [Float], sampleRate sr: Double, at start: Double, f: Double, gain: Double, ring: Double,
+        modes: [(r: Double, a: Double, d: Double)], bloom: Double = 0, strike: Double = 0.5, seed: UInt32, wrap: Bool = true
+    ) {
+        var noise = Noise(seed: seed)
+        var osc = modes.compactMap { m -> (c: Double, s: Double, dc: Double, ds: Double, a: Double, e: Double, k: Double)? in
+            let w = 2 * Double.pi * f * m.r / sr
+            guard w < Double.pi * 0.9 else { return nil }
+            return (1, 0, cos(w), sin(w), m.a, 1, exp(-1 / (m.d * ring * sr)))
         }
-    }
-
-    // MARK: Run music (E major)
-
-    static func pad(sampleRate: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sampleRate))
-        // Soft, slightly reedy tone: a fundamental with a few weak harmonics, two twins ±5 cents.
-        let tone: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.22), (3, 0.08), (4, 0.035)]
-        for (c, chord) in chords.enumerated() {
-            let t0 = Double(c) * chordSeconds
-            for (k, note) in chord.pad.enumerated() {
-                // Bsus4: the E (4th) leans into D# for the second half of the chord.
-                if c == 3 && note == 64 {
-                    addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.05 * Double(k), hold: chordSeconds / 2,
-                            release: 0.8, attack: 0.8, freq: hz(64), partials: tone, detuneCents: [-5, 5], gain: 0.2)
-                    addNote(into: &out, sampleRate: sampleRate, start: t0 + chordSeconds / 2, hold: chordSeconds / 2,
-                            release: 1.5, attack: 0.5, freq: hz(63), partials: tone, detuneCents: [-5, 5], gain: 0.2)
-                    continue
-                }
-                // A little strum (50 ms per voice) so the chord blooms instead of switching on.
-                addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.05 * Double(k), hold: chordSeconds - 0.05 * Double(k),
-                        release: 1.5, attack: 1.0, freq: hz(Double(note)), partials: tone, detuneCents: [-5, 5], gain: 0.2)
+        let longest = modes.map(\.d).max() ?? 1
+        let kStrike = exp(-1 / (0.002 * sr)), kBloom = bloom > 0 ? exp(-1 / (bloom * sr)) : 0
+        var eStrike = 1.0, eBloom = 1.0
+        render(into: &out, sampleRate: sr, start: start, length: longest * ring * 4, wrap: wrap) { _ in
+            var s = 0.0
+            for k in osc.indices {
+                let swell = k > 0 && bloom > 0 ? 1 - eBloom : 1
+                s += osc[k].s * osc[k].a * osc[k].e * swell
+                let c = osc[k].c * osc[k].dc - osc[k].s * osc[k].ds
+                osc[k].s = osc[k].s * osc[k].dc + osc[k].c * osc[k].ds
+                osc[k].c = c
+                osc[k].e *= osc[k].k
             }
-            // Root an octave under: warm sine with a 2nd harmonic for small speakers.
-            addNote(into: &out, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 1.0, attack: 0.4,
-                    freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.35), (3, 0.1)], detuneCents: [0], gain: 0.26)
-        }
-        lowPass(&out, cutoff: 1800, sampleRate: sampleRate)
-        // Slow swell, one breath every two chords: the bed moves without a beat.
-        for i in out.indices {
-            let t = Double(i) / sampleRate
-            out[i] *= Float(0.85 + 0.15 * cos(2 * Double.pi * t / (2 * chordSeconds)))
-        }
-        normalize(&out, peak: peak)
-        return out
-    }
-
-    static func pulse(sampleRate: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sampleRate))
-        let step = beat / 2
-        let pluck: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.35), (3, 0.15), (5, 0.04)]
-        for (c, chord) in chords.enumerated() {
-            let t0 = Double(c) * chordSeconds
-            for s in 0..<16 {
-                var midi = chord.arp[s % chord.arp.count]
-                if c == 3 && s >= 8 && midi == 76 { midi = 75 }
-                let accent = s % 8 == 0 ? 1.0 : (s % 2 == 0 ? 0.8 : 0.6)
-                addNote(into: &out, sampleRate: sampleRate, start: t0 + Double(s) * step, hold: 0.02, release: 0.26,
-                        attack: 0.003, freq: hz(Double(midi)), partials: pluck, detuneCents: [0], gain: 0.22 * accent, decay: 0.1)
-            }
-        }
-        lowPass(&out, cutoff: 2800, sampleRate: sampleRate)
-        normalize(&out, peak: peak)
-        return out
-    }
-
-    /// Kick times of the run groove: 1 and 3 of every bar, plus a push on the "and" of 3 in
-    /// every second bar, over `laps` laps. The bass ducks under exactly these.
-    private static func runKicks(laps: Int = 1) -> [Double] {
-        (0..<(8 * laps)).flatMap { b -> [Double] in
-            let t0 = Double(b) * bar
-            let eighths: [Double] = b % 2 == 1 ? [0, 4, 5] : [0, 4]
-            return eighths.map { t0 + $0 * beat / 2 }
+            let v = 0.5 * s + strike * noise.next() * eStrike
+            eStrike *= kStrike
+            eBloom *= kBloom
+            return gain * v
         }
     }
 
-    /// Laps in the varied loops (`drums`, `bass`, `bossDrums`): they run two 8-bar laps (27.4 s)
-    /// over the one-lap loops, so the groove turns differently every other lap. Chunked lap by
-    /// lap (`chunked(_:lap:)`), so every loop keeps the same chunk boundaries and stays in step.
-    static let variedLaps = 2
-
-    /// Run drums over two laps. Lap A: kick on 1 and 3, snare on 2 and 4, off-beat hats, a
-    /// crash on the downbeat and a snare roll into the next lap. Lap B turns the groove: ghost
-    /// snares before beat 3 in its 2nd and 4th bars, sixteenth hats with an open hat on the
-    /// "and" of 4 in its second half, and a two-beat snare-and-tom fill instead of the roll.
-    static func drums(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
-        var seed: UInt32 = 0xD100
-        func nextSeed() -> UInt32 { seed &+= 0x9E37; return seed }
-        let eighth = beat / 2, sixteenth = beat / 4
-        for (k, t) in runKicks(laps: variedLaps).enumerated() {
-            let downbeat = (t / bar).rounded() == t / bar
-            kick(into: &out, sampleRate: sr, at: t, gain: downbeat ? 1 : 0.85, seed: nextSeed() &+ UInt32(k))
-        }
-        for lap in 0..<variedLaps {
-            let lapStart = Double(lap) * loopSeconds
-            let turned = lap % 2 == 1
-            for b in 0..<8 {
-                let t0 = lapStart + Double(b) * bar
-                // Snare on 2 and 4 (the last bar's 4 becomes the roll or the fill).
-                snare(into: &out, sampleRate: sr, at: t0 + 2 * eighth, gain: 0.8, seed: nextSeed())
-                if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 6 * eighth, gain: 0.8, seed: nextSeed()) }
-                if turned && b % 2 == 1 && b != 7 {
-                    snare(into: &out, sampleRate: sr, at: t0 + 7 * sixteenth, gain: 0.28, seed: nextSeed())
-                }
-                if turned && b >= 4 {
-                    // Sixteenth hats, the off-beat eighth accented, an open hat on the "and" of 4.
-                    for s in 0..<16 {
-                        if b == 7 && s >= 8 { break }
-                        let open = s == 14 && b != 7
-                        let gain = open ? 0.42 : (s % 4 == 2 ? 0.5 : (s % 2 == 1 ? 0.16 : 0.26))
-                        hat(into: &out, sampleRate: sr, at: t0 + Double(s) * sixteenth, gain: gain,
-                            decay: open ? 0.13 : (s % 4 == 2 ? 0.04 : 0.016), seed: nextSeed())
-                    }
-                } else {
-                    // Hats: open-ish on the off-beat, a ghost on the beat.
-                    for e in 0..<8 {
-                        let off = e % 2 == 1
-                        hat(into: &out, sampleRate: sr, at: t0 + Double(e) * eighth, gain: off ? 0.55 : 0.2,
-                            decay: off ? 0.045 : 0.018, seed: nextSeed())
-                    }
-                }
-            }
-            crash(into: &out, sampleRate: sr, at: lapStart, gain: turned ? 0.42 : 0.5, seed: nextSeed())
-            let lastBar = lapStart + 7 * bar
-            if turned {
-                // Fill over beats 3 and 4: two snares, then toms falling high → floor, and a
-                // flammed snare on the last sixteenth into the crash.
-                let fill: [(s: Int, tom: Double?, gain: Double)] = [
-                    (8, nil, 0.62), (9, nil, 0.34), (10, 220, 0.62), (11, 220, 0.45),
-                    (12, 175, 0.68), (13, 175, 0.5), (14, 140, 0.78),
-                ]
-                for hit in fill {
-                    let at = lastBar + Double(hit.s) * sixteenth
-                    if let f = hit.tom {
-                        tom(into: &out, sampleRate: sr, at: at, f: f, gain: hit.gain)
-                    } else {
-                        snare(into: &out, sampleRate: sr, at: at, gain: hit.gain, seed: nextSeed())
-                    }
-                }
-                snare(into: &out, sampleRate: sr, at: lastBar + 15 * sixteenth - 0.012, gain: 0.35, seed: nextSeed())
-                snare(into: &out, sampleRate: sr, at: lastBar + 15 * sixteenth, gain: 0.9, seed: nextSeed())
-            } else {
-                // Roll into the next lap: four rising snare sixteenths on the last beat.
-                for k in 0..<4 {
-                    snare(into: &out, sampleRate: sr, at: lastBar + 3 * beat + Double(k) * sixteenth,
-                          gain: 0.4 + 0.15 * Double(k), seed: nextSeed())
-                }
-            }
-        }
-        lowPass(&out, cutoff: 12000, sampleRate: sr)
-        normalize(&out, peak: peak)
-        return out
-    }
-
-    /// Run bass over two laps: saw eighths on the chord root, ducked under every kick. Lap A pops
-    /// the octave on the "and" of 2 and of 4; lap B pops on the "and" of 2 and on 4 (a pushed
-    /// feel) and walks into each next chord from a step away (D, G#, A#, D#).
-    static func bass(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
-        let eighth = beat / 2
-        // Saw (1/n partials up to the 12th): its harmonics carry the line on a phone speaker.
-        let saw: [(ratio: Double, amp: Double)] = (1...12).map { (Double($0), 1 / Double($0)) }
-        let approach = [38, 44, 46, 39]
-        for lap in 0..<variedLaps {
-            let turned = lap % 2 == 1
-            for (c, chord) in chords.enumerated() {
-                for e in 0..<16 {
-                    let pop = turned ? (e % 8 == 3 || e % 8 == 6) : (e % 8 == 3 || e % 8 == 7)
-                    var midi = chord.bass + (pop ? 12 : 0)
-                    if turned && e == 15 { midi = approach[c] }
-                    addNote(into: &out, sampleRate: sr,
-                            start: Double(lap) * loopSeconds + Double(c) * chordSeconds + Double(e) * eighth,
-                            hold: eighth * 0.55, release: 0.07, attack: 0.004, freq: hz(Double(midi)),
-                            partials: saw, detuneCents: [-6, 6], gain: pop ? 0.75 : 1, decay: 0.25)
-                }
-            }
-        }
-        lowPass(&out, cutoff: 1100, sampleRate: sr)
-        duck(&out, kicks: runKicks(laps: variedLaps), depth: 0.55, recover: 0.08, sampleRate: sr)
-        normalize(&out, peak: peak)
-        return out
-    }
-
-    // MARK: Boss cue (E minor)
-
-    /// The boss cycle, the parallel minor on the same grid: Em9 → Cmaj7 → Am7 → B7. The bass
-    /// walks E → C → A → B and the B7's D# pulls back to E each lap. `pedal` is the fury
-    /// layer's tremolo note: B4, B4, C5 (rubbing against the B before it), D#5 (leading tone).
-    private static let bossChords: [(bass: Int, pad: [Int], pedal: Int)] = [
-        (40, [52, 55, 59, 66], 71), // Em9: E G B F#
-        (36, [48, 55, 59, 64], 71), // Cmaj7: C G B E
-        (45, [57, 60, 64, 67], 72), // Am7: A C E G
-        (47, [59, 63, 66, 69], 75), // B7: B D# F# A
+    private static let anvilModes: [(r: Double, a: Double, d: Double)] = [
+        (1, 1, 0.6), (2.76, 0.55, 0.32), (5.4, 0.32, 0.18), (8.93, 0.18, 0.1), (13.3, 0.08, 0.06),
+    ]
+    private static let gongModes: [(r: Double, a: Double, d: Double)] = [
+        (1, 1, 2.2), (1.47, 0.6, 1.8), (2.09, 0.5, 1.4), (2.56, 0.35, 1.1), (3.32, 0.25, 0.8), (4.1, 0.15, 0.55),
     ]
 
-    /// Boss bed: darker and quicker to bloom than the run bed (reedier tone, ±7 cent twins,
-    /// filtered lower) and throbbing into every bar's downbeat.
-    static func bossPad(sampleRate: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: frameCount(sampleRate))
-        let tone: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.3), (3, 0.14), (4, 0.05), (5, 0.03)]
-        for (c, chord) in bossChords.enumerated() {
-            let t0 = Double(c) * chordSeconds
-            for (k, note) in chord.pad.enumerated() {
-                addNote(into: &out, sampleRate: sampleRate, start: t0 + 0.03 * Double(k), hold: chordSeconds - 0.03 * Double(k),
-                        release: 1.0, attack: 0.4, freq: hz(Double(note)), partials: tone, detuneCents: [-7, 7], gain: 0.2)
-            }
-            addNote(into: &out, sampleRate: sampleRate, start: t0, hold: chordSeconds, release: 0.7, attack: 0.2,
-                    freq: hz(Double(chord.bass + 12)), partials: [(1, 1), (2, 0.4), (3, 0.15)], detuneCents: [0], gain: 0.3)
-        }
-        lowPass(&out, cutoff: 1400, sampleRate: sampleRate)
-        for i in out.indices {
-            let t = Double(i) / sampleRate
-            out[i] *= Float(0.8 + 0.2 * cos(2 * Double.pi * t / bar))
-        }
-        normalize(&out, peak: peak)
-        return out
-    }
+    /// Pre-rendered hits, round-robin: each drum, snare and metal voice is synthesized once per
+    /// (voice, pitch, variant) and then stamped into the loop. A loop holds hundreds of hits,
+    /// and rendering each one sample by sample made the build take seconds in an unoptimized
+    /// (Debug) build; stamping copies is a plain add. `variants` takes turns by the hit's seed,
+    /// so a roll never repeats the same stroke twice in a row.
+    nonisolated private final class Kit {
+        static let variants: UInt32 = 3
+        let sampleRate: Double
+        private var hits: [String: [Float]] = [:]
 
-    /// Kick times of the boss groove: four on the floor, a sixteenth pickup before the next
-    /// bar, and two more pushes in every second bar (the last bar's pickup gives way to the fill).
-    private static var bossKicks: [Double] {
-        (0..<8).flatMap { b -> [Double] in
-            var sixteenths: [Double] = [0, 4, 8, 12]
-            if b != 7 { sixteenths.append(14) }
-            if b % 2 == 1 { sixteenths += [7, 10] }
-            return sixteenths.map { Double(b) * bar + $0 * beat / 4 }
+        init(sampleRate: Double) { self.sampleRate = sampleRate }
+
+        func hit(_ key: String, length: Double, _ make: (inout [Float]) -> Void) -> [Float] {
+            if let cached = hits[key] { return cached }
+            var buffer = [Float](repeating: 0, count: Int(length * sampleRate) + 1)
+            make(&buffer)
+            hits[key] = buffer
+            return buffer
         }
     }
 
-    /// Boss drive: a palm-muted pluck ostinato on sixteenths on the chord root, accented 3-3-2
-    /// with an octave pop and a fifth (the last bar walks down B → F# → D# into the next
-    /// lap's E), over a growling bass: detuned saw eighths pushed into a soft clip and ducked
-    /// under the kicks.
-    static func bossDrive(sampleRate sr: Double, peak: Float) -> [Float] {
-        let count = frameCount(sr)
-        var pluckLine = [Float](repeating: 0, count: count)
-        let step = beat / 4
-        let pluck: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.45), (3, 0.2), (4, 0.08)]
-        for (c, chord) in bossChords.enumerated() {
-            let t0 = Double(c) * chordSeconds
-            let root = chord.bass + 12
-            for s in 0..<32 {
-                let inGroup = s % 8
-                let accent = inGroup == 0 || inGroup == 3 || inGroup == 6
-                var midi = inGroup == 6 ? root + 12 : root
-                if s % 16 == 14 { midi = root + 7 }
-                if c == 3 && s == 28 { midi = root - 5 }
-                if c == 3 && s == 30 { midi = root - 8 }
-                let gain = 0.2 * (s % 16 == 0 ? 1.0 : (accent ? 0.85 : 0.45))
-                addNote(into: &pluckLine, sampleRate: sr, start: t0 + Double(s) * step, hold: 0.01, release: 0.12,
-                        attack: 0.003, freq: hz(Double(midi)), partials: pluck, detuneCents: [0], gain: gain,
-                        decay: accent ? 0.06 : 0.035)
-            }
-        }
-        lowPass(&pluckLine, cutoff: 2600, sampleRate: sr)
-        var growl = [Float](repeating: 0, count: count)
-        let saw: [(ratio: Double, amp: Double)] = (1...10).map { (Double($0), 1 / Double($0)) }
-        for (c, chord) in bossChords.enumerated() {
-            for e in 0..<16 {
-                let pop = e % 8 == 7
-                addNote(into: &growl, sampleRate: sr, start: Double(c) * chordSeconds + Double(e) * beat / 2,
-                        hold: beat / 2 * 0.7, release: 0.06, attack: 0.004, freq: hz(Double(chord.bass + (pop ? 12 : 0))),
-                        partials: saw, detuneCents: [-10, 10], gain: 1, decay: 0.3)
-            }
-        }
-        saturate(&growl, drive: 3)
-        lowPass(&growl, cutoff: 1500, sampleRate: sr)
-        duck(&growl, kicks: bossKicks, depth: 0.5, recover: 0.07, sampleRate: sr)
-        normalize(&pluckLine, peak: 0.75)
-        normalize(&growl, peak: 1)
-        var out = growl
-        for i in out.indices { out[i] += pluckLine[i] }
-        normalize(&out, peak: peak)
-        return out
-    }
-
-    /// Boss drums over two laps: four on the floor, a heavy backbeat, sixteenth hats and a crash
-    /// every two bars. Lap A falls into the next lap on a tom fill; lap B opens the off-beat hats
-    /// in its last four bars and climbs a snare roll over the whole last bar instead.
-    static func bossDrums(sampleRate sr: Double, peak: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: variedLaps * frameCount(sr))
-        var seed: UInt32 = 0xB055
-        func nextSeed() -> UInt32 { seed &+= 0x9E37; return seed }
-        let sixteenth = beat / 4
-        for lap in 0..<variedLaps {
-            let lapStart = Double(lap) * loopSeconds
-            let turned = lap % 2 == 1
-            for t in bossKicks {
-                let onBeat = (t / beat).rounded() == t / beat
-                kick(into: &out, sampleRate: sr, at: lapStart + t, gain: onBeat ? 1 : 0.75, seed: nextSeed())
-            }
-            for b in 0..<8 {
-                let t0 = lapStart + Double(b) * bar
-                let rolling = turned && b == 7
-                // Heavy backbeat, lower body than the run snare.
-                snare(into: &out, sampleRate: sr, at: t0 + 4 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165)
-                if b != 7 { snare(into: &out, sampleRate: sr, at: t0 + 12 * sixteenth, gain: 0.9, seed: nextSeed(), body: 165) }
-                // Sixteenth hats, accented on the off-beat eighth (opened up in lap B's last bars).
-                let openUp = turned && b >= 4
-                for s in 0..<16 {
-                    if rolling && s >= 8 { break }
-                    let gain = s % 4 == 2 ? (openUp ? 0.42 : 0.5) : (s % 2 == 1 ? 0.2 : 0.3)
-                    hat(into: &out, sampleRate: sr, at: t0 + Double(s) * sixteenth, gain: gain,
-                        decay: s % 4 == 2 ? (openUp ? 0.085 : 0.035) : 0.016, seed: nextSeed())
-                }
-                if b % 2 == 0 { crash(into: &out, sampleRate: sr, at: t0, gain: 0.45, seed: nextSeed()) }
-            }
-            let lastBar = lapStart + 7 * bar
-            if turned {
-                // Snare roll over the last bar's back half: sixteenths swelling, the last two doubled.
-                for k in 0..<8 {
-                    let at = lastBar + Double(8 + k) * sixteenth
-                    snare(into: &out, sampleRate: sr, at: at, gain: 0.32 + 0.085 * Double(k), seed: nextSeed(), body: 165)
-                    if k >= 6 {
-                        snare(into: &out, sampleRate: sr, at: at + sixteenth / 2, gain: 0.3 + 0.1 * Double(k - 6),
-                              seed: nextSeed(), body: 165)
+    /// Adds `hit` × `gain` at `start` (wrapping round a loop, or cut at the end of a one-shot).
+    private static func stamp(_ hit: [Float], into out: inout [Float], at start: Double, gain: Double,
+                              sampleRate sr: Double, wrap: Bool = true) {
+        let n = out.count, first = Int((start * sr).rounded()), g = Float(gain)
+        hit.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                for i in 0..<src.count {
+                    let idx = first + i
+                    if wrap {
+                        dst[idx % n] += src[i] * g
+                    } else if idx < n {
+                        dst[idx] += src[i] * g
+                    } else {
+                        break
                     }
                 }
-            } else {
-                // Tom fill down into the next lap.
-                for (k, f) in [190.0, 160, 135, 110].enumerated() {
-                    tom(into: &out, sampleRate: sr, at: lastBar + Double(12 + k) * sixteenth, f: f, gain: 0.7 + 0.1 * Double(k))
-                }
             }
         }
-        lowPass(&out, cutoff: 12000, sampleRate: sr)
-        normalize(&out, peak: peak)
-        return out
     }
 
-    /// Boss fury (enraged phases only): a bowed tremolo pedal on the sixteenth grid, brass
-    /// "braams" (root, octave and fifth, saturated) on the 3-3-2 of every bar, and a riser
-    /// (noise opening up and a tone gliding an octave up) over the last two bars, cut on the
-    /// downbeat where the drums crash.
-    static func bossFury(sampleRate sr: Double, peak: Float) -> [Float] {
-        let count = frameCount(sr)
-        var pedal = [Float](repeating: 0, count: count)
-        let bow: [(ratio: Double, amp: Double)] = [(1, 1), (2, 0.35), (3, 0.18), (4, 0.06)]
-        for (c, chord) in bossChords.enumerated() {
-            let t0 = Double(c) * chordSeconds
-            addNote(into: &pedal, sampleRate: sr, start: t0, hold: chordSeconds, release: 0.4, attack: 0.12,
-                    freq: hz(Double(chord.pedal)), partials: bow, detuneCents: [-4, 4], gain: 0.2)
-            addNote(into: &pedal, sampleRate: sr, start: t0, hold: chordSeconds, release: 0.4, attack: 0.12,
-                    freq: hz(Double(chord.pedal - 12)), partials: bow, detuneCents: [0], gain: 0.1)
+    private static func anvilHit(_ out: inout [Float], _ kit: Kit, at start: Double, f: Double = 415, gain: Double,
+                                 ring: Double = 1, seed: UInt32, wrap: Bool = true) {
+        let v = seed % Kit.variants
+        let hit = kit.hit("anvil \(f) \(ring) \(v)", length: 0.6 * ring * 4) {
+            metal(into: &$0, sampleRate: kit.sampleRate, at: 0, f: f, gain: 1, ring: ring, modes: anvilModes,
+                  seed: 0xA417 &+ v &* 0x9E37, wrap: false)
         }
-        lowPass(&pedal, cutoff: 2500, sampleRate: sr)
-        // Tremolo: one swell per sixteenth, peaking 20 ms after it (whole cycles per loop).
-        let sixteenth = beat / 4
-        for i in pedal.indices {
+        stamp(hit, into: &out, at: start, gain: gain, sampleRate: kit.sampleRate, wrap: wrap)
+    }
+
+    private static func gong(into out: inout [Float], sampleRate sr: Double, at start: Double, f: Double = 69.3,
+                             gain: Double, seed: UInt32, wrap: Bool = true) {
+        metal(into: &out, sampleRate: sr, at: start, f: f, gain: gain, ring: 1, modes: gongModes, bloom: 0.25,
+              strike: 0.15, seed: seed, wrap: wrap)
+    }
+
+    private static func odaiko(_ out: inout [Float], _ kit: Kit, _ at: Double, _ gain: Double, _ seed: UInt32, wrap: Bool = true) {
+        let v = seed % Kit.variants
+        let hit = kit.hit("odaiko \(v)", length: 0.55 * 3.5) {
+            drum(into: &$0, sampleRate: kit.sampleRate, at: 0, f: 51.9, gain: 1, decay: 0.55, stick: 0.45,
+                 seed: 0x0DA1 &+ v &* 0x9E37, wrap: false)
+        }
+        stamp(hit, into: &out, at: at, gain: gain, sampleRate: kit.sampleRate, wrap: wrap)
+    }
+
+    private static func taikoHit(_ out: inout [Float], _ kit: Kit, _ at: Double, _ gain: Double, _ seed: UInt32,
+                                 f: Double = 69.3, wrap: Bool = true) {
+        let v = seed % Kit.variants
+        let hit = kit.hit("taiko \(f) \(v)", length: 0.3 * 3.5) {
+            drum(into: &$0, sampleRate: kit.sampleRate, at: 0, f: f, gain: 1, decay: 0.3, stick: 0.7,
+                 seed: 0x7A1C &+ v &* 0x9E37, wrap: false)
+        }
+        stamp(hit, into: &out, at: at, gain: gain, sampleRate: kit.sampleRate, wrap: wrap)
+    }
+
+    private static func shime(_ out: inout [Float], _ kit: Kit, _ at: Double, _ gain: Double, _ seed: UInt32) {
+        let v = seed % Kit.variants
+        let hit = kit.hit("shime \(v)", length: 0.045 * 3.5) {
+            drum(into: &$0, sampleRate: kit.sampleRate, at: 0, f: 329.6, gain: 1, decay: 0.045, stick: 1,
+                 seed: 0x5111 &+ v &* 0x9E37, wrap: false)
+        }
+        stamp(hit, into: &out, at: at, gain: gain, sampleRate: kit.sampleRate)
+    }
+
+    private static func snare(_ out: inout [Float], _ kit: Kit, at start: Double, gain: Double, seed: UInt32) {
+        let v = seed % Kit.variants
+        let hit = kit.hit("snare \(v)", length: 0.3) {
+            fieldSnare(into: &$0, sampleRate: kit.sampleRate, at: 0, gain: 1, seed: 0x5A2E &+ v &* 0x9E37)
+        }
+        stamp(hit, into: &out, at: start, gain: gain, sampleRate: kit.sampleRate)
+    }
+
+    /// Heartbeat thump: a low sine that sags in 25 ms, and the same body clipped hard and
+    /// filtered to ~450 Hz (the "knock" that carries it on a phone).
+    private static func thump(into out: inout [Float], sampleRate sr: Double, at start: Double, f: Double, gain: Double) {
+        var phase = 0.0, knock = 0.0
+        let kBody = exp(-1 / (0.11 * sr)), kPitch = exp(-1 / (0.025 * sr))
+        var eBody = 1.0, ePitch = 1.0
+        render(into: &out, sampleRate: sr, start: start, length: 0.45) { t in
+            phase += 2 * Double.pi * f * (1 + 0.9 * ePitch) / sr
+            let body = sin(phase) * eBody * min(1, t / 0.004)
+            knock += 0.062 * (tanh(5 * body) - knock)
+            eBody *= kBody
+            ePitch *= kPitch
+            return gain * (0.45 * body + 0.9 * knock)
+        }
+    }
+
+    // MARK: Brass
+
+    /// Low brass stab on `notes`: saturated saws whose filter blats open in 35 ms and settles.
+    private static func stab(_ out: inout [Float], _ sr: Double, at: Double, notes: [Int], length: Double, gain: Double,
+                             bite: Double = 2300, wrap: Bool = true) {
+        for (k, midi) in notes.enumerated() {
+            synth(into: &out, sampleRate: sr, start: at, hold: length, release: 0.12, attack: 0.012, freq: hz(midi),
+                  detune: [-10, 0, 10], gain: gain * (k == 0 ? 1 : 0.7), q: 1.5, drive: 2.2, wrap: wrap) { t in
+                300 + bite * (t < 0.035 ? t / 0.035 : exp(-(t - 0.035) / 0.22))
+            }
+        }
+    }
+
+    /// Braam: the brass swelling open over most of `length`, pushed hard into the clip.
+    private static func braam(_ out: inout [Float], _ sr: Double, at: Double, notes: [Int], length: Double, gain: Double,
+                              attack: Double = 0.22, wrap: Bool = true) {
+        for (k, midi) in notes.enumerated() {
+            synth(into: &out, sampleRate: sr, start: at, hold: length, release: 0.15, attack: attack, freq: hz(midi),
+                  detune: [-12, 0, 12], gain: gain * (k == 0 ? 1 : 0.7), q: 1.3, drive: 3, wrap: wrap) { t in
+                250 + 1700 * min(1, t / (length * 0.8))
+            }
+        }
+    }
+
+    // MARK: Run music
+
+    static func drone(sampleRate sr: Double, peak: Float) -> [Float] {
+        let n = frameCount(sr), xf = Int(sr)
+        var long = zeros(n + xf)
+        let span = loopSeconds + 1
+        // Pedal C#2: a saw closed down to its first harmonics and pushed into a tanh, so a phone
+        // hears its 3rd and 5th harmonics growl even where the 69 Hz fundamental is lost.
+        synth(into: &long, sampleRate: sr, start: 0, hold: span, release: 0.01, attack: 0.01, freq: hz(37),
+              detune: [-4, 4], gain: 0.55, q: 0.9, drive: 2.2, wrap: false) { t in
+            300 + 90 * sin(2 * Double.pi * t / (loopSeconds / 2))
+        }
+        // The bowed fifth (G#2), breathing open and closed twice a loop.
+        synth(into: &long, sampleRate: sr, start: 0, hold: span, release: 0.01, attack: 0.01, freq: hz(44),
+              detune: [-9, 0, 9], gain: 0.45, q: 0.8, wrap: false) { t in
+            520 + 300 * sin(2 * Double.pi * t / (loopSeconds / 2))
+        }
+        // Wind: low noise through a band-pass wandering 250–650 Hz, in four breaths a loop.
+        var noise = Noise(seed: 0x51D3)
+        var wind = SVF()
+        for i in long.indices {
             let t = Double(i) / sr
-            let swell = 0.5 + 0.5 * cos(2 * Double.pi * (t - 0.02) / sixteenth)
-            pedal[i] *= Float(0.25 + 0.75 * swell * swell)
+            if i & 31 == 0 { wind.set(450 + 200 * sin(2 * Double.pi * t / (loopSeconds / 2) + 1), q: 1.4, sr: sr) }
+            let breath = 0.6 + 0.4 * sin(2 * Double.pi * t / (loopSeconds / 4))
+            long[i] += Float(wind.run(noise.next()).band * 0.12 * breath)
         }
+        var out = fold(long, period: n, crossfade: xf)
+        // Upper voice, two bars a note: G#3, A3, G3 (the tritone), then G#3 under a D4 that rubs
+        // a minor ninth on the C#. Slow bows that overlap, so the line never rests.
+        let line: [[Int]] = [[56], [57], [55], [56, 62]]
+        for (k, notes) in line.enumerated() {
+            for midi in notes {
+                synth(into: &out, sampleRate: sr, start: Double(k) * 2 * bar, hold: 2 * bar, release: 1.6, attack: 1.1,
+                      freq: hz(midi), detune: [-6, 6], gain: midi == 62 ? 0.18 : 0.3, q: 1.1) { t in 900 + 500 * min(1, t / 3) }
+            }
+        }
+        lowPass(&out, cutoff: 2500, sampleRate: sr)
+        lowShelf(&out, cutoff: subShelfHz, gainDB: subShelfDB, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
 
-        var braams = [Float](repeating: 0, count: count)
-        let brass: [(ratio: Double, amp: Double)] = (1...10).map { (Double($0), 1 / Double($0)) }
-        for (c, chord) in bossChords.enumerated() {
-            for barInChord in 0..<2 {
-                let t0 = Double(c) * chordSeconds + Double(barInChord) * bar
-                for (e, length) in [(0, 3), (3, 3), (6, 2)] {
-                    let first = e == 0
-                    for (k, midi) in [chord.bass, chord.bass + 12, chord.bass + 19].enumerated() {
-                        addNote(into: &braams, sampleRate: sr, start: t0 + Double(e) * beat / 2,
-                                hold: Double(length) * beat / 2 * 0.6, release: 0.12, attack: 0.012,
-                                freq: hz(Double(midi)), partials: brass, detuneCents: [-8, 8],
-                                gain: (first ? 1 : 0.8) * (k == 0 ? 1 : 0.7), decay: 0.35)
+    /// A heartbeat on every second beat (60 a minute): lub, then a softer dub 0.19 s later.
+    static func heart(sampleRate sr: Double, peak: Float) -> [Float] {
+        var out = zeros(frameCount(sr))
+        for k in 0..<(bars * 2) {
+            let t = Double(k) * 2 * beat
+            thump(into: &out, sampleRate: sr, at: t, f: 52, gain: 1)
+            thump(into: &out, sampleRate: sr, at: t + 0.19, f: 47, gain: 0.6)
+        }
+        saturate(&out, drive: 2)
+        lowShelf(&out, cutoff: subShelfHz, gainDB: subShelfDB, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Staccato strings in sixteenths over each bar's root (C#3 register), accented 3-3-2; odd
+    /// bars swap in the fifth and the tritone. Cellos double the accents an octave down, and the
+    /// violins climb C#4 → B4 over the last two bars.
+    static func strings(sampleRate sr: Double, peak: Float) -> [Float] {
+        var out = zeros(frameCount(sr))
+        for b in 0..<bars {
+            let notes = cell(runRoots[b] + 12)
+            let t0 = Double(b) * bar
+            for s in 0..<16 {
+                var midi = notes[ostinato[s]]
+                if b % 2 == 1 && s == 6 { midi = notes[0] + 7 }
+                if b % 2 == 1 && s == 14 { midi = notes[0] + 6 }
+                let accent = accents.contains(s)
+                let v = s == 0 ? 1.0 : (accent ? 0.85 : 0.5)
+                let bite = accent ? 2600.0 : 1500
+                synth(into: &out, sampleRate: sr, start: t0 + Double(s) * sixteenth, hold: sixteenth * 0.5, release: 0.06,
+                      attack: 0.004, freq: hz(midi), detune: [-8, 0, 8], gain: 0.3 * v, q: 0.9) { t in
+                    700 + bite * exp(-t / 0.035)
+                }
+                if accent {
+                    synth(into: &out, sampleRate: sr, start: t0 + Double(s) * sixteenth, hold: sixteenth * 0.6, release: 0.08,
+                          attack: 0.005, freq: hz(midi - 12), detune: [-6, 6], gain: 0.24 * v, q: 0.8) { t in
+                        500 + 1200 * exp(-t / 0.04)
                     }
                 }
             }
         }
-        saturate(&braams, drive: 2.5)
-        lowPass(&braams, cutoff: 1700, sampleRate: sr)
-
-        var riser = [Float](repeating: 0, count: count)
-        let riseStart = loopSeconds - chordSeconds
-        var noise = Noise(seed: 0x815E)
-        var previous = 0.0, lp = 0.0, phase = 0.0
-        render(into: &riser, sampleRate: sr, start: riseStart, length: chordSeconds) { t in
-            let x = t / chordSeconds
-            let white = noise.next()
-            let bright = white - previous
-            previous = white
-            // The filter opens from ~300 Hz to ~6 kHz as it climbs.
-            let cutoff = 300 * pow(20, x)
-            lp += (1 - exp(-2 * Double.pi * cutoff / sr)) * (bright - lp)
-            phase += 2 * Double.pi * hz(59 + 12 * x * x) / sr
-            let level = x * x * min(1, (chordSeconds - t) / 0.004)
-            return level * (lp * 2.5 + 0.35 * sin(phase))
+        for (k, midi) in [61, 62, 64, 66, 67, 68, 69, 71].enumerated() {
+            for e in 0..<2 {
+                synth(into: &out, sampleRate: sr, start: 6 * bar + Double(k) * beat + Double(e) * beat / 2, hold: beat / 2 * 0.55,
+                      release: 0.08, attack: 0.006, freq: hz(midi), detune: [-7, 7], gain: 0.16 + 0.02 * Double(k), q: 0.9) { t in
+                    1400 + 1800 * exp(-t / 0.04)
+                }
+            }
         }
-
-        normalize(&pedal, peak: 0.6)
-        normalize(&braams, peak: 1)
-        normalize(&riser, peak: 0.55)
-        var out = pedal
-        for i in out.indices { out[i] += braams[i] + riser[i] }
+        lowPass(&out, cutoff: 4500, sampleRate: sr)
         normalize(&out, peak: peak)
+        return out
+    }
+
+    /// War drums over two laps: o-daiko on 1 and 3, taikos on the 3-3-2, a rising roll at the end
+    /// of every four bars. Lap B adds shime ghosts in its second half and ends on a unison
+    /// "DUM DUM DUM DUM" with a pickup instead of the roll.
+    static func taiko(sampleRate sr: Double, peak: Float) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(variedLaps * frameCount(sr))
+        var seed: UInt32 = 0x7A1C
+        func next() -> UInt32 { seed &+= 0x9E37; return seed }
+        let groove: [(s: Int, big: Bool, gain: Double)] = [(0, true, 1), (3, false, 0.6), (6, false, 0.7),
+                                                            (8, true, 0.85), (11, false, 0.6), (14, false, 0.75)]
+        for lap in 0..<variedLaps {
+            let turned = lap == 1
+            for b in 0..<bars {
+                let t0 = Double(lap) * loopSeconds + Double(b) * bar
+                if turned && b == 7 {
+                    for s in [0, 4, 8, 12] {
+                        odaiko(&out, kit, t0 + Double(s) * sixteenth, 1, next())
+                        taikoHit(&out, kit, t0 + Double(s) * sixteenth + 0.004, 0.7, next())
+                    }
+                    taikoHit(&out, kit, t0 + 14 * sixteenth, 0.55, next())
+                    taikoHit(&out, kit, t0 + 15 * sixteenth, 0.75, next(), f: 73.4)
+                    continue
+                }
+                let roll = b == 3 || b == 7
+                for hit in groove where !(roll && hit.s >= 12) {
+                    let at = t0 + Double(hit.s) * sixteenth
+                    if hit.big { odaiko(&out, kit, at, hit.gain, next()) } else { taikoHit(&out, kit, at, hit.gain, next()) }
+                }
+                if roll {
+                    for (k, s) in (12...15).enumerated() {
+                        taikoHit(&out, kit, t0 + Double(s) * sixteenth, 0.45 + 0.15 * Double(k), next(), f: k % 2 == 0 ? 69.3 : 73.4)
+                    }
+                }
+                if turned && b >= 4 {
+                    for s in 0..<16 { shime(&out, kit, t0 + Double(s) * sixteenth, s % 4 == 2 ? 0.22 : 0.1, next()) }
+                }
+            }
+        }
+        saturate(&out, drive: 2.5)
+        lowShelf(&out, cutoff: subShelfHz, gainDB: subShelfDB, sampleRate: sr)
+        lowPass(&out, cutoff: 9000, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Field snare ostinato: sixteenth taps, flammed accents on 2 and 4, a buzz roll into every
+    /// second bar, and an anvil clang on the "and" of 3 in those bars.
+    static func march(sampleRate sr: Double, peak: Float) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(frameCount(sr))
+        var seed: UInt32 = 0x3A2C
+        func next() -> UInt32 { seed &+= 0x9E37; return seed }
+        for b in 0..<bars {
+            let t0 = Double(b) * bar
+            let rolls = b % 2 == 1
+            for s in 0..<16 {
+                if rolls && s >= 13 { break }
+                let t = t0 + Double(s) * sixteenth
+                let accent = s == 4 || s == 12
+                let gain = accent ? 0.9 : (s % 4 == 0 ? 0.42 : (s % 2 == 0 ? 0.3 : 0.18))
+                if accent { snare(&out, kit, at: t - 0.024, gain: 0.28, seed: next()) }
+                snare(&out, kit, at: t, gain: gain, seed: next())
+            }
+            if rolls {
+                for k in 0..<6 {
+                    snare(&out, kit, at: t0 + 13 * sixteenth + Double(k) * sixteenth / 2,
+                               gain: 0.3 + 0.1 * Double(k), seed: next())
+                }
+                anvilHit(&out, kit, at: t0 + 10 * sixteenth, gain: 0.55, seed: next())
+            }
+        }
+        lowPass(&out, cutoff: 7000, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Low brass: a stab on each bar's power chord (C#2 register), the 3-3-2 stabs in bar 4, a
+    /// pushed stab in odd bars, and a tritone braam (G2 C#3 G3) over the turnaround.
+    static func brass(sampleRate sr: Double, peak: Float) -> [Float] {
+        var out = zeros(frameCount(sr))
+        for b in 0..<bars {
+            let t0 = Double(b) * bar, root = runRoots[b]
+            switch b {
+            case 7:
+                braam(&out, sr, at: t0, notes: [43, 49, 55], length: 1.75, gain: 0.9)
+            case 3:
+                for s in [0, 3, 6] { stab(&out, sr, at: t0 + Double(s) * sixteenth, notes: power(root), length: 0.16, gain: 0.85) }
+                stab(&out, sr, at: t0 + 8 * sixteenth, notes: power(root), length: 0.5, gain: 1)
+            default:
+                stab(&out, sr, at: t0, notes: power(root), length: 0.42, gain: 1)
+                if b % 2 == 1 { stab(&out, sr, at: t0 + 10 * sixteenth, notes: power(root), length: 0.18, gain: 0.7) }
+            }
+        }
+        lowPass(&out, cutoff: 3000, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    // MARK: Boss cue
+
+    /// Bars grouped into runs of the same root: (first bar, length in bars, root).
+    private static func segments(_ roots: [Int]) -> [(bar: Int, length: Int, root: Int)] {
+        var out: [(bar: Int, length: Int, root: Int)] = []
+        for (b, r) in roots.enumerated() {
+            if let last = out.last, last.root == r { out[out.count - 1].length += 1 } else { out.append((b, 1, r)) }
+        }
+        return out
+    }
+
+    /// The choir: low voices on "ah" in fifths (the tritone on G), a high "oh" line (C#4, D4,
+    /// C#4, then G#4 over G and B4 over B#), over a growling C# pedal.
+    static func bossChoir(sampleRate sr: Double, peak: Float) -> [Float] {
+        let n = frameCount(sr)
+        var low = zeros(n), high = zeros(n)
+        for seg in segments(bossRoots) {
+            for (k, midi) in power(seg.root + 12).enumerated() {
+                synth(into: &low, sampleRate: sr, start: Double(seg.bar) * bar, hold: Double(seg.length) * bar, release: 0.5,
+                      attack: 0.18, freq: hz(midi), detune: ensemble, gain: k == 0 ? 1 : 0.75, vibrato: 0.0045) { _ in 4200 }
+            }
+        }
+        for (b, length, midi) in [(0, 2, 61), (2, 2, 62), (4, 2, 61), (6, 1, 68), (7, 1, 71)] {
+            synth(into: &high, sampleRate: sr, start: Double(b) * bar, hold: Double(length) * bar, release: 0.6, attack: 0.35,
+                  freq: hz(midi), detune: [-9, 0, 8], gain: 1, vibrato: 0.006) { _ in 4500 }
+        }
+        var out = formants(low, vowel: vowelAh, sampleRate: sr)
+        var top = formants(high, vowel: vowelOh, sampleRate: sr)
+        normalize(&out, peak: 1)
+        normalize(&top, peak: 0.6)
+        add(&out, top)
+        let xf = Int(sr)
+        var long = zeros(n + xf)
+        synth(into: &long, sampleRate: sr, start: 0, hold: loopSeconds + 1, release: 0.01, attack: 0.01, freq: hz(37),
+              detune: [-5, 5], gain: 1, q: 0.9, drive: 2.5, wrap: false) { t in
+            260 + 80 * sin(2 * Double.pi * t / (loopSeconds / 4))
+        }
+        var pedal = fold(long, period: n, crossfade: xf)
+        normalize(&pedal, peak: 0.7)
+        add(&out, pedal)
+        lowPass(&out, cutoff: 3800, sampleRate: sr)
+        lowShelf(&out, cutoff: subShelfHz, gainDB: subShelfDB, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// The war riff in unison: brass in two octaves (C#2 and C#3) on sixteenths over each
+    /// bar's cell, accented 3-3-2, the last beat climbing B# C# D B# back into the loop, with
+    /// braams on bars 1 and 5 and a tritone braam on bar 7.
+    static func bossBrass(sampleRate sr: Double, peak: Float) -> [Float] {
+        var out = zeros(frameCount(sr))
+        let riff = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 2, 1]
+        for b in 0..<bars {
+            let notes = cell(bossRoots[b])
+            let t0 = Double(b) * bar
+            for s in 0..<16 {
+                var midi = notes[riff[s]]
+                if b == 7 && s >= 12 { midi = [36, 37, 38, 36][s - 12] }
+                let accent = accents.contains(s)
+                let v = s == 0 ? 1.0 : (accent ? 0.85 : 0.55)
+                let bite = accent ? 2400.0 : 1500
+                for (octave, og) in [(0, 1.0), (12, 0.7)] {
+                    synth(into: &out, sampleRate: sr, start: t0 + Double(s) * sixteenth, hold: sixteenth * 0.55, release: 0.05,
+                          attack: 0.005, freq: hz(midi + octave), detune: [-9, 9], gain: 0.3 * v * og, q: 1.4, drive: 2) { t in
+                        280 + bite * exp(-t / 0.05)
+                    }
+                }
+            }
+        }
+        for (b, notes) in [(0, [37, 44, 49]), (4, [37, 44, 49]), (6, [43, 49, 55])] {
+            braam(&out, sr, at: Double(b) * bar, notes: notes, length: 1.5, gain: 0.55)
+        }
+        lowPass(&out, cutoff: 3200, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Doubled war drums over two laps: o-daiko on every beat, two taiko players interlocking,
+    /// shime ghosts, the field snare, anvils on 2 and 4, a gong once a lap. Lap A ends on an
+    /// ensemble roll in 32nds; lap B on a unison "DON . DON . DON DON DON DON" over a snare roll.
+    static func bossDrums(sampleRate sr: Double, peak: Float) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(variedLaps * frameCount(sr))
+        var seed: UInt32 = 0xB0D5
+        func next() -> UInt32 { seed &+= 0x9E37; return seed }
+        for lap in 0..<variedLaps {
+            let turned = lap == 1
+            for b in 0..<bars {
+                let t0 = Double(lap) * loopSeconds + Double(b) * bar
+                func at(_ s: Int) -> Double { t0 + Double(s) * sixteenth }
+                let finale = b == 7
+                if finale && turned {
+                    for s in [0, 4, 8, 10, 12, 14] {
+                        odaiko(&out, kit, at(s), 1, next())
+                        taikoHit(&out, kit, at(s) + 0.005, 0.7, next())
+                    }
+                    for s in 0..<16 { snare(&out, kit, at: at(s), gain: 0.2 + 0.04 * Double(s), seed: next()) }
+                    continue
+                }
+                let end = finale ? 8 : 16
+                for (k, s) in [0, 4, 8, 12].enumerated() where s < end { odaiko(&out, kit, at(s), k % 2 == 0 ? 1 : 0.7, next()) }
+                for s in [0, 3, 6, 8, 11, 14] where s < end { taikoHit(&out, kit, at(s), 0.7, next()) }
+                for s in [2, 7, 10, 15] where s < end { taikoHit(&out, kit, at(s) + 0.006, 0.42, next(), f: 82.4) }
+                for s in 0..<end { shime(&out, kit, at(s), s % 4 == 2 ? 0.25 : 0.1, next()) }
+                for s in 0..<end {
+                    let accent = s == 4 || s == 12
+                    snare(&out, kit, at: at(s), gain: accent ? 0.8 : (s % 2 == 0 ? 0.24 : 0.14), seed: next())
+                }
+                anvilHit(&out, kit, at: at(4), gain: 0.45, ring: 0.8, seed: next())
+                if !finale { anvilHit(&out, kit, at: at(12), f: 370, gain: 0.4, ring: 0.8, seed: next()) }
+                if finale {
+                    for k in 0..<16 {
+                        let t = at(8) + Double(k) * sixteenth / 2
+                        taikoHit(&out, kit, t, 0.3 + 0.045 * Double(k), next(), f: k % 2 == 0 ? 69.3 : 82.4)
+                        snare(&out, kit, at: t, gain: 0.2 + 0.04 * Double(k), seed: next())
+                    }
+                }
+            }
+            gong(into: &out, sampleRate: sr, at: Double(lap) * loopSeconds + Double(turned ? 4 : 0) * bar, gain: 0.55, seed: next())
+        }
+        saturate(&out, drive: 2.5)
+        lowShelf(&out, cutoff: subShelfHz, gainDB: subShelfDB, sampleRate: sr)
+        lowPass(&out, cutoff: 9000, sampleRate: sr)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    /// Fury (phases 2 and 3): strings shrieking in minor-second clusters (C#5+D5, then D5+Eb5,
+    /// then G5+G#5) in a 32nd tremolo, a braam on every bar, and a riser over the last two bars
+    /// (noise opening, strings gliding two octaves up, a taiko roll speeding up), cut dead on
+    /// the downbeat.
+    static func bossFury(sampleRate sr: Double, peak: Float) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        let n = frameCount(sr)
+        var shriek = zeros(n)
+        for (b, length, notes) in [(0, 4, [73, 74]), (4, 2, [74, 75]), (6, 2, [79, 80])] {
+            for midi in notes {
+                synth(into: &shriek, sampleRate: sr, start: Double(b) * bar, hold: Double(length) * bar, release: 0.3,
+                      attack: 0.08, freq: hz(midi), detune: [-7, 7], gain: 0.5, q: 0.8) { _ in 3600 }
+            }
+        }
+        // 32nd tremolo: 16 swells a second (whole cycles per loop).
+        for i in shriek.indices {
+            let swell = 0.5 + 0.5 * cos(2 * Double.pi * 16 * Double(i) / sr)
+            shriek[i] *= Float(0.3 + 0.7 * swell * swell)
+        }
+        var braams = zeros(n)
+        for b in 0..<bars {
+            braam(&braams, sr, at: Double(b) * bar, notes: power(bossRoots[b]), length: 0.75, gain: 1, attack: 0.05)
+        }
+        lowPass(&braams, cutoff: 2000, sampleRate: sr)
+
+        var riser = zeros(n)
+        let riseStart = loopSeconds - 2 * bar, riseLength = 2 * bar
+        var noise = Noise(seed: 0x815E)
+        var sweep = SVF()
+        var i = 0
+        render(into: &riser, sampleRate: sr, start: riseStart, length: riseLength) { t in
+            let x = t / riseLength
+            if i & 31 == 0 { sweep.set(300 * pow(20, x), q: 0.9, sr: sr) }
+            i += 1
+            return sweep.run(noise.next()).low * x * x * min(1, (riseLength - t) / 0.004) * 1.4
+        }
+        for midi in [61, 62] {
+            synth(into: &riser, sampleRate: sr, start: riseStart, hold: riseLength - 0.01, release: 0.008, attack: riseLength * 0.9,
+                  freq: hz(midi), detune: [-8, 8], glide: 4, gain: 0.25, q: 0.9) { t in 800 + 2500 * t / riseLength }
+        }
+        var roll = zeros(n)
+        var t = riseStart + 0.1, gap = 0.25, k: UInt32 = 0
+        while t < loopSeconds - 0.06 {
+            let x = (t - riseStart) / riseLength
+            taikoHit(&roll, kit, t, 0.25 + 0.65 * x, 0xF0 &+ k, f: k % 2 == 0 ? 69.3 : 73.4)
+            t += gap
+            gap = max(0.05, gap * 0.9)
+            k += 1
+        }
+        // The riser and its roll stop dead on the downbeat, where the next lap's braam lands.
+        let cut = n - Int(0.004 * sr)
+        for j in cut..<n { roll[j] *= Float(n - j) / Float(n - cut) }
+        for j in 0..<Int(0.35 * sr) { roll[j] = 0 }
+        normalize(&shriek, peak: 0.5)
+        normalize(&braams, peak: 1)
+        normalize(&riser, peak: 0.45)
+        normalize(&roll, peak: 0.5)
+        var out = shriek
+        add(&out, braams)
+        add(&out, riser)
+        add(&out, roll)
+        normalize(&out, peak: peak)
+        return out
+    }
+
+    // MARK: Boss entrance
+
+    /// The entrance stinger. While the boss's card is up: silence, then a heartbeat in the dark
+    /// under a thin, high C#6–D6 minor second. Over the boss's descent (`riseBegin` →
+    /// `riserCut`): noise opening up, a C# D G string cluster gliding two octaves up, low brass
+    /// swelling on C# and G#, and a taiko roll speeding up, all cut dead 60 ms before it lands.
+    static func entranceRiser(sampleRate sr: Double) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(Int((riserLanding + 0.05) * sr))
+        for t in [0.5, 1.5] {
+            thump(into: &out, sampleRate: sr, at: t, f: 50, gain: 0.8)
+            thump(into: &out, sampleRate: sr, at: t + 0.19, f: 46, gain: 0.5)
+        }
+        for midi in [85, 86] {
+            synth(into: &out, sampleRate: sr, start: 0.4, hold: riserCut - 0.4, release: 0.01, attack: 1.6, freq: hz(midi),
+                  detune: [-5, 5], gain: 0.08, q: 0.8, wrap: false) { _ in 6000 }
+        }
+        let begin = riseBegin, span = riserCut - begin
+        var noise = Noise(seed: 0xE17E)
+        var sweep = SVF()
+        var i = 0
+        render(into: &out, sampleRate: sr, start: begin, length: span, wrap: false) { t in
+            let x = t / span
+            if i & 31 == 0 { sweep.set(150 * pow(40, x), q: 0.9, sr: sr) }
+            i += 1
+            return sweep.run(noise.next()).low * pow(x, 2.2) * 0.9
+        }
+        for midi in [49, 50, 55] {
+            synth(into: &out, sampleRate: sr, start: begin, hold: span, release: 0.01, attack: span * 0.85, freq: hz(midi),
+                  detune: [-8, 8], glide: 4, gain: 0.3, q: 0.9, wrap: false) { t in 600 + 3000 * t / span }
+        }
+        let swell = span - 0.4
+        for midi in [37, 44] {
+            synth(into: &out, sampleRate: sr, start: begin + 0.4, hold: swell, release: 0.01, attack: swell, freq: hz(midi),
+                  detune: [-12, 0, 12], gain: 0.5, q: 1.2, drive: 3, wrap: false) { t in 200 + 1800 * t / swell }
+        }
+        let rollFrom = begin + 0.15
+        var t = rollFrom, gap = 0.34, k: UInt32 = 0
+        while t < riserCut - 0.03 {
+            let x = (t - rollFrom) / (riserCut - rollFrom)
+            taikoHit(&out, kit, t, 0.25 + 0.75 * x, k, f: k % 2 == 0 ? 69.3 : 73.4, wrap: false)
+            t += gap
+            gap = max(0.045, gap * 0.88)
+            k += 1
+        }
+        let cut = Int(riserCut * sr), fade = Int(0.006 * sr)
+        for j in cut..<out.count { out[j] *= j < cut + fade ? Float(cut + fade - j) / Float(fade) : 0 }
+        normalize(&out, peak: 0.5)
+        return out
+    }
+
+    /// The boss landing: a sub drop (70 → 30 Hz, saturated), three o-daikos at once, an anvil
+    /// and a gong, a unison braam on C#1 C#2 G#2 C#3, a choir "HA!" in fifths, a crack of bright
+    /// noise and a dark room ringing out.
+    static func entranceImpact(sampleRate sr: Double) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(Int(3.5 * sr))
+        var phase = 0.0
+        render(into: &out, sampleRate: sr, start: 0, length: 3, wrap: false) { t in
+            phase += 2 * Double.pi * (30 + 40 * exp(-t / 0.25)) / sr
+            return tanh(2.5 * sin(phase) * exp(-t / 0.9)) / tanh(2.5) * 0.9 * min(1, t / 0.002)
+        }
+        for (k, f) in [51.9, 55, 69.3].enumerated() {
+            drum(into: &out, sampleRate: sr, at: 0.004 * Double(k), f: f, gain: 1, decay: 0.7, stick: 0.8,
+                 seed: 0xA0 &+ UInt32(k), wrap: false)
+        }
+        anvilHit(&out, kit, at: 0, f: 277, gain: 0.7, ring: 1.6, seed: 0xA7, wrap: false)
+        gong(into: &out, sampleRate: sr, at: 0.02, gain: 0.6, seed: 0xA8, wrap: false)
+        for midi in [25, 37, 44, 49] {
+            synth(into: &out, sampleRate: sr, start: 0, hold: 1.2, release: 1, attack: 0.015, freq: hz(midi),
+                  detune: [-12, 0, 12], gain: midi == 25 ? 0.6 : 0.7, q: 1.3, drive: 3, wrap: false) { t in 400 + 2200 * exp(-t / 0.6) }
+        }
+        var voices = zeros(out.count)
+        for midi in [49, 56, 61] {
+            synth(into: &voices, sampleRate: sr, start: 0, hold: 0.5, release: 0.6, attack: 0.03, freq: hz(midi),
+                  detune: ensemble, gain: 1, vibrato: 0.004, wrap: false) { _ in 4200 }
+        }
+        var choir = formants(voices, vowel: vowelAh, sampleRate: sr)
+        normalize(&choir, peak: 0.5)
+        add(&out, choir)
+        var noise = Noise(seed: 0xC0C0)
+        var previous = 0.0, room = 0.0
+        render(into: &out, sampleRate: sr, start: 0, length: 0.08, wrap: false) { t in
+            let white = noise.next()
+            defer { previous = white }
+            return (white - previous) * exp(-t / 0.012) * 0.6
+        }
+        render(into: &out, sampleRate: sr, start: 0.01, length: 3.3, wrap: false) { t in
+            room += 0.03 * (noise.next() - room)
+            return room * 1.5 * exp(-t / 0.8)
+        }
+        normalize(&out, peak: 0.95)
+        return out
+    }
+
+    /// A new boss phase: two o-daikos, an anvil, a tritone braam (C#2 G2 C#3) and a crack.
+    static func phaseHit(sampleRate sr: Double) -> [Float] {
+        let kit = Kit(sampleRate: sr)
+        var out = zeros(Int(2 * sr))
+        odaiko(&out, kit, 0, 1, 0xD1, wrap: false)
+        odaiko(&out, kit, 0.005, 0.8, 0xD2, wrap: false)
+        anvilHit(&out, kit, at: 0, f: 370, gain: 0.6, ring: 1.2, seed: 0xD3, wrap: false)
+        braam(&out, sr, at: 0, notes: [37, 43, 49], length: 0.6, gain: 0.8, attack: 0.02, wrap: false)
+        var noise = Noise(seed: 0xD4)
+        var previous = 0.0
+        render(into: &out, sampleRate: sr, start: 0, length: 0.06, wrap: false) { t in
+            let white = noise.next()
+            defer { previous = white }
+            return (white - previous) * exp(-t / 0.01) * 0.5
+        }
+        normalize(&out, peak: 0.8)
         return out
     }
 }
