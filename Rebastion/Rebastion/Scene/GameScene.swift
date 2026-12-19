@@ -666,18 +666,22 @@ final class GameScene: SKScene {
         static let modifierBonus = 0.15
     }
 
-    /// Background music follows the run: the chord bed alone on the home screen and whenever
-    /// there is nothing to shoot (between waves, pause, card pick), the full band with drums
-    /// and bass while enemies are on the field (pushed harder by danger, crowd, wave and
-    /// modifier), the E minor boss cue while a boss lives (heavier at each of its phases),
-    /// silent at game over.
+    /// Background music follows the run: drone and heartbeat on the home screen (with a war
+    /// drum far away) and whenever there is nothing to shoot (between waves, pause, card pick),
+    /// the war (taikos and strings, then the field snare and the brass) while enemies are on the
+    /// field (more layers with danger, crowd, wave and modifier), the boss entrance (sudden
+    /// silence, a riser over the boss's descent, an impact on its landing), the boss cue while
+    /// a boss lives (heavier at each of its phases), silent at game over.
     private func syncMusic() {
         let mood: SoundEngine.MusicMood
         switch engine.phase {
         case .menu:
             mood = .menu
+            musicBossLanding = nil
         case .playing:
-            if engine.bossHealthRatio != nil {
+            if let remaining = bossEntranceMusicRemaining() {
+                mood = .bossEntrance(remaining: remaining)
+            } else if engine.bossHealthRatio != nil {
                 // The furthest phase among living bosses (the Hydra can split into several).
                 let phase = engine.enemies.reduce(1) { $1.kind == .boss && $1.isAlive ? max($0, $1.bossPhase) : $0 }
                 mood = .boss(phase: phase)
@@ -690,8 +694,34 @@ final class GameScene: SKScene {
             mood = .calm
         case .gameOver:
             mood = .silent
+            musicBossLanding = nil
         }
         feedback.sound.updateMusic(mood)
+    }
+
+    /// Seconds from a boss wave's start to the boss's spawn above the arena (the boss card's
+    /// lead-in, Engineering's timeline in `AGENT_SYNC`: `.waveStarted` → 2.2 s → `.bossSpawned`
+    /// → `GameEngine.bossEntranceDuration` → `.bossArrived`). Only used while the card is up;
+    /// from the spawn on, the engine's own `bossEntranceElapsed` gives the exact count.
+    private static let bossSpawnLead = 2.2
+    /// Engine time the opening boss should land at, while its entrance music runs.
+    private var musicBossLanding: Double?
+
+    /// Seconds until the boss lands (`.bossArrived`) while a boss wave is opening: from the
+    /// card (`bossIntroElapsed`) through the descent (`bossEntranceElapsed`), and across the
+    /// short gap between them on the engine clock. Nil outside an entrance.
+    private func bossEntranceMusicRemaining() -> Double? {
+        let entrance = GameEngine.bossEntranceDuration
+        if let elapsed = engine.bossEntranceElapsed {
+            musicBossLanding = engine.time + entrance - elapsed
+        } else if let intro = engine.bossIntroElapsed {
+            musicBossLanding = engine.time + Self.bossSpawnLead - intro + entrance
+        } else if let landing = musicBossLanding, landing - engine.time > entrance {
+            // Card gone, boss not spawned yet: keep counting.
+        } else {
+            musicBossLanding = nil
+        }
+        return musicBossLanding.map { max(0, $0 - engine.time) }
     }
 
     private func combatMusicIntensity() -> Float {
