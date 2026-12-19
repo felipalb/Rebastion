@@ -194,29 +194,65 @@ enum SceneTextures {
     }()
 
     /// `groundTopY` is the ground platform's top edge, measured from the top of the screen.
-    static func background(size: CGSize, groundTopY: CGFloat) -> SKTexture {
+    /// `inset` is the overscan around the arena (the walls stand that far inside the edges).
+    static func background(size: CGSize, groundTopY: CGFloat, inset: CGFloat = 0) -> SKTexture {
         let image = UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
             let colors = [Neon.arenaTop.cgColor, Neon.arenaBottom.cgColor] as CFArray
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
             cg.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
 
-            cg.setStrokeColor(UIColor.white.withAlphaComponent(0.045).cgColor)
+            // Floor in perspective: the camera looks down the arena from the hero's side, so the
+            // grid's long lines run to a vanishing point above the top edge and its cross lines
+            // crowd together (and fade into the haze) toward the far end.
+            let vanish = CGPoint(x: size.width / 2, y: -size.height * 0.62)
+            let near = groundTopY
+            let span = near - vanish.y
             cg.setLineWidth(1)
-            let spacing: CGFloat = 32
-            var x: CGFloat = spacing / 2
-            while x < size.width {
-                cg.move(to: CGPoint(x: x, y: 0))
-                cg.addLine(to: CGPoint(x: x, y: size.height))
-                x += spacing
+            let spacing: CGFloat = 34
+            let reach = Int(size.width / spacing) + 8
+            for i in -reach...reach {
+                let xNear = size.width / 2 + CGFloat(i) * spacing
+                let xFar = vanish.x + (xNear - vanish.x) * (1 - near / span)
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.05).cgColor)
+                cg.move(to: CGPoint(x: xNear, y: near))
+                cg.addLine(to: CGPoint(x: xFar, y: 0))
+                cg.strokePath()
             }
-            var y: CGFloat = spacing / 2
-            while y < size.height {
+            // Rows at equal floor depth: screen distance from the vanishing point falls as 1/z.
+            var z: CGFloat = 1
+            while true {
+                let y = vanish.y + span / z
+                guard y > 0 else { break }
+                let haze = (y / near)
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.015 + 0.05 * haze).cgColor)
                 cg.move(to: CGPoint(x: 0, y: y))
                 cg.addLine(to: CGPoint(x: size.width, y: y))
-                y += spacing
+                cg.strokePath()
+                z += 0.11
             }
-            cg.strokePath()
+            // Far haze: the top of the arena sinks into a darker distance.
+            let hazeColors = [UIColor.black.withAlphaComponent(0.34).cgColor, UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+            let haze = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: hazeColors, locations: [0, 1])!
+            cg.drawLinearGradient(haze, start: .zero, end: CGPoint(x: 0, y: size.height * 0.4), options: [])
+            // Side walls standing up from the floor: a lit inner face on the left (the key
+            // light's side), a shaded one on the right, each with a contact shadow on the floor.
+            let wall: CGFloat = 16
+            for left in [true, false] {
+                let edge: CGFloat = left ? inset : size.width - inset
+                let inward: CGFloat = left ? 1 : -1
+                let face = [UIColor.white.withAlphaComponent(left ? 0.07 : 0.025).cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray
+                let faceGradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: face, locations: [0, 1])!
+                cg.drawLinearGradient(faceGradient, start: CGPoint(x: edge, y: 0), end: CGPoint(x: edge + inward * wall, y: 0), options: [])
+                let contact = [UIColor.black.withAlphaComponent(0.28).cgColor, UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+                let contactGradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: contact, locations: [0, 1])!
+                cg.drawLinearGradient(contactGradient, start: CGPoint(x: edge + inward * wall, y: 0), end: CGPoint(x: edge + inward * wall * 2.6, y: 0), options: [])
+                cg.setStrokeColor(UIColor.white.withAlphaComponent(left ? 0.16 : 0.08).cgColor)
+                cg.setLineWidth(1)
+                cg.move(to: CGPoint(x: edge + inward * wall, y: 0))
+                cg.addLine(to: CGPoint(x: edge + inward * wall, y: near))
+                cg.strokePath()
+            }
 
             // Soft blue glow rising from the ground platform's top edge.
             let glowColors = [Neon.heroBlue.withAlphaComponent(0).cgColor, Neon.heroBlue.withAlphaComponent(0.13).cgColor] as CFArray

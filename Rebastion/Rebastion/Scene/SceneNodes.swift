@@ -34,6 +34,9 @@ final class EnemyNode: SKNode {
     let kind: EnemyKind
     var onCue: ((Cue, EnemyNode) -> Void)?
     private let body = SKNode()
+    /// Soft shadow on the floor, down-right of the body (key light at the top left), outside
+    /// `body` so the knockback and squash never drag it. Under every enemy (see `Depth`).
+    private let groundShadow: SKSpriteNode
     private let sprite: SKSpriteNode
     private let flashSprite: SKSpriteNode
     private let animator: FrameAnimator
@@ -123,8 +126,11 @@ final class EnemyNode: SKNode {
         flashSprite.zPosition = 0.1
         animator = FrameAnimator(sprite: sprite)
         animator.followers = [flashSprite]
+        groundShadow = Depth.makeShadow(radius: enemy.radius, alpha: Depth.enemyShadowAlpha)
+        groundShadow.zPosition = -0.9
         super.init()
 
+        addChild(groundShadow)
         addChild(body)
         if enemy.isElite {
             let aura = SKSpriteNode(texture: SceneTextures.glow, size: CGSize(width: side * 1.2, height: side * 1.2))
@@ -333,6 +339,7 @@ final class EnemyNode: SKNode {
         let spin = SKAction.rotate(byAngle: (enemyID % 2 == 0 ? 1 : -1) * EntryFeel.deathSpin, duration: 0.14)
         spin.timingMode = .easeOut
         body.run(.group([swell, spin, .fadeOut(withDuration: 0.14)]))
+        groundShadow.run(.fadeOut(withDuration: 0.1))
         hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
         run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
     }
@@ -1193,6 +1200,8 @@ final class BallNode: SKNode {
     /// has no bank bonus. Shown as pips around the ball and a bigger, whiter halo.
     private(set) var bankLevel = 0
     private let bankRing = SKSpriteNode(texture: SceneTextures.bankPips[0])
+    /// The ball flies above the floor: its shadow trails down-right of it, under the enemies.
+    private let groundShadow = Depth.makeShadow(radius: 7, size: Depth.ballShadowSize, offset: Depth.ballShadowOffset, alpha: Depth.ballShadowAlpha)
     private var bankTime = 1.0
     private var bankSpin: CGFloat = 0
     static let hotColor = UIColor(red: 1, green: 0.22, blue: 0.12, alpha: 1)
@@ -1234,6 +1243,8 @@ final class BallNode: SKNode {
         embers.particleBlendMode = .add
         embers.zPosition = -1
         addChild(embers)
+        groundShadow.zPosition = -2.6
+        addChild(groundShadow)
         addChild(glow)
         bankRing.color = BankCharge.color
         bankRing.colorBlendFactor = 1
@@ -1279,6 +1290,8 @@ final class BallNode: SKNode {
     func setType(_ newType: BallType, radius: CGFloat) {
         type = newType
         self.radius = radius
+        groundShadow.size = CGSize(width: radius * Depth.ballShadowSize.width, height: radius * Depth.ballShadowSize.height)
+        groundShadow.position = CGPoint(x: radius * Depth.ballShadowOffset.dx, y: radius * Depth.ballShadowOffset.dy)
         let frames = SpriteAnimations.projectileFrames(newType.shotArt)
         shot.texture = frames[0]
         let sizeMult: CGFloat = newType.isFusion ? 6.4 : 6.0

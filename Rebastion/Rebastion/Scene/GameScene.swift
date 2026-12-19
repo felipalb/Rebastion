@@ -18,6 +18,18 @@ final class GameScene: SKScene {
     private let textLayer = SKNode()
     private let heroLayer = SKNode()
     private let overlay = SKSpriteNode(color: .white, size: .zero)
+    /// Depth layers (see `Depth`): floor rings under the enemies, tumbling debris just above
+    /// the floor, and the boss's 3D arrival above the enemies but under balls and shots.
+    private let floorLayer = SKNode()
+    private let debrisLayer = SKNode()
+    private lazy var floorRings = FloorRings(layer: floorLayer)
+    private lazy var shards = DepthShards(layer: debrisLayer)
+    private var bossArrival: BossArrival3D?
+    /// Next target ring closing on the boss's landing spot while it falls.
+    private var arrivalMarkTimer = 0.0
+    /// Camera dolly: the arena camera starts this much zoomed in and eases back to 1 (wave
+    /// openings and the boss landing), with a small roll that settles with it.
+    private var dolly = (time: 1.0, duration: 1.0, from: CGFloat(1), roll: CGFloat(0))
 
     private enum GroundSegmentState {
         case intact
@@ -438,6 +450,10 @@ final class GameScene: SKScene {
         // Under enemies, balls and shots: a transition never covers a threat.
         arenaTransition.zPosition = 0.5
         addChild(arenaTransition)
+        floorLayer.zPosition = 0.6
+        addChild(floorLayer)
+        debrisLayer.zPosition = 0.7
+        addChild(debrisLayer)
 
         heroShadow.size = CGSize(width: 54, height: 16)
         heroShadow.color = .black
@@ -575,9 +591,11 @@ final class GameScene: SKScene {
     private func layoutForSize() {
         guard size.width > 10, size.height > 10 else { return }
         engine.setArenaSize(size)
-        background.texture = SceneTextures.background(size: size, groundTopY: engine.heroY + Self.heroFootDrop)
-        background.size = size
-        background.position = .zero
+        let o = Depth.overscan
+        let backSize = CGSize(width: size.width + 2 * o, height: size.height + 2 * o)
+        background.texture = SceneTextures.background(size: backSize, groundTopY: engine.heroY + Self.heroFootDrop + o, inset: o)
+        background.size = backSize
+        background.position = CGPoint(x: -o, y: -o)
         layoutGroundSegments()
         overlay.size = CGSize(width: size.width + 80, height: size.height + 80)
         overlay.position = CGPoint(x: -40, y: -40)
@@ -627,6 +645,8 @@ final class GameScene: SKScene {
         syncPowers(raw)
         syncHero(raw)
         syncXPMotes(animDT)
+        syncBossArrival(animDT)
+        shards.update(animDT)
         syncBankHints(raw)
         syncUltimateFuse(raw)
         updateShake(raw)
@@ -1867,6 +1887,126 @@ final class GameScene: SKScene {
     }
 
     /// Wave colors, matching the wave banner's tint.
+    // MARK: Boss 3D arrival
+
+    /// Built when the boss wave opens, behind the opaque intro card, so SceneKit compiles its
+    /// shaders before the model is on screen. Parked invisible until the boss spawns.
+    private func prepareBossArrival() {
+        bossArrival?.removeFromParent()
+        let radius = EnemyKind.boss.radius
+        let arrival = BossArrival3D(variant: engine.bossVariant, side: radius * 2.9 * 1.15, reduceMotion: Depth.reduceMotion)
+        arrival.zPosition = 2
+        arrival.alpha = 0.01
+        arrival.position = CGPoint(x: size.width / 2, y: size.height - radius)
+        addChild(arrival)
+        bossArrival = arrival
+    }
+
+    private func startBossArrival() {
+        if bossArrival == nil || bossArrival?.variant != engine.bossVariant { prepareBossArrival() }
+        bossArrival?.alpha = 1
+        if let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }) {
+            // It breaks through near the camera with a flash and a ring of light.
+            let sky = arrivalPath(boss).sky
+            bossArrival?.position = sky
+            flare(at: sky, color: engine.bossVariant.color, size: 220, duration: 0.3, showcase: true)
+            ring(at: sky, color: .white, from: 30, to: 170, duration: 0.4, width: 3)
+        }
+    }
+
+    /// The fall's two ends: from near the camera (low on screen, toward the middle) to the
+    /// landing spot at the boss's post.
+    private func arrivalPath(_ boss: Enemy) -> (sky: CGPoint, land: CGPoint) {
+        let land = point(CGPoint(x: boss.position.x, y: boss.holdY))
+        let sky = CGPoint(x: land.x + (size.width / 2 - land.x) * BossArrivalFeel.skyPull,
+                          y: land.y - size.height * BossArrivalFeel.skyDrop)
+        return (sky, land)
+    }
+
+    /// During the boss's entrance: hides its sprite and moves the 3D model along its fall on
+    /// the engine's entrance clock; after the landing, cross-fades back to the sprite.
+    private func syncBossArrival(_ dt: Double) {
+        guard let arrival = bossArrival, arrival.alpha >= 1 || arrival.landed else { return }
+        let boss = engine.enemies.first { $0.kind == .boss && $0.isAlive }
+        let node = enemyNodes.values.first { $0.kind == .boss }
+        guard let boss, engine.phase != .gameOver, engine.phase != .menu else {
+            node?.alpha = 1
+            arrival.removeFromParent()
+            bossArrival = nil
+            return
+        }
+        // The sprite node is made by `syncEnemies`, right after the spawn event.
+        guard let node else { return }
+        if !arrival.landed {
+            // The engine's entrance clock (3 s, boss untouchable); the fallback reads the height.
+            let progress = engine.bossEntranceProgress.map { CGFloat($0) }
+                ?? (boss.position.y + boss.radius) / max(1, boss.holdY + boss.radius)
+            arrival.update(progress: progress, dt: dt)
+            // It falls from near the camera onto the landing spot, where its shadow already waits.
+            let (sky, land) = arrivalPath(boss)
+            let e = arrival.eased
+            arrival.landing = land
+            arrival.position = CGPoint(x: sky.x + (land.x - sky.x) * e, y: sky.y + (land.y - sky.y) * e)
+            arrival.placeShadow()
+            node.alpha = 0
+            // Target rings close on the landing spot, faster as it nears the floor.
+            arrivalMarkTimer -= dt
+            if arrivalMarkTimer <= 0, dt > 0 {
+                arrivalMarkTimer = 0.5 - 0.3 * Double(e)
+                floorRings.spawn(at: CGPoint(x: land.x, y: land.y - boss.radius * 0.55), color: engine.bossVariant.color,
+                                 from: boss.radius * 2.6, to: boss.radius * 0.9, duration: 0.4, alpha: 0.35 + 0.4 * e)
+            }
+            // `.bossArrived` lands it (see `landBossArrival`); this only covers a missed event.
+            if arrival.age > BossArrivalFeel.maxDuration || boss.charge != nil {
+                landBossArrival()
+            }
+        } else {
+            arrival.position = node.position
+            arrival.landing = node.position
+            arrival.update(progress: 1, dt: dt)
+            node.alpha = min(1, 1 - arrival.alpha + 0.2)
+            if arrival.finished {
+                node.alpha = 1
+                arrival.removeFromParent()
+                bossArrival = nil
+            }
+        }
+    }
+
+    /// `.bossArrived`: the entrance is over and the boss is at its post.
+    private func landBossArrival() {
+        guard let arrival = bossArrival, !arrival.landed,
+              let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }) else { return }
+        arrival.land()
+        let at = enemyNodes.values.first { $0.kind == .boss }?.position ?? point(boss.position)
+        arrival.position = at
+        arrival.landing = at
+        bossLanding(at: at, radius: boss.radius)
+    }
+
+    /// The boss hits the floor: rings on the floor plane, dust thrown sideways, debris with
+    /// volume, a flash, a camera punch and the heavy thud.
+    private func bossLanding(at p: CGPoint, radius: CGFloat) {
+        let color = engine.bossVariant.color
+        let feet = CGPoint(x: p.x, y: p.y - radius * 0.55)
+        floorRings.spawn(at: feet, color: .white, from: radius * 0.8, to: radius * 4.6, duration: 0.55)
+        floorRings.spawn(at: feet, color: color, from: radius * 0.6, to: radius * 3.4, duration: 0.8)
+        floorRings.spawn(at: feet, color: Neon.coral, from: radius * 0.4, to: radius * 2.2, duration: 0.45, alpha: 0.6)
+        let dust = UIColor(red: 0.55, green: 0.58, blue: 0.68, alpha: 1)
+        burst(at: feet, color: dust, count: 16, speed: 230, lifetime: 0.6, scale: 0.7, angle: 0, spread: 0.7)
+        burst(at: feet, color: dust, count: 16, speed: 230, lifetime: 0.6, scale: 0.7, angle: .pi, spread: 0.7)
+        shards.spawn(at: feet, color: UIColor(red: 0.42, green: 0.46, blue: 0.58, alpha: 1), count: 10, size: 13, power: 1.6)
+        shards.spawn(at: feet, color: color, count: 6, size: 10, power: 1.3)
+        flare(at: p, color: .white, size: radius * 4, duration: 0.18, showcase: true)
+        screenFlash(color: color, alpha: 0.16)
+        cameraDolly(zoom: 0.06, duration: 0.6, roll: 0.02)
+        addTrauma(0.55)
+        hitStop = max(hitStop, 0.06)
+        feedback.haptics.impact(.heavy)
+        feedback.sound.play(.breach, volume: 0.9)
+        feedback.sound.play(.eliteKill, volume: 0.7)
+    }
+
     private func waveTint(_ modifier: WaveModifier) -> UIColor {
         switch modifier {
         case .standard: Neon.primary
@@ -2634,6 +2774,10 @@ final class GameScene: SKScene {
                 // White core pop: a brief flash that sells the burst without hiding the arena.
                 flare(at: p, color: .white, size: radius * (elite ? 3.4 : 2.4), duration: elite ? 0.14 : 0.09, rotation: .random(in: 0...(.pi)), showcase: kind == .boss)
                 if kind == .splitter { splitterSplitCue(at: p) }
+                // Chips with volume tumble out of the pop; fewer (or none) in a busy field.
+                let chips = kind == .boss ? 0 : Int((CGFloat(elite ? 7 : 4) * (1 - 0.75 * fieldCrowd())).rounded())
+                shards.spawn(at: p, color: kind.particleColor, count: chips, size: radius * 0.42, power: elite ? 1.2 : 0.85,
+                             cap: shards.count > 24 ? 0 : DepthShards.cap)
                 spawnXPMotes(at: p, count: kind == .boss ? 8 : (elite ? 3 : 1))
                 if elite || kind == .boss {
                     sound.play(.eliteKill)
@@ -2843,20 +2987,20 @@ final class GameScene: SKScene {
                     if (wave + 1) % 5 == 0 { BossIntroArt.prepare(BossVariant.forWave(wave + 1)) }
                 }
                 waveOpening(boss: isBoss)
+                // The camera eases back out over the arena as the wave opens.
+                cameraDolly(zoom: isBoss ? 0.07 : 0.035, duration: isBoss ? 1.1 : 0.7, roll: isBoss ? 0.025 : 0)
+                if isBoss { prepareBossArrival() }
             case .waveCleared:
                 // Broken slabs stay broken for the rest of the run.
                 waveClosing()
                 sound.play(.waveClear)
                 haptics.notify(.success)
             case .bossSpawned:
-                if let zone = bossZone() {
-                    // Arrival shockwave: a thin white ring and a coral one, wider than the boss.
-                    ring(at: zone.center, color: .white, from: zone.radius, to: zone.radius * 4, duration: 0.5, width: 3)
-                    ring(at: zone.center, color: Neon.coral, from: zone.radius * 0.8, to: zone.radius * 3, duration: 0.7, width: 4)
-                }
-                addTrauma(0.4)
-                haptics.impact(.heavy)
-                sound.play(.eliteKill, volume: 0.8)
+                // The 3D model takes over the sprite while it drops to its post; the shockwave
+                // waits for the landing (`bossLanding`).
+                startBossArrival()
+                sound.play(.bossWarn, variant: 1, volume: 0.35)
+                haptics.impact(.medium)
             case .bossPhase:
                 enemyNodes.values.first { $0.kind == .boss }?.enrage()
                 addTrauma(0.35)
@@ -2958,8 +3102,8 @@ final class GameScene: SKScene {
                 // The card's pick sound and haptic play in `UpgradeView` on the tap itself.
                 break
             case .bossArrived:
-                // End of the boss's entrance (Engineering hook); the landing beat is the Design's.
-                break
+                // End of the boss's entrance (Engineering hook): the 3D model lands.
+                landBossArrival()
             case let .fusion(type):
                 ring(at: hero.position, color: type.uiColor, from: 10, to: 220, duration: 0.7, width: 8)
                 ring(at: hero.position, color: .white, from: 10, to: 160, duration: 0.5, width: 4)
@@ -2977,6 +3121,11 @@ final class GameScene: SKScene {
                 addTrauma(0.6)
             case .runStarted:
                 resetGround(animated: false)
+                shards.clear()
+                bossArrival?.removeFromParent()
+                bossArrival = nil
+                // Menu → run: the camera dives in over the arena and settles.
+                cameraDolly(zoom: 0.09, duration: 0.9, roll: -0.03)
                 for mote in xpMotes {
                     mote.node.removeFromParent()
                     xpMotePool.append(mote.node)
@@ -3515,17 +3664,31 @@ final class GameScene: SKScene {
 
     private func updateShake(_ dt: Double) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        guard trauma > 0 else {
-            cameraNode.position = center
-            return
+        var shake = CGPoint.zero
+        var shakeRoll: CGFloat = 0
+        if trauma > 0 {
+            trauma = max(0, trauma - CGFloat(dt) * 1.7)
+            let magnitude = 16 * trauma * trauma
+            shake = CGPoint(x: CGFloat.random(in: -1...1) * magnitude, y: CGFloat.random(in: -1...1) * magnitude)
+            shakeRoll = CGFloat.random(in: -1...1) * 0.02 * trauma * trauma
         }
-        trauma = max(0, trauma - CGFloat(dt) * 1.7)
-        let magnitude = 16 * trauma * trauma
-        cameraNode.position = CGPoint(
-            x: center.x + CGFloat.random(in: -1...1) * magnitude,
-            y: center.y + CGFloat.random(in: -1...1) * magnitude
-        )
-        cameraNode.zRotation = CGFloat.random(in: -1...1) * 0.02 * trauma * trauma
+        cameraNode.position = CGPoint(x: center.x + shake.x, y: center.y + shake.y)
+        // Dolly back out to the arena with an ease-out, the roll settling with it.
+        dolly.time = min(dolly.duration, dolly.time + dt)
+        let k = CGFloat(1 - pow(1 - dolly.time / dolly.duration, 3))
+        cameraNode.setScale(dolly.from + (1 - dolly.from) * k)
+        cameraNode.zRotation = shakeRoll + dolly.roll * (1 - k)
+        // Parallax: the floor art is "far", so it follows a share of the shake and drifts
+        // against the hero, while everything on the floor moves with the camera.
+        let o = Depth.overscan
+        let heroShift = Depth.reduceMotion ? 0 : -(hero.position.x - center.x) * Depth.heroParallax
+        background.position = CGPoint(x: -o + shake.x * Depth.shakeParallax + heroShift, y: -o + shake.y * Depth.shakeParallax)
+    }
+
+    /// Starts a camera dolly: zoomed in by `zoom` (0.06 = 6%) and easing out over `duration`.
+    private func cameraDolly(zoom: CGFloat, duration: Double, roll: CGFloat = 0) {
+        guard !Depth.reduceMotion, feedback.screenShake else { return }
+        dolly = (0, duration, 1 - zoom, roll)
     }
 
     // MARK: Touch
