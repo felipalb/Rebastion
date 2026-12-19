@@ -39,7 +39,12 @@ enum GameEvent {
     case comboMilestone(Int)
     case waveStarted(wave: Int, isBoss: Bool)
     case waveCleared
-    case bossSpawned
+    /// The boss appears above the arena and its entrance starts: for `entrance` seconds
+    /// (`GameEngine.bossEntranceDuration`) it flies down to its hold height and can't hurt or be
+    /// hurt. Progress is `GameEngine.bossEntranceProgress` (0…1); `.bossArrived` ends it.
+    case bossSpawned(variant: BossVariant, entrance: Double)
+    /// The entrance is over: the boss is at its hold height and the fight starts now.
+    case bossArrived(CGPoint)
     case bossPhase(Int)
     case bossDefeated(CGPoint)
     /// The Hydra changed form (split apart, snakes loose, gathering, knotted back up).

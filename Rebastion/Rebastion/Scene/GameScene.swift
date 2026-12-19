@@ -2957,6 +2957,9 @@ final class GameScene: SKScene {
             case .upgradeChosen:
                 // The card's pick sound and haptic play in `UpgradeView` on the tap itself.
                 break
+            case .bossArrived:
+                // End of the boss's entrance (Engineering hook); the landing beat is the Design's.
+                break
             case let .fusion(type):
                 ring(at: hero.position, color: type.uiColor, from: 10, to: 220, duration: 0.7, width: 8)
                 ring(at: hero.position, color: .white, from: 10, to: 160, duration: 0.5, width: 4)

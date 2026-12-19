@@ -409,6 +409,14 @@ final class GameEngine {
     private(set) var runIntroElapsed: Double?
     /// Seconds into the boss intro card, nil when none is showing. Only advances while playing.
     private(set) var bossIntroElapsed: Double?
+    /// Seconds into the boss's entrance (see `bossEntranceDuration`), nil when no boss is
+    /// entering. Starts with `.bossSpawned`, ends with `.bossArrived`.
+    private(set) var bossEntranceElapsed: Double?
+    /// 0 → 1 through the boss's entrance, nil outside it. The boss's height follows it exactly:
+    /// `y = −r + (holdY + r) · s`, with `s = p²(3 − 2p)` and x at the arena's middle.
+    var bossEntranceProgress: Double? {
+        bossEntranceElapsed.map { min(1, $0 / Self.bossEntranceDuration) }
+    }
     /// Seconds into the boss's spell card before its full-fury form, nil when none is showing.
     private(set) var spellCutInElapsed: Double?
     private(set) var bossHealthRatio: Double?
@@ -575,6 +583,12 @@ final class GameEngine {
     static let ultimateMirrorShots = 4
     /// Fits inside the lead-in before a boss wave's first spawn.
     static let bossIntroDuration = 2.1
+    /// The boss's entrance, from its spawn above the arena to its hold height: a fixed beat for
+    /// the cinematic and the music. The boss can't hurt or be hurt, no shot flies, balls can't
+    /// heat and the ultimate neither charges nor fires; the escorts are due right as it ends.
+    /// 3 s: the old walk-in took ~4 s at 40 pt/s with no rule around it, and the escorts' 3 s
+    /// timer already marked the start of the fight.
+    static let bossEntranceDuration = 3.0
     /// Opening beat: the hero's surprised "!" reaction before the first enemies drop in.
     static let runIntroDuration = 2.15
 
@@ -752,6 +766,7 @@ final class GameEngine {
         banner = nil
         runIntroElapsed = 0
         bossIntroElapsed = nil
+        bossEntranceElapsed = nil
         bossHealthRatio = nil
         upgradeChoices = []
         pendingLevelUps = 0
@@ -888,6 +903,7 @@ final class GameEngine {
         banner = nil
         runIntroElapsed = nil
         bossIntroElapsed = nil
+        bossEntranceElapsed = nil
         bossHealthRatio = nil
         heroGear = [:]
         gearSetRarity = nil
@@ -1012,6 +1028,8 @@ final class GameEngine {
         #if DEBUG
         if appstoreSlowMo { return }
         #endif
+        // The boss's entrance holds the ultimate as it is: no charge, no shot.
+        guard bossEntranceElapsed == nil else { return }
         guard waveClearTimer == nil, !visible.isEmpty else {
             if ultimateHold != 0 { ultimateHold = 0 }
             return
@@ -1340,6 +1358,7 @@ final class GameEngine {
         updateBanner(dt)
         updateRunIntro(dt)
         updateBossIntro(dt)
+        updateBossEntrance(dt)
         updateCombo(dt)
         updatePulseCooldown(dt)
         updateTimedPowers(dt)
@@ -1475,11 +1494,14 @@ final class GameEngine {
         guard spawnTimer <= 0 else { return }
         if bossPending {
             bossPending = false
-            spawn(kind: .boss, elite: false)
-            events.append(.bossSpawned)
+            // Centered: the entrance is a set piece, and the strafe starts from the middle.
+            spawn(kind: .boss, elite: false, at: CGPoint(x: arenaSize.width / 2, y: -EnemyKind.boss.radius))
+            beginBossEntrance()
             spawnTimer = 3
             return
         }
+        // The escorts wait for the boss to land.
+        guard bossEntranceElapsed == nil else { return }
         // A full screen holds the next spawn (the timer stays due) until a kill makes room.
         let liveCap = waveModifier == .swarm ? Self.maxLiveEnemiesSwarm : Self.maxLiveEnemies
         guard spawnRemaining > 0, enemies.count < liveCap else { return }
@@ -1591,6 +1613,8 @@ final class GameEngine {
         escapeGrace = max(0, escapeGrace - dt)
         var escaped: [Int] = []
         for index in enemies.indices {
+            // `updateBossEntrance` flies the boss in; nothing else touches it meanwhile.
+            if enemies[index].kind == .boss, bossEntranceElapsed != nil { continue }
             var enemy = enemies[index]
             tickStatus(&enemy, dt: dt)
 
@@ -1637,7 +1661,7 @@ final class GameEngine {
         if !escaped.isEmpty {
             // One life at most per grace window: a pack slipping through together (or right
             // behind) costs one life, not one each. The ground still breaks under every one.
-            let lost = escapeGrace > 0 ? 0 : 1
+            let lost = escapeGrace > 0 || bossEntranceElapsed != nil ? 0 : 1
             if lost > 0 { escapeGrace = Self.escapeGraceDuration }
             for (order, id) in escaped.enumerated() {
                 if let enemy = enemies.first(where: { $0.id == id }) {
@@ -2427,7 +2451,7 @@ final class GameEngine {
     }
 
     private func fireBullet(from origin: CGPoint, angle: CGFloat, speed: CGFloat, kind: BulletKind, art: String, trick: ShotTrick = .none) {
-        guard bullets.count < Self.maxBullets else { return }
+        guard bullets.count < Self.maxBullets, bossEntranceElapsed == nil else { return }
         if let intro = kind.introSubtitle, introducedShots.insert(kind).inserted {
             showBanner(title: "NOVO TIRO", subtitle: intro, style: .boss, duration: 2.6)
         }
@@ -2665,7 +2689,7 @@ final class GameEngine {
 
     private func updateLaunching(_ dt: Double) {
         launchTimer -= dt
-        let visible = enemies.filter { $0.position.y + $0.radius > 0 }
+        let visible = enemies.filter { $0.position.y + $0.radius > 0 && isHittable($0) }
         if let point = manualAimPoint {
             aimTargetID = nil
             aimAngle = atan2(point.y - heroY, point.x - heroX)
@@ -2884,7 +2908,7 @@ final class GameEngine {
         // Only the player's own balls heat, once per flight (first ricochet), and only while the
         // screen holds fewer than `maxHotBalls`. Temporary copies (Prisma, Eco, Laser, homing)
         // never heat: they multiply into dozens and would turn the arena red.
-        guard !ball.isHot, !ball.isTemporary, ball.wallBounces == 1,
+        guard !ball.isHot, !ball.isTemporary, ball.wallBounces == 1, bossEntranceElapsed == nil,
               balls.count(where: \.isHot) < maxHotBalls,
               rng.chance(ricochetHeatChance) else { return }
         ball.isHot = true
@@ -2922,7 +2946,7 @@ final class GameEngine {
         ball.stuckEnemyID = nil
         ball.mineSpent = true
         let damage = baseDamage * mods.damage * traits.aoeDamage
-        for i in enemies.indices where enemies[i].isAlive {
+        for i in enemies.indices where isHittable(enemies[i]) {
             guard distance(enemies[i].position, ball.position) < traits.aoeRadius + enemies[i].radius else { continue }
             damageEnemy(at: i, amount: damage, type: ball.type)
             events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: damage, critical: false, type: ball.type, combo: combo))
@@ -3037,7 +3061,7 @@ final class GameEngine {
         vortices.removeAll { $0.timeLeft <= 0 }
         for vortex in collapsed {
             if vortex.blastDamage > 0 {
-                for i in enemies.indices where enemies[i].isAlive {
+                for i in enemies.indices where isHittable(enemies[i]) {
                     guard distance(enemies[i].position, vortex.position) < vortex.blastRadius + enemies[i].radius else { continue }
                     damageEnemy(at: i, amount: vortex.blastDamage, type: vortex.type)
                     events.append(.hit(enemyID: enemies[i].id, position: enemies[i].position, damage: vortex.blastDamage, critical: vortex.isUltimate, type: vortex.type, combo: combo))
@@ -3050,7 +3074,8 @@ final class GameEngine {
     private func collideWithEnemies(_ ball: inout Ball) {
         for index in enemies.indices {
             let enemy = enemies[index]
-            guard enemy.isAlive else { continue }
+            // The entering boss is out of reach: balls fly through it.
+            guard isHittable(enemy) else { continue }
             // A split Hydra is hit on its three heads instead of one body: the nest is gone until
             // they knot back up.
             let hydra = enemy.hydra.flatMap { $0.exposesHeads ? $0 : nil }
@@ -3177,7 +3202,7 @@ final class GameEngine {
             var visited: Set<Int> = [enemy.id]
             for _ in 0..<traits.chains {
                 let candidate = enemies.indices
-                    .filter { enemies[$0].isAlive && !visited.contains(enemies[$0].id) }
+                    .filter { isHittable(enemies[$0]) && !visited.contains(enemies[$0].id) }
                     .map { ($0, distance(enemies[$0].position, from)) }
                     .filter { $0.1 < 150 }
                     .min { $0.1 < $1.1 }
@@ -3200,7 +3225,7 @@ final class GameEngine {
         // Mines save their blast for the end of the fuse.
         if traits.aoeRadius > 0, traits.mineFuse == 0 {
             let aoeDamage = sourceDamage * traits.aoeDamage * (critical ? 1.5 : 1)
-            for other in enemies.indices where enemies[other].id != enemy.id && enemies[other].isAlive {
+            for other in enemies.indices where enemies[other].id != enemy.id && isHittable(enemies[other]) {
                 let d = distance(enemies[other].position, origin)
                 guard d < traits.aoeRadius + enemies[other].radius else { continue }
                 damageEnemy(at: other, amount: aoeDamage, type: ball.type)
@@ -3214,6 +3239,7 @@ final class GameEngine {
     }
 
     private func applyStatus(_ traits: BallTraits, to index: Int, sourceDamage: Double, type: BallType) {
+        guard isHittable(enemies[index]) else { return }
         var enemy = enemies[index]
         if traits.burnFactor > 0 {
             enemy.status.burnDPS = max(enemy.status.isBurning ? enemy.status.burnDPS : 0, sourceDamage * traits.burnFactor)
@@ -3239,7 +3265,7 @@ final class GameEngine {
     }
 
     private func damageEnemy(at index: Int, amount: Double, type: BallType) {
-        guard enemies[index].isAlive else { return }
+        guard isHittable(enemies[index]) else { return }
         #if DEBUG
         debugFlow.noteDamage(enemies[index], amount: amount, source: type.rawValue, wave: wave)
         #endif
@@ -3335,7 +3361,7 @@ final class GameEngine {
     /// `waveScaled`: kill-based charge shrinks with the wave (more kills per wave); time doesn't.
     private func gainPulseEnergy(_ base: Double, waveScaled: Bool = true) {
         // The evolved Mecha jams the reactor while it stands.
-        guard !ultimateJammed, pulseCooldown <= 0, specialEnergy < 1 else { return }
+        guard !ultimateJammed, pulseCooldown <= 0, specialEnergy < 1, bossEntranceElapsed == nil else { return }
         specialEnergy = min(1, specialEnergy + base * (waveScaled ? pulseChargeScale : 1) * mods.pulseGain)
         if specialEnergy >= 1 {
             events.append(.pulseReady)
@@ -3429,6 +3455,41 @@ final class GameEngine {
     private func updateBossIntro(_ dt: Double) {
         guard let elapsed = bossIntroElapsed else { return }
         bossIntroElapsed = elapsed + dt < Self.bossIntroDuration ? elapsed + dt : nil
+    }
+
+    /// The boss just spawned above the arena: shots still flying vanish and hot balls cool down,
+    /// so the entrance hurts no one. Balls in flight keep flying and come back as usual.
+    private func beginBossEntrance() {
+        bossEntranceElapsed = 0
+        bullets.removeAll()
+        for i in balls.indices where balls[i].isHot { balls[i].isHot = false }
+        events.append(.bossSpawned(variant: bossVariant, entrance: Self.bossEntranceDuration))
+    }
+
+    /// Flies the boss from just above the arena down to its hold height on a smoothstep, in real
+    /// time (Sobrecarga doesn't stretch it), then lets the fight start.
+    private func updateBossEntrance(_ dt: Double) {
+        guard let elapsed = bossEntranceElapsed else { return }
+        guard let i = enemies.firstIndex(where: { $0.kind == .boss }) else {
+            bossEntranceElapsed = nil
+            return
+        }
+        let next = elapsed + dt
+        let top = -enemies[i].radius
+        guard next >= Self.bossEntranceDuration else {
+            bossEntranceElapsed = next
+            let p = next / Self.bossEntranceDuration
+            enemies[i].position.y = top + (enemies[i].holdY - top) * CGFloat(p * p * (3 - 2 * p))
+            return
+        }
+        bossEntranceElapsed = nil
+        enemies[i].position.y = enemies[i].holdY
+        events.append(.bossArrived(enemies[i].position))
+    }
+
+    /// Alive and open to damage: the boss can't be touched during its entrance.
+    private func isHittable(_ enemy: Enemy) -> Bool {
+        enemy.isAlive && !(enemy.kind == .boss && bossEntranceElapsed != nil)
     }
 
     // MARK: Upgrades
@@ -3701,6 +3762,7 @@ final class GameEngine {
         banner = nil
         runIntroElapsed = nil
         bossIntroElapsed = nil
+        bossEntranceElapsed = nil
         upgradeChoices = []
         phase = .gameOver
         events.append(.gameOver)
@@ -3734,6 +3796,7 @@ final class GameEngine {
         events.removeAll()
         runIntroElapsed = nil
         bossIntroElapsed = nil
+        bossEntranceElapsed = nil
         spellCutInElapsed = nil
         banner = nil
         spawnRemaining = 0
