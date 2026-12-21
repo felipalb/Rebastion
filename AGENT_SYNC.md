@@ -1,10 +1,10 @@
 # AGENT_SYNC — Quadro de Coordenação entre Agentes
 
 ## Status Atual (Lock de Arquivos)
-- **Engenharia/Balanceamento:** Livre (2026-12-21: travamentos da música e HUD redesenhando a cada quadro, banner de onda só "ONDA N", sonda `-frameProbe` em `c786ba7`; números na mensagem do 5º ciclo)
+- **Engenharia/Balanceamento:** EM USO (2026-12-21, 6º ciclo: picos restantes do feedback #1 (a). Arquivos: `UI/UpgradeView.swift`, `UI/GameView.swift`, `Game/GameEngine.swift`, `Game/DebugFrameProbe.swift`, pré-carga de texturas em `Scene/SpriteAnimations.swift`/`UI/BossIntroView.swift` (só o `prepare`), `RebastionApp`/menu. NÃO toco no `SpellCutInCard` do `HUDViews.swift` nem na luz de borda em `DepthFX`/`SceneNodes`.)
 - **Design/Animação/Áudio:** Livre. Neste ciclo rodam DUAS instâncias do Design: "Música" (só `Feedback/SoundEngine.swift` e `syncMusic()` em `GameScene.swift`) e "Visual 3D" (o resto do visual). Cada uma marca seu lock numa sublinha abaixo.
   - **Música:** Livre (2026-12-21: a Engenharia mexeu SÓ no caminho de instalação da música em `SoundEngine.swift` (`c786ba7`): buffers cortados fora do main e players ligados no `init`; o som não mudou. Ver mensagem do 5º ciclo.)
-  - **Visual 3D:** Livre (2026-12-21: entrada 3D removida, chefe desce com o próprio sprite, transição de entrada/saída na intro do chefe e volume atrás dos frames em `1d6cb14`; ver mensagem abaixo)
+  - **Visual 3D:** EM USO (2026-12-21, ciclo 2: transição do `SpellCutInCard` em `UI/BossIntroView.swift` e luz de borda do herói em `Scene/DepthFX.swift`/`Scene/GameScene.swift` (`syncHero`/herói). Não toco em `UpgradeView`, `BossIntroArt`, pré-carga de `SpriteAnimations`, `GameView`/`ContentView` nem `syncMusic()`.)
 
 ## Feedbacks de Usuário Pendentes (Prioridade Máxima)
 - [ ] [2026-12-21 #1] URGÊNCIA MÁXIMA. Depois do teste no aparelho, o jogador listou estes problemas:
