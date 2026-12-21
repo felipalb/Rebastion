@@ -384,7 +384,19 @@ final class GameEngine {
     private(set) var experience = 0
     private(set) var combo = 0
     private(set) var bestCombo = 0
+    /// The ultimate's charge (0…1) as the HUD sees it: `ultimateCharge` in steps of
+    /// `chargeShownStep`, so the SwiftUI HUD redraws a few times a second instead of on every
+    /// frame while it charges by time. Exactly 1 when full.
     private(set) var specialEnergy = 0.0
+    /// Full charge waiting for its moment. Observed on its own so the root view (which shows the
+    /// hint and the glowing edges) only redraws when this flips, never as the bar fills.
+    private(set) var ultimateFull = false
+    /// The precise charge the rules run on, every step. Not observed: it changes every frame
+    /// from wave 3 on, and observing it made the whole SwiftUI tree redraw 60–120 times a second.
+    @ObservationIgnored private(set) var ultimateCharge = 0.0 {
+        didSet { publishCharge() }
+    }
+    static let chargeShownStep = 0.005
     /// Whole seconds left before the Pulse can charge again (0 = charging normally).
     private(set) var pulseCooldownSeconds = 0
     /// Seconds a full charge has been waiting with enemies in view; it fires by itself at
@@ -615,7 +627,16 @@ final class GameEngine {
     var heroPosition: CGPoint { CGPoint(x: heroX, y: heroY) }
     var experienceNeeded: Int { Int(18 + Double(level - 1) * 12 + pow(Double(level), 1.6)) }
     var comboMultiplier: Double { min(10, 1 + Double(combo) / 5) }
-    var canPulse: Bool { phase == .playing && specialEnergy >= 1 }
+    var canPulse: Bool { phase == .playing && ultimateFull }
+
+    /// Mirrors `ultimateCharge` into the observed `specialEnergy`/`ultimateFull`, writing them
+    /// only when the shown value moves (an observed write always invalidates its readers).
+    private func publishCharge() {
+        let full = ultimateCharge >= 1
+        if full != ultimateFull { ultimateFull = full }
+        let shown = full ? 1 : (max(0, ultimateCharge) / Self.chargeShownStep).rounded(.down) * Self.chargeShownStep
+        if shown != specialEnergy { specialEnergy = shown }
+    }
     var isBossWave: Bool { wave % 5 == 0 }
 
     /// Debug builds only: launching with `-bossTest hydra` (or void, mecha, seraph) starts every
@@ -834,7 +855,7 @@ final class GameEngine {
         stats.discoveredBalls = Set(ballLevels.keys)
 
         recomputeModifiers()
-        specialEnergy = min(1, 0.15 * Double(config.labLevel(.reactor)))
+        ultimateCharge = min(1, 0.15 * Double(config.labLevel(.reactor)))
         // The run picks up wherever the player left the hero on the home screen.
         heroTargetX = heroX
         manualTargetID = nil
@@ -911,7 +932,7 @@ final class GameEngine {
         heroGear = [:]
         gearSetRarity = nil
         heroInvulnerability = 0
-        specialEnergy = 0
+        ultimateCharge = 0
         ultimateHold = 0
         ultimateFewTargets = false
         lastUltimateTrigger = nil
@@ -1037,7 +1058,7 @@ final class GameEngine {
             if ultimateHold != 0 { ultimateHold = 0 }
             return
         }
-        if specialEnergy < 1 {
+        if ultimateCharge < 1 {
             if timeChargesUltimate(visible) {
                 gainPulseEnergy(Self.ultimateChargePerSecond * dt, waveScaled: false)
             }
@@ -1081,7 +1102,7 @@ final class GameEngine {
 
     private func fireUltimate(_ trigger: UltimateTrigger) {
         guard canPulse else { return }
-        specialEnergy = 0
+        ultimateCharge = 0
         ultimateHold = 0
         ultimateFewTargets = false
         lastUltimateTrigger = trigger
@@ -1295,6 +1316,13 @@ final class GameEngine {
 
     func update(deltaTime rawDelta: Double) {
         #if DEBUG
+        if DebugFrameProbe.enabled, DebugFrameProbe.shared.context == nil {
+            DebugFrameProbe.shared.context = { [unowned self] in
+                String(format: "onda %d %@ t=%.1f inim=%d bolas=%d tiros=%d", wave, "\(phase)", time,
+                       enemies.count, balls.count, bullets.count)
+            }
+            DebugFrameProbe.shared.start()
+        }
         // `-simSpeed N`: validation runs step the engine N times per frame.
         if Self.simSpeed > 1, !debugFastForwarding {
             debugFastForwarding = true
@@ -1462,8 +1490,8 @@ final class GameEngine {
             let base = 6 + 2.8 * Double(number)
             spawnRemaining = Int(base * (waveModifier == .swarm ? 1.45 : 1))
             spawnTimer = number == 1 ? 1.65 : 0.6
-            let modifier = waveModifier == .standard ? nil : waveModifier
-            showBanner(title: "ONDA \(number)", subtitle: modifier?.title, style: .wave, duration: 1.6, modifier: modifier)
+            // Only the wave change: no modifier name, hint or preview (player feedback 2026-12-21).
+            showBanner(title: "ONDA \(number)", subtitle: nil, style: .wave, duration: 1.6)
         }
         events.append(.waveStarted(wave: number, isBoss: isBossWave))
         #if DEBUG
@@ -3366,9 +3394,9 @@ final class GameEngine {
     /// `waveScaled`: kill-based charge shrinks with the wave (more kills per wave); time doesn't.
     private func gainPulseEnergy(_ base: Double, waveScaled: Bool = true) {
         // The evolved Mecha jams the reactor while it stands.
-        guard !ultimateJammed, pulseCooldown <= 0, specialEnergy < 1, bossEntranceElapsed == nil else { return }
-        specialEnergy = min(1, specialEnergy + base * (waveScaled ? pulseChargeScale : 1) * mods.pulseGain)
-        if specialEnergy >= 1 {
+        guard !ultimateJammed, pulseCooldown <= 0, ultimateCharge < 1, bossEntranceElapsed == nil else { return }
+        ultimateCharge = min(1, ultimateCharge + base * (waveScaled ? pulseChargeScale : 1) * mods.pulseGain)
+        if ultimateCharge >= 1 {
             events.append(.pulseReady)
         }
     }
@@ -3429,8 +3457,8 @@ final class GameEngine {
 
     // MARK: Banner
 
-    private func showBanner(title: String, subtitle: String?, style: BannerStyle, duration: Double, modifier: WaveModifier? = nil) {
-        banner = Banner(id: nextBannerID, title: title, subtitle: subtitle, style: style, modifier: modifier)
+    private func showBanner(title: String, subtitle: String?, style: BannerStyle, duration: Double) {
+        banner = Banner(id: nextBannerID, title: title, subtitle: subtitle, style: style)
         nextBannerID += 1
         bannerTimer = duration
     }
@@ -3445,7 +3473,7 @@ final class GameEngine {
     }
 
     /// The first shielded enemy of the run gets its own banner, as new shots do. It waits for a
-    /// free banner slot, so it never cuts the "ONDA N" banner (and its modifier seal) short.
+    /// free banner slot, so it never cuts the "ONDA N" banner short.
     private func introduceShieldedIfNeeded() {
         guard !shieldedIntroduced, enemies.contains(where: { $0.kind == .shielded }) else { return }
         shieldedIntroduced = true
@@ -3826,7 +3854,7 @@ final class GameEngine {
             combo = 34
             comboTimer = 99
             lives = 4
-            specialEnergy = 1.0
+            ultimateCharge = 1.0
             basicBallCount = 3
             ballLevels = [.glacier: 1, .rainbowLaser: 1, .fire: 3, .gravity: 2, .poison: 2]
             passiveLevels = [.criticalMass: 2, .overdrive: 2, .bankShot: 2]
@@ -3892,7 +3920,7 @@ final class GameEngine {
             combo = 27
             comboTimer = 99
             lives = 4
-            specialEnergy = 0.78
+            ultimateCharge = 0.78
             ballLevels = [.ice: 3, .lightning: 3, .gravity: 3, .explosive: 3]
             for slot in HeroGearSlot.allCases { heroGear[slot] = .rare }
             heroGear[.ionCrown] = .legendary
@@ -3938,7 +3966,7 @@ final class GameEngine {
             combo = 48
             comboTimer = 99
             lives = 4
-            specialEnergy = 0.86
+            ultimateCharge = 0.86
             basicBallCount = 3
             ballLevels = [.supernova: 1, .rainbowLaser: 1, .glacier: 1, .specter: 1]
             for slot in HeroGearSlot.allCases { heroGear[slot] = .fusion }
@@ -3984,7 +4012,7 @@ final class GameEngine {
             combo = 31
             comboTimer = 99
             lives = 4
-            specialEnergy = 0.92
+            ultimateCharge = 0.92
             ultimateJammed = false
             basicBallCount = 3
             ballLevels = [.napalm: 1, .plasma: 1, .cryoField: 1, .prism: 3]
@@ -4031,7 +4059,7 @@ final class GameEngine {
             combo = 52
             comboTimer = 99
             lives = 4
-            specialEnergy = 1.0
+            ultimateCharge = 1.0
             brokenGround = [1]
             heroX = w * 0.38
             heroTargetX = w * 0.62
@@ -4099,7 +4127,7 @@ final class GameEngine {
             combo = 39
             comboTimer = 99
             lives = 4
-            specialEnergy = 0.94
+            ultimateCharge = 0.94
             basicBallCount = 3
             ballLevels = [.glacier: 1, .plasma: 1, .fire: 3, .lightning: 3]
             for slot in HeroGearSlot.allCases { heroGear[slot] = .rare }
@@ -4347,7 +4375,7 @@ extension GameEngine {
             debugBoss.healthAtSpawn = boss.health
             debugBoss.maxHealth = boss.maxHealth
             debugBoss.shotsAtSpawn = bullets.count
-            debugBoss.chargeAtSpawn = specialEnergy
+            debugBoss.chargeAtSpawn = ultimateCharge
             debugBoss.ballsAtSpawn = debugBallsOwned
             debugBoss.windowOpen = true
         }
@@ -4358,7 +4386,7 @@ extension GameEngine {
             if time - spawn >= DebugBoss.window {
                 debugBoss.windowOpen = false
                 let lost = boss.map { debugBoss.healthAtSpawn - $0.health } ?? debugBoss.healthAtSpawn
-                debugLog("chefe \(debugBoss.variant) · janela de \(debugFormat(DebugBoss.window)) s após o spawn: golpes no herói \(debugBoss.heroHurts) · dano no chefe \(debugFormat(100 * lost / max(1, debugBoss.maxHealth)))% · tiros no spawn \(debugBoss.shotsAtSpawn), pico \(debugBoss.maxShots) · ults \(debugBoss.ults) · carga \(debugFormat(debugBoss.chargeAtSpawn))→\(debugFormat(specialEnergy)) · bolas \(debugBoss.ballsAtSpawn)→\(debugBallsOwned)")
+                debugLog("chefe \(debugBoss.variant) · janela de \(debugFormat(DebugBoss.window)) s após o spawn: golpes no herói \(debugBoss.heroHurts) · dano no chefe \(debugFormat(100 * lost / max(1, debugBoss.maxHealth)))% · tiros no spawn \(debugBoss.shotsAtSpawn), pico \(debugBoss.maxShots) · ults \(debugBoss.ults) · carga \(debugFormat(debugBoss.chargeAtSpawn))→\(debugFormat(ultimateCharge)) · bolas \(debugBoss.ballsAtSpawn)→\(debugBallsOwned)")
             }
         }
         if debugBoss.arrivalTime == nil, let boss, boss.position.y >= boss.holdY {

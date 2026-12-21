@@ -735,17 +735,25 @@ final class SoundEngine {
         }
         engine.attach(stingerPlayer)
         engine.connect(stingerPlayer, to: sfxBus, format: format)
+        // The music's ten players are wired now, silent and empty, before the engine starts:
+        // attaching and connecting nodes to a running engine reconfigures the graph on the main
+        // thread, mid-game.
+        wireMusicVoices()
         startEngine()
         let peaks = MusicMix.peaks, rate = sampleRate
+        let audio = MusicBuffers.Format(format: format, chunk: Self.sizzleChunk)
         Task.detached(priority: .utility) { [weak self] in
             // The run music and the entrance stingers first (the menu needs the music now, and
             // the stingers are quick), then the boss cue, which no one hears before the first
             // boss wave. Each set builds in parallel and installs together; the boss entrance
-            // rewinds every loop, so both sets are in step.
+            // rewinds every loop, so both sets are in step. Synthesis AND the cut into buffers
+            // happen here; the main actor only swaps the ready buffers in.
             let (run, stingers) = await MusicSynth.buildRun(sampleRate: rate, peaks: peaks)
-            await self?.installMusic(run, first: .drone, stingers: stingers)
+            let runBuffers = MusicBuffers(loops: run, stingers: stingers, audio: audio)
+            await self?.installMusic(runBuffers, first: .drone)
             let cue = await MusicSynth.buildBoss(sampleRate: rate, peaks: peaks)
-            await self?.installMusic(cue, first: .bossChoir)
+            let cueBuffers = MusicBuffers(loops: cue, stingers: nil, audio: audio)
+            await self?.installMusic(cueBuffers, first: .bossChoir)
         }
 
         configurationObserver = NotificationCenter.default.addObserver(
@@ -1007,19 +1015,17 @@ final class SoundEngine {
         }
     }
 
-    /// Loads `loops` into the voices from `first` on (in `MusicPart` order). The first call
-    /// wires all ten voices (the ones still building stay silent until loaded).
-    private func installMusic(_ loops: [[Float]], first: MusicPart, stingers built: StingerSamples? = nil) {
-        let lap = MusicSynth.frameCount(sampleRate)
-        if musicVoices.isEmpty { wireMusicVoices() }
-        for (k, loop) in loops.enumerated() {
-            musicVoices[first.rawValue + k].load(chunked(loop, lap: lap))
+    /// Loads ready buffers into the voices from `first` on (in `MusicPart` order). The voices
+    /// are wired in `init`; the ones still building stay silent until loaded. Nothing heavy
+    /// runs here: the buffers were cut off the main thread (`MusicBuffers`).
+    private func installMusic(_ built: MusicBuffers, first: MusicPart) {
+        for (k, chunks) in built.loops.enumerated() {
+            musicVoices[first.rawValue + k].load(chunks)
             // Loaded while its mood may already want it: it fades in instead of popping in.
             musicLevels[first.rawValue + k] = 0
         }
-        if let built {
-            stingers = MusicStingers(riser: makeBuffer(built.riser), impact: makeBuffer(built.impact),
-                                     phaseHit: makeBuffer(built.phaseHit))
+        if let ready = built.stingers {
+            stingers = MusicStingers(riser: ready.riser, impact: ready.impact, phaseHit: ready.phaseHit)
         }
     }
 
@@ -1950,13 +1956,32 @@ final class SoundEngine {
     /// several laps has exactly the chunk boundaries of a one-lap loop repeated, and loops of
     /// different lengths fed together always schedule the same frames (they never drift apart).
     private func chunked(_ loop: [Float], lap: Int? = nil) -> [AVAudioPCMBuffer] {
+        Self.chunked(loop, lap: lap, chunk: Self.sizzleChunk, format: format)
+    }
+
+    /// `chunked(_:lap:)` for any thread: the music's loops are cut into buffers next to the
+    /// synthesis, off the main thread (≈ 27 s of audio per loop: copying them on the main actor
+    /// froze the game for ~0.3–0.5 s twice per launch).
+    nonisolated fileprivate static func chunked(_ loop: [Float], lap: Int?, chunk: Int, format: AVAudioFormat) -> [AVAudioPCMBuffer] {
         let period = lap ?? loop.count
-        return stride(from: 0, to: loop.count, by: period).flatMap { lapStart in
-            let lapEnd = min(loop.count, lapStart + period)
-            return stride(from: lapStart, to: lapEnd, by: Self.sizzleChunk).map { start in
-                makeBuffer(Array(loop[start..<min(lapEnd, start + Self.sizzleChunk)]))
+        return loop.withUnsafeBufferPointer { all in
+            stride(from: 0, to: loop.count, by: period).flatMap { lapStart in
+                let lapEnd = min(loop.count, lapStart + period)
+                return stride(from: lapStart, to: lapEnd, by: chunk).map { start in
+                    pcmBuffer(UnsafeBufferPointer(rebasing: all[start..<min(lapEnd, start + chunk)]), format: format)
+                }
             }
         }
+    }
+
+    /// A mono buffer holding a copy of `samples` (one `memcpy`).
+    nonisolated fileprivate static func pcmBuffer(_ samples: UnsafeBufferPointer<Float>, format: AVAudioFormat) -> AVAudioPCMBuffer {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count)))!
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        if let base = samples.baseAddress, samples.count > 0 {
+            buffer.floatChannelData![0].update(from: base, count: samples.count)
+        }
+        return buffer
     }
 
     private func tremolo(_ buffer: AVAudioPCMBuffer, rate: Double) -> AVAudioPCMBuffer {
@@ -2028,6 +2053,29 @@ nonisolated private struct StingerSamples: Sendable {
     var riser: [Float]
     var impact: [Float]
     var phaseHit: [Float]
+}
+
+/// A set of music loops already cut into feeding buffers (and the stingers as buffers), built
+/// on the synthesis task and handed to the main actor whole. Unchecked: the buffers are
+/// written once here and only read (scheduled) afterwards, on the main actor.
+nonisolated private struct MusicBuffers: @unchecked Sendable {
+    /// What the cut needs from the engine, carried into the detached task.
+    struct Format: @unchecked Sendable {
+        let format: AVAudioFormat
+        let chunk: Int
+    }
+
+    let loops: [[AVAudioPCMBuffer]]
+    let stingers: (riser: AVAudioPCMBuffer, impact: AVAudioPCMBuffer, phaseHit: AVAudioPCMBuffer)?
+
+    init(loops: [[Float]], stingers built: StingerSamples?, audio: Format) {
+        let lap = MusicSynth.frameCount(audio.format.sampleRate)
+        self.loops = loops.map { SoundEngine.chunked($0, lap: lap, chunk: audio.chunk, format: audio.format) }
+        func whole(_ x: [Float]) -> AVAudioPCMBuffer {
+            x.withUnsafeBufferPointer { SoundEngine.pcmBuffer($0, format: audio.format) }
+        }
+        stingers = built.map { (whole($0.riser), whole($0.impact), whole($0.phaseHit)) }
+    }
 }
 
 /// The boss entrance's one-shots as buffers: the riser that climbs out of the sudden silence,
