@@ -76,191 +76,206 @@ struct SpellCutInLayer: View {
     }
 }
 
+/// FÚRIA TOTAL, framed by the same war-film cut as the boss intro, shorter and in ember: bars
+/// slam shut, an ember slash reveals the card, it holds with a push-in, and a second slash splits
+/// it in two halves that slide apart and darken as the bars open. Reduce Motion: plain fades.
 private struct SpellCutInCard: View {
     let variant: BossVariant
     let time: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let frameStep = 0.11
 
     private var frames: [UIImage] {
         (1...SpriteAnimations.frameCount).compactMap { UIImage(named: "\(variant.animationBase)_SpellIntro_0\($0)") }
     }
 
     var body: some View {
-        let duration = GameEngine.spellCutInDuration
-        let enter = min(1, time / 0.12)
-        let exit = max(0, (time - (duration - 0.2)) / 0.2)
         let frames = frames
-        ZStack {
-            Color.black.opacity(0.55)
+        let cut = WarCut.fury
+        // Frames start counting once the reveal is mostly done.
+        let frameTime = max(0, time - cut.enter * 0.7)
+        WarCutFrame(cut: cut, time: time, duration: GameEngine.spellCutInDuration, reduceMotion: reduceMotion) { size, phase in
             if !frames.isEmpty {
-                Image(uiImage: frames[min(frames.count - 1, Int(time / 0.11) % frames.count)])
+                Image(uiImage: frames[min(frames.count - 1, Int(frameTime / Self.frameStep) % frames.count)])
                     .resizable()
                     .scaledToFill()
-                    .scaleEffect(1.04 + 0.05 * time / duration)
+                    .frame(width: size.width, height: size.height)
+                    .scaleEffect(phase.zoom)
+                    .frame(width: size.width, height: size.height)
                     .clipped()
+                    .overlay(Color.black.opacity(0.55 * phase.out))
             } else {
-                // Diagonal band sweeping in with the attack's name.
-                VStack(spacing: 6) {
-                    Text("FÚRIA TOTAL")
-                        .font(.system(size: 44, weight: .black, design: .rounded))
-                        .foregroundStyle(LinearGradient(colors: [GamePalette.coral, GamePalette.gold], startPoint: .leading, endPoint: .trailing))
-                        .shadow(color: GamePalette.coral.opacity(0.8), radius: 12)
-                    Text(variant.title)
-                        .font(.headline.weight(.heavy))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .tracking(2)
-                }
-                .padding(.vertical, 26)
-                .frame(maxWidth: .infinity)
-                .background {
-                    Rectangle()
-                        .fill(.black)
-                        .overlay(alignment: .top) { Rectangle().fill(GamePalette.coral).frame(height: 3) }
-                        .overlay(alignment: .bottom) { Rectangle().fill(GamePalette.coral).frame(height: 3) }
-                }
-                .rotationEffect(.degrees(-8))
-                .offset(x: (1 - enter) * -500 + (exit * 500))
-                .scaleEffect(1.15)
+                band(drift: phase.hold)
+                    .scaleEffect(phase.zoom)
+                    .frame(width: size.width, height: size.height)
+                    .opacity(1 - 0.6 * phase.out)
             }
         }
-        .opacity(min(enter, 1 - exit))
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
+        .accessibilityElement()
         .accessibilityLabel("Fúria total")
+    }
+
+    /// Black slash band with the attack's name; it drifts a little along its own slant while held.
+    private func band(drift: Double) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                // A hard, offset ember copy instead of a blurred glow: reads as a war poster and
+                // costs no shadow rasterization while the card animates.
+                title.foregroundStyle(GamePalette.coral.opacity(0.55)).offset(x: 3, y: 3)
+                title.foregroundStyle(LinearGradient(colors: [GamePalette.coral, GamePalette.gold], startPoint: .leading, endPoint: .trailing))
+            }
+            Text(variant.title)
+                .font(.headline.weight(.heavy))
+                .foregroundStyle(.white.opacity(0.85))
+                .tracking(2)
+        }
+        .padding(.vertical, 26)
+        .frame(maxWidth: .infinity)
+        .background {
+            Rectangle()
+                .fill(.black)
+                .overlay(alignment: .top) { Rectangle().fill(GamePalette.coral).frame(height: 3) }
+                .overlay(alignment: .bottom) { Rectangle().fill(GamePalette.coral).frame(height: 3) }
+        }
+        .offset(x: CGFloat(14 - 28 * drift))
+        .rotationEffect(.degrees(-8))
+        .scaleEffect(1.15)
+    }
+
+    private var title: Text {
+        Text("FÚRIA TOTAL").font(.system(size: 44, weight: .black, design: .rounded))
     }
 }
 
-/// The boss's cutscene over the whole screen, framed by a war-film transition so it never just
-/// pops on and off:
-/// - In (`Cut.enter`): the arena darkens while letterbox bars slam shut from the top and the
-///   bottom, then a blade of light slashes across on a diagonal and the cutscene is revealed
-///   behind it, pushed in from close and settling, with a flash on the cut.
-/// - Hold: the frames play (from the end of the reveal) with a slow push-in.
-/// - Out (`Cut.exit`): a second slash on the other diagonal cuts the frame in two, the halves
-///   slide apart along the cut and darken, and the bars open back onto the arena.
-/// All of it fits inside `GameEngine.bossIntroDuration`; Reduce Motion keeps plain fades.
-private struct BossIntroCard: View {
-    let frames: [UIImage]
-    let loops: Bool
+/// Timing and look of the war-film cut shared by the boss intro and the FÚRIA TOTAL card.
+struct WarCut {
+    /// Darkening and bars, then the reveal slash (s).
+    let enter: Double
+    let bars: Double
+    let exit: Double
+    /// How dark the arena gets behind the card.
+    let dim: Double
+    /// Letterbox bar height, as a fraction of the screen height.
+    let barHeight: CGFloat
+    /// Horizontal run of the slash across the screen height (points per screen height).
+    let slant: CGFloat
+    /// Push-in: scale at the start of the reveal, after it, and at the end of the hold.
+    let zoomFrom: CGFloat
+    let zoomHold: CGFloat
+    let zoomEnd: CGFloat
+    /// How far the two halves slide apart on the way out (fraction of the screen height).
+    let split: CGFloat
+    let blade: Color
+    let flash: Color
+    let flashIn: Double
+    let flashOut: Double
+
+    static let bossIntro = WarCut(
+        enter: 0.4, bars: 0.16, exit: 0.38, dim: 0.7, barHeight: 0.08, slant: 0.55,
+        zoomFrom: 1.16, zoomHold: 1.03, zoomEnd: 1.07, split: 0.3,
+        blade: Color(red: 1, green: 0.86, blue: 0.8), flash: .white, flashIn: 0.32, flashOut: 0.22
+    )
+
+    /// Shorter (the card lasts `GameEngine.spellCutInDuration` = 1.1 s), taller bars, ember blade
+    /// and an ember flash instead of a white one: the boss's last phase, not its arrival.
+    static let fury = WarCut(
+        enter: 0.26, bars: 0.09, exit: 0.28, dim: 0.62, barHeight: 0.1, slant: 0.55,
+        zoomFrom: 1.14, zoomHold: 1.03, zoomEnd: 1.08, split: 0.28,
+        blade: Color(red: 1, green: 0.55, blue: 0.4), flash: Color(red: 1, green: 0.3, blue: 0.22),
+        flashIn: 0.3, flashOut: 0.2
+    )
+}
+
+/// Where the cut is, handed to the content: its scale and the 0…1 hold and exit progress.
+struct WarCutPhase {
+    let zoom: CGFloat
+    let hold: Double
+    /// Eased exit progress (0 until the exit cut starts).
+    let out: Double
+}
+
+/// The war-film transition around full-screen content, so it never just pops on and off:
+/// - In (`enter`): the arena darkens while letterbox bars slam shut from the top and the bottom,
+///   then a blade of light slashes across on a diagonal and the content is revealed behind it,
+///   pushed in from close and settling, with a flash on the cut.
+/// - Hold: a slow push-in.
+/// - Out (`exit`): a second slash on the other diagonal cuts the frame in two, the halves slide
+///   apart along the cut, and the bars open back onto the arena.
+/// Only shapes, offsets and opacity: no blur, shadow or offscreen pass. Reduce Motion: fades.
+struct WarCutFrame<Content: View>: View {
+    let cut: WarCut
     let time: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private enum Cut {
-        /// Darkening and bars, then the reveal slash.
-        static let enter = 0.4
-        static let bars = 0.16
-        static let exit = 0.38
-        /// Letterbox bar height, as a fraction of the screen height.
-        static let barHeight: CGFloat = 0.08
-        /// Horizontal run of the slash across the screen height (points per screen height).
-        static let slant: CGFloat = 0.55
-        /// Push-in: scale at the start of the reveal, after it, and at the end of the hold.
-        static let zoomFrom: CGFloat = 1.16
-        static let zoomHold: CGFloat = 1.03
-        static let zoomEnd: CGFloat = 1.07
-        /// How far the two halves slide apart on the way out (fraction of the screen height).
-        static let split: CGFloat = 0.3
-        static let blade = Color(red: 1, green: 0.86, blue: 0.8)
-    }
-
-    private static let frameStep = 0.13
-    /// Looping cards: how long frame 1 (subtitle still typing) stays up before the loop starts.
-    private static let loopLead = 0.3
-    private static let loopStep = 0.14
-
-    /// Frame clock: starts when the reveal is done, so the first frame is not wasted under the cut.
-    private var frameTime: Double { max(0, time - Cut.enter * 0.7) }
-
-    /// One-shot: 1, 2, 3, 4, 4, 4…  Looping: 1, then 2, 3, 4, 3, 2, 3, 4… so the hover bobs smoothly.
-    private var frameIndex: Int {
-        let count = frames.count
-        let t = frameTime
-        guard loops, count > 2 else { return min(count - 1, Int(t / Self.frameStep)) }
-        guard t >= Self.loopLead else { return 0 }
-        let cycle = Array(1..<count) + Array((2..<count - 1).reversed())
-        return cycle[Int((t - Self.loopLead) / Self.loopStep) % cycle.count]
-    }
+    let duration: Double
+    let reduceMotion: Bool
+    @ViewBuilder let content: (CGSize, WarCutPhase) -> Content
 
     var body: some View {
-        let duration = GameEngine.bossIntroDuration
-        let exitStart = duration - Cut.exit
+        let exitStart = duration - cut.exit
         // 0…1 phases (ease-out on the way in, ease-in on the way out).
-        let bars = easeOut(min(1, time / Cut.bars))
-        let reveal = easeOut(max(0, min(1, (time - Cut.bars) / (Cut.enter - Cut.bars))))
-        let out = max(0, min(1, (time - exitStart) / Cut.exit))
+        let bars = easeOut(min(1, time / cut.bars))
+        let reveal = easeOut(max(0, min(1, (time - cut.bars) / (cut.enter - cut.bars))))
+        let out = max(0, min(1, (time - exitStart) / cut.exit))
         let outEase = out * out
         let barsOpen = easeOut(max(0, min(1, (out - 0.45) / 0.55)))
-        let hold = max(0, min(1, (time - Cut.enter) / max(0.01, exitStart - Cut.enter)))
-        let zoom = Cut.zoomFrom + (Cut.zoomHold - Cut.zoomFrom) * reveal + (Cut.zoomEnd - Cut.zoomHold) * hold
+        let hold = max(0, min(1, (time - cut.enter) / max(0.01, exitStart - cut.enter)))
+        let zoom = cut.zoomFrom + (cut.zoomHold - cut.zoomFrom) * reveal + (cut.zoomEnd - cut.zoomHold) * hold
 
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                // The arena dims behind the bars as the cut comes in, and comes back on the way out.
-                Color.black.opacity(0.7 * bars * (1 - outEase))
-
                 if reduceMotion {
-                    image(size: size, zoom: 1)
+                    Color.black.opacity(cut.dim * min(1, time / 0.15) * (1 - out))
+                    content(size, WarCutPhase(zoom: 1, hold: 0, out: 0))
                         .opacity(min(1, time / 0.15) * (1 - out))
-                } else if out == 0 {
-                    // Reveal: the frame behind a diagonal slash that sweeps left to right.
-                    image(size: size, zoom: zoom)
-                        .clipShape(DiagonalWipe(progress: reveal, slant: Cut.slant))
-                    BladeLine(progress: reveal, slant: Cut.slant)
-                        .stroke(Cut.blade.opacity(reveal > 0 && reveal < 1 ? 0.95 : 0), lineWidth: 3)
-                    // Flash as the cut finishes.
-                    Color.white.opacity(0.32 * flash(time - Cut.enter, length: 0.16))
                 } else {
-                    // Exit: cut in two along the other diagonal; the halves slide apart and darken.
-                    // Along the cut (top to bottom, unit length) and away from it (to the left).
-                    let travel = Cut.split * size.height * outEase
-                    let n = sqrt(Cut.slant * Cut.slant + 1)
-                    let along = CGSize(width: Cut.slant / n, height: 1 / n)
-                    let apart = CGSize(width: -1 / n, height: Cut.slant / n)
-                    let gap = 24 * outEase
-                    ForEach(0..<2, id: \.self) { half in
-                        // The left half slides down the cut, the right half up it.
-                        let sign: CGFloat = half == 0 ? 1 : -1
-                        image(size: size, zoom: zoom)
-                            .overlay(Color.black.opacity(0.55 * outEase))
-                            .clipShape(SplitHalf(first: half == 0, slant: Cut.slant))
-                            .offset(x: sign * (along.width * travel + apart.width * gap),
-                                    y: sign * (along.height * travel + apart.height * gap))
-                            .opacity(1 - max(0, (out - 0.7) / 0.3))
-                    }
-                    SplitLine(slant: Cut.slant)
-                        .stroke(Cut.blade.opacity(0.95 * flash(time - exitStart, length: 0.18)), lineWidth: 3)
-                    Color.white.opacity(0.22 * flash(time - exitStart, length: 0.12))
-                }
+                    // The arena dims behind the bars as the cut comes in, and comes back on the way out.
+                    Color.black.opacity(cut.dim * bars * (1 - outEase))
 
-                // Letterbox bars, with a thin ember line on their inner edge.
-                VStack(spacing: 0) {
-                    bar(edge: .top)
-                        .frame(height: size.height * Cut.barHeight * bars * (1 - barsOpen))
-                    Spacer(minLength: 0)
-                    bar(edge: .bottom)
-                        .frame(height: size.height * Cut.barHeight * bars * (1 - barsOpen))
+                    if out == 0 {
+                        // Reveal: the content behind a diagonal slash that sweeps left to right.
+                        content(size, WarCutPhase(zoom: zoom, hold: hold, out: 0))
+                            .clipShape(DiagonalWipe(progress: reveal, slant: cut.slant))
+                        BladeLine(progress: reveal, slant: cut.slant)
+                            .stroke(cut.blade.opacity(reveal > 0 && reveal < 1 ? 0.95 : 0), lineWidth: 3)
+                        // Flash as the cut finishes.
+                        cut.flash.opacity(cut.flashIn * flash(time - cut.enter, length: 0.16))
+                    } else {
+                        // Exit: cut in two along the other diagonal; the halves slide apart.
+                        // Along the cut (top to bottom, unit length) and away from it (to the left).
+                        let travel = cut.split * size.height * outEase
+                        let n = sqrt(cut.slant * cut.slant + 1)
+                        let along = CGSize(width: cut.slant / n, height: 1 / n)
+                        let apart = CGSize(width: -1 / n, height: cut.slant / n)
+                        let gap = 24 * outEase
+                        ForEach(0..<2, id: \.self) { half in
+                            // The left half slides down the cut, the right half up it.
+                            let sign: CGFloat = half == 0 ? 1 : -1
+                            content(size, WarCutPhase(zoom: zoom, hold: hold, out: outEase))
+                                .clipShape(SplitHalf(first: half == 0, slant: cut.slant))
+                                .offset(x: sign * (along.width * travel + apart.width * gap),
+                                        y: sign * (along.height * travel + apart.height * gap))
+                                .opacity(1 - max(0, (out - 0.7) / 0.3))
+                        }
+                        SplitLine(slant: cut.slant)
+                            .stroke(cut.blade.opacity(0.95 * flash(time - exitStart, length: 0.18)), lineWidth: 3)
+                        cut.flash.opacity(cut.flashOut * flash(time - exitStart, length: 0.12))
+                    }
+
+                    // Letterbox bars, with a thin ember line on their inner edge.
+                    VStack(spacing: 0) {
+                        bar(edge: .top)
+                            .frame(height: size.height * cut.barHeight * bars * (1 - barsOpen))
+                        Spacer(minLength: 0)
+                        bar(edge: .bottom)
+                            .frame(height: size.height * cut.barHeight * bars * (1 - barsOpen))
+                    }
                 }
             }
             .frame(width: size.width, height: size.height)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private func image(size: CGSize, zoom: CGFloat) -> some View {
-        if !frames.isEmpty {
-            Image(uiImage: frames[frameIndex])
-                .resizable()
-                .scaledToFill()
-                .frame(width: size.width, height: size.height)
-                .scaleEffect(zoom)
-                .frame(width: size.width, height: size.height)
-                .clipped()
-        } else {
-            Color.black
-        }
     }
 
     private func bar(edge: VerticalEdge) -> some View {
@@ -276,6 +291,52 @@ private struct BossIntroCard: View {
     /// 1 at `t` = 0, fading to 0 over `length` (0 before it).
     private func flash(_ t: Double, length: Double) -> Double {
         t < 0 ? 0 : max(0, 1 - t / length)
+    }
+}
+
+/// The boss's cutscene over the whole screen, inside `WarCutFrame` (`WarCut.bossIntro`); all of
+/// it fits inside `GameEngine.bossIntroDuration`.
+private struct BossIntroCard: View {
+    let frames: [UIImage]
+    let loops: Bool
+    let time: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let frameStep = 0.13
+    /// Looping cards: how long frame 1 (subtitle still typing) stays up before the loop starts.
+    private static let loopLead = 0.3
+    private static let loopStep = 0.14
+
+    /// Frame clock: starts when the reveal is done, so the first frame is not wasted under the cut.
+    private var frameTime: Double { max(0, time - WarCut.bossIntro.enter * 0.7) }
+
+    /// One-shot: 1, 2, 3, 4, 4, 4…  Looping: 1, then 2, 3, 4, 3, 2, 3, 4… so the hover bobs smoothly.
+    private var frameIndex: Int {
+        let count = frames.count
+        let t = frameTime
+        guard loops, count > 2 else { return min(count - 1, Int(t / Self.frameStep)) }
+        guard t >= Self.loopLead else { return 0 }
+        let cycle = Array(1..<count) + Array((2..<count - 1).reversed())
+        return cycle[Int((t - Self.loopLead) / Self.loopStep) % cycle.count]
+    }
+
+    var body: some View {
+        let index = frames.isEmpty ? 0 : frameIndex
+        WarCutFrame(cut: .bossIntro, time: time, duration: GameEngine.bossIntroDuration, reduceMotion: reduceMotion) { size, phase in
+            if !frames.isEmpty {
+                Image(uiImage: frames[index])
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .scaleEffect(phase.zoom)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .overlay(Color.black.opacity(0.55 * phase.out))
+            } else {
+                Color.black
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

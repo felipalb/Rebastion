@@ -495,6 +495,7 @@ final class GameScene: SKScene {
         hero.anchorPoint = CGPoint(x: 0.5, y: 0.36)
         heroLayer.addChild(hero)
         heroRim.anchorPoint = hero.anchorPoint
+        heroRim.alpha = Volume.heroRimAlpha
         hero.addChild(heroRim)
         heroAnimator.followers = [heroRim]
         heroAnimator.blend = Volume.blend
@@ -1373,15 +1374,15 @@ final class GameScene: SKScene {
         hero.zRotation = max(-0.18, min(0.18, -heroVelocity / 220 * lean)) + hurtWobble + brakeTip
         heroAnimator.syncGhost()
         // Rim light toward the key light; the muzzle lights it up in the shot's color.
-        heroRim.position = Volume.rimPosition(radius: 30, xScale: hero.xScale)
+        heroRim.position = Volume.rimPosition(radius: Volume.heroRimRadius, xScale: hero.xScale)
         if heroRimFlare > 0.01 {
             heroRimFlare *= CGFloat(exp(-dt * Volume.rimFlareDecay))
             heroRim.color = Volume.rimColor.mixed(with: heroRimFlareColor, by: min(1, heroRimFlare / Volume.rimFlare))
-            heroRim.alpha = Volume.rimAlpha + heroRimFlare
+            heroRim.alpha = Volume.heroRimAlpha + heroRimFlare
         } else if heroRimFlare > 0 {
             heroRimFlare = 0
             heroRim.color = Volume.rimColor
-            heroRim.alpha = Volume.rimAlpha
+            heroRim.alpha = Volume.heroRimAlpha
         }
 
         // Contact shadow: stretched along a dash, pulled under the recoil, smaller and fainter
@@ -2389,7 +2390,8 @@ final class GameScene: SKScene {
             frame: heroAnimator.frame,
             dt: hitStop > 0 ? 0 : dt,
             tint: Neon.coral,
-            tintAmount: hurt
+            tintAmount: hurt,
+            rim: (heroRim.position, heroRim.color, heroRimFlare)
         )
     }
 

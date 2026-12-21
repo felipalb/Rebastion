@@ -88,6 +88,9 @@ final class HeroGearRig {
         let node = SKSpriteNode()
         /// Holds the previous pose's frame for a short cross-fade, like the hero's own ghost.
         let ghost = SKSpriteNode()
+        /// Key-light rim (see `Volume`): a copy of the piece's frame under the hero's body, so it
+        /// lights only the outer edge of the armored silhouette.
+        let rim: SKSpriteNode
         var rarity: UpgradeRarity?
         var shown: String?
         var pop: CGFloat = 0
@@ -100,6 +103,9 @@ final class HeroGearRig {
                 sprite.anchorPoint = CGPoint(x: 0.5, y: anchorY)
                 sprite.alpha = 0
             }
+            rim = Volume.makeRim(for: node)
+            rim.alpha = Volume.gearRimAlpha
+            node.addChild(rim)
         }
     }
 
@@ -118,6 +124,9 @@ final class HeroGearRig {
         for slot in HeroGearSlot.allCases {
             let piece = Piece(slot: slot, size: heroSize, anchorY: anchorY)
             let layer = slot == .voidCape || slot == .reactorHalo ? back : front
+            // Front pieces: the rim goes under the hero's body (and its own rim), above the back
+            // pieces. Back pieces: right under the piece.
+            piece.rim.zPosition = layer === front ? -(front.zPosition + 0.05) : -0.01
             layer.addChild(piece.ghost)
             layer.addChild(piece.node)
             pieces.append(piece)
@@ -175,8 +184,11 @@ final class HeroGearRig {
         ghost.run(.sequence([.group([grow, .fadeOut(withDuration: 0.45)]), .removeFromParent()]))
     }
 
-    /// `frame` is the hero's texture index (`FrameAnimator.frame`).
-    func update(pose: Pose, frame rawFrame: Int, dt: Double, tint: UIColor?, tintAmount: CGFloat) {
+    /// `frame` is the hero's texture index (`FrameAnimator.frame`). `rim` is the hero's own rim
+    /// (offset in the hero's space, color and flare over the base alpha), so the armor catches the
+    /// same light and the same muzzle flare as the body.
+    func update(pose: Pose, frame rawFrame: Int, dt: Double, tint: UIColor?, tintAmount: CGFloat,
+                rim: (offset: CGPoint, color: UIColor, flare: CGFloat)) {
         GearTextures.warmUp()
         let poseChanged = pose != self.pose
         self.pose = pose
@@ -190,6 +202,9 @@ final class HeroGearRig {
                 piece.ghost.run(.fadeOut(withDuration: 0.06))
             }
             show(piece)
+            piece.rim.position = rim.offset
+            piece.rim.color = rim.color
+            piece.rim.alpha = Volume.gearRimAlpha + rim.flare
 
             piece.pop *= CGFloat(exp(-dt * 9))
             piece.flash = max(0, piece.flash - CGFloat(dt) * 3.5)
@@ -215,5 +230,6 @@ final class HeroGearRig {
         guard name != piece.shown else { return }
         piece.shown = name
         piece.node.texture = GearTextures.texture(name)
+        piece.rim.texture = piece.node.texture
     }
 }

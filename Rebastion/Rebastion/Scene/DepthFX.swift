@@ -50,6 +50,12 @@ enum Volume {
     static let rimMinOffset: CGFloat = 1.3
     static let rimAlpha: CGFloat = 0.55
     static let rimColor = UIColor(red: 0.78, green: 0.9, blue: 1, alpha: 1)
+    /// The hero is drawn bigger than its body radius and wears armor that hides the body's
+    /// silhouette, so its rim is measured on a larger radius and a little brighter; every armor
+    /// piece carries its own rim (dimmer: metal edges read hot fast).
+    static let heroRimRadius: CGFloat = 40
+    static let heroRimAlpha: CGFloat = 0.62
+    static let gearRimAlpha: CGFloat = 0.5
     /// On a shot the rim flares in the muzzle's color, decaying at this rate (1/s).
     static let rimFlare: CGFloat = 0.6
     static let rimFlareDecay = 7.0
