@@ -22,19 +22,64 @@ enum BossIntroArt {
         preparing = variant
         let names = names(variant)
         Task {
-            var frames: [UIImage] = []
-            for name in names {
-                guard let image = UIImage(named: name) else { continue }
-                frames.append(await image.byPreparingForDisplay() ?? image)
-            }
+            let frames = await decoded(names)
             guard preparing == variant else { return }
             preparing = nil
             loaded = (variant, frames)
         }
     }
 
+    /// Drops the intro frames once the intro is over and starts decoding the same boss's
+    /// FÚRIA TOTAL frames (`<base>_SpellIntro_…`, only some bosses have them), so the final
+    /// phase's card never decodes full-screen images on the spot. Peak memory stays the same:
+    /// one boss's set of full-screen frames at a time.
     static func release() {
+        let variant = loaded?.variant
         loaded = nil
+        if let variant { prepareSpell(variant) }
+    }
+
+    // MARK: FÚRIA TOTAL frames
+
+    private static var spell: (variant: BossVariant, frames: [UIImage])?
+    private static var preparingSpell: BossVariant?
+
+    static func spellFrames(for variant: BossVariant) -> [UIImage] {
+        if let spell, spell.variant == variant { return spell.frames }
+        // Not prepared in time: lazy images, decoded on first draw.
+        let frames = spellNames(variant).compactMap { UIImage(named: $0) }
+        spell = (variant, frames)
+        return frames
+    }
+
+    static func prepareSpell(_ variant: BossVariant) {
+        guard spell?.variant != variant, preparingSpell != variant else { return }
+        preparingSpell = variant
+        let names = spellNames(variant)
+        Task {
+            let frames = await decoded(names)
+            guard preparingSpell == variant else { return }
+            preparingSpell = nil
+            spell = (variant, frames)
+        }
+    }
+
+    static func releaseSpell() {
+        spell = nil
+    }
+
+    /// Decoded off the main thread (`byPreparingForDisplay`); missing names are skipped.
+    private static func decoded(_ names: [String]) async -> [UIImage] {
+        var frames: [UIImage] = []
+        for name in names {
+            guard let image = UIImage(named: name) else { continue }
+            frames.append(await image.byPreparingForDisplay() ?? image)
+        }
+        return frames
+    }
+
+    private static func spellNames(_ variant: BossVariant) -> [String] {
+        (1...SpriteAnimations.frameCount).map { "\(variant.animationBase)_SpellIntro_0\($0)" }
     }
 
     /// Mecha and Seraph cards are animated scenes: frame 1 types the subtitle, frames 2…4 loop the
@@ -72,6 +117,7 @@ struct SpellCutInLayer: View {
     var body: some View {
         if let time = engine.spellCutInElapsed {
             SpellCutInCard(variant: engine.bossVariant, time: time)
+                .onDisappear { BossIntroArt.releaseSpell() }
         }
     }
 }
@@ -86,9 +132,8 @@ private struct SpellCutInCard: View {
 
     private static let frameStep = 0.11
 
-    private var frames: [UIImage] {
-        (1...SpriteAnimations.frameCount).compactMap { UIImage(named: "\(variant.animationBase)_SpellIntro_0\($0)") }
-    }
+    /// Decoded in the background after the boss intro (`BossIntroArt.prepareSpell`).
+    private var frames: [UIImage] { BossIntroArt.spellFrames(for: variant) }
 
     var body: some View {
         let frames = frames

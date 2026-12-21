@@ -599,7 +599,10 @@ final class SoundEngine {
     func stop(_ sound: Sound) {
         let now = CACurrentMediaTime()
         for voice in players.indices where voiceSound[voice] == sound && voiceEnds[voice] > now {
-            players[voice].stop()
+            // Muted rather than `stop()`ped (that blocks the main thread ≈ 11 ms); the duck
+            // refresh reads `voiceBaseVolume`, so it stays silent until the voice is reused.
+            voiceBaseVolume[voice] = 0
+            players[voice].volume = 0
             voiceEnds[voice] = now
         }
     }
@@ -1053,6 +1056,7 @@ final class SoundEngine {
     /// every loop from bar 1, so the boss cue's first downbeat lands with the hit.
     func updateMusic(_ mood: MusicMood) {
         guard musicVoices.count == MusicPart.allCases.count else { return }
+        startNextIdlePlayer()
         let now = CACurrentMediaTime()
         // Not fed for a while (app in the background): the loops ran dry, so come back with a
         // fresh fade-in instead of popping in at the old level.
@@ -1121,7 +1125,7 @@ final class SoundEngine {
                 // The boss cue restarts on its first bar, under the impact.
                 musicVoices.forEach { $0.rewind() }
                 musicSnapUntil = now + MusicMix.snapFor
-                if allowed { playStinger(stingers.impact, volume: MusicMix.impactLevel) } else { stingerPlayer.stop() }
+                if allowed { playStinger(stingers.impact, volume: MusicMix.impactLevel) } else { cutStinger() }
             } else if phase > lastBossPhase {
                 // The first phase of a boss that came in without an entrance sets no hit.
                 if lastBossPhase > 0, allowed { playStinger(stingers.phaseHit, volume: MusicMix.phaseHitLevel) }
@@ -1129,17 +1133,38 @@ final class SoundEngine {
             }
             return
         }
-        if wasEntrance && !mood.isEntrance { stingerPlayer.stop() }
+        if wasEntrance && !mood.isEntrance { cutStinger() }
         if mood != lastMood, lastMood.bossPhase != nil { lastBossPhase = 0 }
+    }
+
+    /// `AVAudioPlayerNode.play()` on a stopped player blocks the main thread for one I/O cycle
+    /// (≈ 11 ms, measured), so ten loops started in the same frame (the boss cue landing, the
+    /// music's first audible frame) froze the game for ~115 ms. Every loop and the stinger are
+    /// started once, one per frame, as soon as the engine runs, and then never stopped (see
+    /// `LoopVoice.stop`): feeding them is only scheduling, which costs nothing, and the loops
+    /// fed in the same frame start in step.
+    private func startNextIdlePlayer() {
+        guard engine.isRunning else { return }
+        let idle = musicVoices.first { !$0.player.isPlaying }?.player
+            ?? [sizzleCalm, sizzleNear].first { !$0.player.isPlaying }?.player
+            ?? (stingerPlayer.isPlaying ? nil : stingerPlayer)
+        guard let idle else { return }
+        idle.volume = 0
+        idle.play()
     }
 
     private func playStinger(_ buffer: AVAudioPCMBuffer, volume: Float) {
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
-        stingerPlayer.stop()
+        // `.interrupts` instead of `stop()` + schedule: stop() blocks the main thread ≈ 11 ms.
         stingerPlayer.volume = volume
-        stingerPlayer.scheduleBuffer(buffer, completionHandler: nil)
-        stingerPlayer.play()
+        stingerPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        if !stingerPlayer.isPlaying { stingerPlayer.play() }
+    }
+
+    /// Cuts the stinger without `stop()` (which blocks): muted, it plays out silently.
+    private func cutStinger() {
+        stingerPlayer.volume = 0
     }
 
     private func startEngine() {
@@ -2009,13 +2034,8 @@ private final class LoopVoice {
 
     func feed(lead: AVAudioFramePosition) {
         guard !chunks.isEmpty else { return }
-        if !running || !player.isPlaying {
-            player.stop()
-            player.play()
-            running = true
-            scheduledFrames = 0
-        }
-        let played = player.lastRenderTime.flatMap { player.playerTime(forNodeTime: $0) }?.sampleTime ?? 0
+        if !running || !player.isPlaying { restart() }
+        let played = playhead
         // Starved (e.g. after a frame hitch): restart the count from the playhead.
         if scheduledFrames < played { scheduledFrames = played }
         while scheduledFrames - played < lead {
@@ -2026,9 +2046,14 @@ private final class LoopVoice {
         }
     }
 
+    /// Silent at once; what is still queued (at most the feed's lead) plays out muted and the
+    /// player idles until the next `feed`. Never `player.stop()` here: it blocks the main thread
+    /// until the render thread lets go of the node, about one I/O cycle (≈ 11 ms) per player, so
+    /// the ten music loops stopped together froze the game for ~120 ms (the boss entrance's
+    /// silence, and again on the landing's rewind).
     func stop() {
         guard running else { return }
-        player.stop()
+        player.volume = 0
         running = false
     }
 
@@ -2039,12 +2064,30 @@ private final class LoopVoice {
         next = 0
     }
 
-    /// Back to the loop's first frame (stopped; the next `feed` starts it there). Rewinding
+    /// Back to the loop's first frame (muted; the next `feed` starts it there). Rewinding
     /// every loop in the same call keeps them in step.
     func rewind() {
-        player.stop()
+        player.volume = 0
         running = false
         next = 0
+    }
+
+    /// (Re)starts the loop at chunk `next` without stopping the player (see `stop`):
+    /// `.interrupts` drops whatever is still queued, on the render thread. The callers set the
+    /// voice's level every frame, so the muted volume of `stop`/`rewind` is restored there.
+    /// The player is normally already playing (`SoundEngine.startNextIdlePlayer`); `play()`
+    /// here is only the fallback, and it blocks ≈ 11 ms.
+    private func restart() {
+        let chunk = chunks[next]
+        next = (next + 1) % chunks.count
+        player.scheduleBuffer(chunk, at: nil, options: .interrupts, completionHandler: nil)
+        if !player.isPlaying { player.play() }
+        running = true
+        scheduledFrames = playhead + AVAudioFramePosition(chunk.frameLength)
+    }
+
+    private var playhead: AVAudioFramePosition {
+        player.lastRenderTime.flatMap { player.playerTime(forNodeTime: $0) }?.sampleTime ?? 0
     }
 }
 
@@ -2101,8 +2144,10 @@ private struct MusicStingers {
         guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(length)),
               let dst = out.floatChannelData?[0], let src = riser.floatChannelData?[0] else { return nil }
         out.frameLength = AVAudioFrameCount(length)
-        for i in 0..<pad { dst[i] = 0 }
-        for i in 0..<(total - skip) { dst[pad + i] = src[skip + i] }
+        // Block copies: this runs on the main thread on the boss wave's first frame, and the
+        // per-sample loops took ~30 ms there (Debug).
+        dst.update(repeating: 0, count: pad)
+        (dst + pad).update(from: src + skip, count: total - skip)
         // Entered part-way: a 10 ms fade-in, so it never clicks on.
         if skip > 0 {
             let fade = min(Int(0.01 * sr), total - skip)

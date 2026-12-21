@@ -35,8 +35,7 @@ enum SpriteAnimations {
         let textures = (1...frameCount).map { index -> SKTexture in
             let name = "\(art)_0\(index)"
             guard let image = UIImage(named: name) else { return SKTexture(imageNamed: name) }
-            // Boss props (the Seraph's swords) are drawn much bigger than ordinary shots.
-            return SKTexture(image: downsample(image, to: art.hasPrefix("SpriteBoss") ? 256 : 128))
+            return SKTexture(image: downsample(image, to: projectilePixels(art)))
         }
         cache[art] = textures
         return textures
@@ -81,11 +80,33 @@ enum SpriteAnimations {
         }
     }
 
-    /// Decodes one queued action. Call once per frame.
+    /// Queued actions being decoded off the main thread right now (at most `maxWarming`).
+    private static var warming = 0
+    private static let maxWarming = 3
+
+    /// Call once per frame: hands the next queued action to a background task (up to
+    /// `maxWarming` at once), which decodes and downsamples its frames; the textures are made
+    /// back on the main thread.
+    /// Decoding here on the main thread cost ~20–25 ms a frame, a dozen frames in a row when a
+    /// boss wave opened. A clip asked for before its turn still decodes on the spot (`frames`).
     static func warmUp() {
-        guard !warmUpQueue.isEmpty else { return }
+        guard warming < maxWarming, !warmUpQueue.isEmpty else { return }
         let next = warmUpQueue.removeFirst()
-        _ = next.action.isEmpty ? projectileFrames(next.base) : frames(next.base, next.action)
+        let key = next.action.isEmpty ? next.base : "\(next.base)_\(next.action)"
+        guard cache[key] == nil else { return }
+        let pixels = next.action.isEmpty ? projectilePixels(next.base) : pixelSize(for: next.base)
+        let names = (1...frameCount).map { "\(key)_0\($0)" }
+        warming += 1
+        Task.detached(priority: .utility) {
+            let images = names.map { name in UIImage(named: name).map { downsample($0, to: pixels) } }
+            await MainActor.run {
+                warming -= 1
+                guard cache[key] == nil else { return }
+                cache[key] = zip(names, images).map { name, image in
+                    image.map { SKTexture(image: $0) } ?? SKTexture(imageNamed: name)
+                }
+            }
+        }
     }
 
     /// Bosses are big; only the one currently in play is kept around.
@@ -106,7 +127,13 @@ enum SpriteAnimations {
         return 256
     }
 
-    private static func downsample(_ image: UIImage, to pixels: Int) -> UIImage {
+    /// Shots are drawn small; boss props (the Seraph's swords) much bigger than ordinary shots.
+    private static func projectilePixels(_ art: String) -> Int {
+        art.hasPrefix("SpriteBoss") ? 256 : 128
+    }
+
+    /// Thread-safe (UIGraphicsImageRenderer), so the warm-up runs it off the main thread.
+    private nonisolated static func downsample(_ image: UIImage, to pixels: Int) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let size = CGSize(width: pixels, height: pixels)

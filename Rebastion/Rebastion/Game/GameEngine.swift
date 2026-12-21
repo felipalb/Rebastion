@@ -3527,6 +3527,25 @@ final class GameEngine {
 
     // MARK: Upgrades
 
+    /// A throwaway engine holding one card of every kind (common, rare, legendary, fusion,
+    /// pact, refusal), for the menu to build an invisible `UpgradeView` once. The first upgrade
+    /// sheet of a run otherwise paid SwiftUI's first-use costs (type lookups, layout, glyphs,
+    /// the material) in the middle of play: one 80–370 ms frame.
+    static func upgradeWarmUp() -> GameEngine {
+        let engine = GameEngine()
+        var choices: [UpgradeOption] = []
+        for rarity in [UpgradeRarity.common, .rare, .legendary] {
+            if let passive = Passive.allCases.first(where: { $0.rarity == rarity }) { choices.append(.passive(passive)) }
+        }
+        if let ball = BallType.allCases.first(where: { $0.recipe == nil }) { choices.append(.newBall(ball)) }
+        if let fusion = BallType.allCases.first(where: { $0.recipe != nil }) { choices.append(.fuse(fusion)) }
+        if let curse = PactCurse.allCases.first { choices.append(.pact(curse)) }
+        choices.append(.refusePact)
+        engine.upgradeChoices = choices
+        engine.upgradeContext = .levelUp
+        return engine
+    }
+
     private func presentUpgrade(_ context: UpgradeContext) {
         if context == .levelUp { pendingLevelUps = max(0, pendingLevelUps - 1) }
         let choices = makeChoices(context)

@@ -5,7 +5,7 @@ import QuartzCore
 /// Debug builds only: launching with `-frameProbe YES` logs the main thread's frame times, to
 /// measure hitches without Instruments. Every 5 s of wall clock it prints one `[FRAME]` line
 /// (mean frame, frames over 25 ms, worst frame, and the counters below), and every frame over
-/// 80 ms gets its own line with the engine's state at that moment.
+/// 80 ms (`-frameProbePeak`) gets its own line with the engine's state at that moment.
 ///
 /// Frame time is the gap between display-link callbacks on the main run loop, so it catches
 /// any main-thread stall (SpriteKit update, SwiftUI, audio setup, texture loads), not only the
@@ -13,6 +13,11 @@ import QuartzCore
 final class DebugFrameProbe: NSObject {
     static let shared = DebugFrameProbe()
     static let enabled = UserDefaults.standard.bool(forKey: "frameProbe")
+    /// `-frameProbePeak N`: frames over N ms get their own line (default 80).
+    static let peakMs: Double = {
+        let value = UserDefaults.standard.double(forKey: "frameProbePeak")
+        return value > 0 ? value : 80
+    }()
 
     /// Named counters any debug code can bump (`DebugFrameProbe.bump("GameView")`); printed and
     /// reset with each window, so they read as "per 5 s".
@@ -54,8 +59,10 @@ final class DebugFrameProbe: NSObject {
         total += ms
         worst = max(worst, ms)
         if ms > 25 { slow += 1 }
-        if ms > 80 {
-            print(String(format: "[FRAME] pico %.0f ms em t=%.2f s · %@", ms, now - launch, context?() ?? ""))
+        if ms > Self.peakMs {
+            // `unix` is the wall clock, to line the peak up with an Instruments trace.
+            print(String(format: "[FRAME] pico %.0f ms em t=%.2f s unix=%.3f · %@", ms, now - launch,
+                         Date().timeIntervalSince1970, context?() ?? ""))
         }
         guard now - windowStart >= 5 else { return }
         let counts = Self.counters.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
