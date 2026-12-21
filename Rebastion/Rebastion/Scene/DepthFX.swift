@@ -37,6 +37,53 @@ enum Depth {
     }
 }
 
+/// Volume behind the frames (hero and enemies). The art is flat, so these cheap layers give it
+/// a body: a rim of key light on the top-left edge (a tinted copy of the frame drawn just behind
+/// it, nudged toward the light, so only the lit edge peeks out), in-betweens that dissolve one
+/// frame into the next, a contact shadow that shrinks and fades as the body lifts, a perspective
+/// scale by depth (farther up the arena reads smaller), a turn foreshortening while banking and a
+/// crouch before each shot. All of it is one extra sprite per character and plain transforms:
+/// no effect nodes, filters or 3D renderers.
+enum Volume {
+    /// Rim light: offset toward the key light, in body radii (with a floor in points).
+    static let rimOffset: CGFloat = 0.07
+    static let rimMinOffset: CGFloat = 1.3
+    static let rimAlpha: CGFloat = 0.55
+    static let rimColor = UIColor(red: 0.78, green: 0.9, blue: 1, alpha: 1)
+    /// On a shot the rim flares in the muzzle's color, decaying at this rate (1/s).
+    static let rimFlare: CGFloat = 0.6
+    static let rimFlareDecay = 7.0
+    /// In-between: the old frame dissolves into the new one over this fraction of a frame (capped).
+    static let blend = 0.4
+    static let blendMax = 0.06
+    /// Perspective by depth: scale at the top of the arena and at the defense line.
+    static let farScale: CGFloat = 0.95
+    static let nearScale: CGFloat = 1.02
+    /// Banking also turns the body away a little: width lost per radian of bank.
+    static let turnSquash: CGFloat = 0.5
+    /// Wind-up crouch before a shot (squash at the end of the wind-up).
+    static let crouch: CGFloat = 0.07
+    /// Contact shadow: lift (points, in radii) at which it is half its size.
+    static let shadowLift: CGFloat = 2.5
+
+    /// The world-fixed top-left offset in a sprite's own space (its xScale may be mirrored).
+    static func rimPosition(radius: CGFloat, xScale: CGFloat) -> CGPoint {
+        let d = max(rimMinOffset, radius * rimOffset)
+        return CGPoint(x: xScale >= 0 ? -d : d, y: d)
+    }
+
+    static func makeRim(for sprite: SKSpriteNode) -> SKSpriteNode {
+        let rim = SKSpriteNode(color: .clear, size: sprite.size)
+        rim.anchorPoint = sprite.anchorPoint
+        rim.color = rimColor
+        rim.colorBlendFactor = 1
+        rim.blendMode = .add
+        rim.alpha = rimAlpha
+        rim.zPosition = -0.02
+        return rim
+    }
+}
+
 /// Shockwave rings lying on the floor (squashed into ellipses by the camera tilt), pooled.
 final class FloorRings {
     private let layer: SKNode

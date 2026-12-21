@@ -135,6 +135,12 @@ final class FrameAnimator {
     let sprite: SKSpriteNode
     /// Extra sprites (e.g. the white hit-flash overlay) that must always show the same frame.
     var followers: [SKSpriteNode] = []
+    /// In-betweens: on every frame step inside a clip, the old frame dissolves into the new one
+    /// over this fraction of a frame (0 = hard cuts), capped at `Volume.blendMax` seconds.
+    var blend = 0.0
+    /// Seconds left (and total) of the running in-between dissolve.
+    private var inbetween = 0.0
+    private var inbetweenLength = 0.0
 
     private(set) var clip = ""
     private(set) var playback: Playback = .loop
@@ -169,7 +175,8 @@ final class FrameAnimator {
             self.fps = fps
             return
         }
-        if fade > 0 { crossfade(fade) }
+        inbetween = 0
+        if fade > 0 { crossfade(fade) } else if !ghost.hasActions() { ghost.alpha = 0 }
         self.clip = clip
         self.frames = frames
         self.sequence = sequence ?? Array(frames.indices)
@@ -194,6 +201,7 @@ final class FrameAnimator {
         ghostXScale = sprite.xScale
         ghost.xScale = 1
         ghost.removeAllActions()
+        inbetween = 0
         ghost.alpha = 1
         let fade = SKAction.fadeOut(withDuration: duration)
         fade.timingMode = .easeIn
@@ -228,6 +236,10 @@ final class FrameAnimator {
                 isFinished = true
             }
         }
+        if inbetween > 0 {
+            inbetween -= dt
+            ghost.alpha = inbetween > 0 ? CGFloat(inbetween / inbetweenLength) : 0
+        }
         apply()
         syncGhost()
     }
@@ -236,6 +248,19 @@ final class FrameAnimator {
         guard !sequence.isEmpty else { return }
         let frame = sequence[min(sequence.count - 1, Int(time * fps))]
         guard frame != shownFrame, frames.indices.contains(frame) else { return }
+        // A step inside the clip (not a clip switch, nor over a running cross-fade): leave the old
+        // frame on top and dissolve it, so 4-frame cycles read as motion instead of a slideshow.
+        if blend > 0, shownFrame >= 0, !ghost.hasActions(), let old = sprite.texture {
+            ghost.texture = old
+            ghost.size = sprite.size
+            ghost.color = sprite.color
+            ghost.colorBlendFactor = sprite.colorBlendFactor
+            ghostXScale = sprite.xScale
+            ghost.xScale = 1
+            ghost.alpha = 1
+            inbetweenLength = min(Volume.blendMax, blend / fps)
+            inbetween = inbetweenLength
+        }
         shownFrame = frame
         sprite.texture = frames[frame]
         for follower in followers {

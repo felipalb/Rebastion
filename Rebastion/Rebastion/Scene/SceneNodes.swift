@@ -39,6 +39,10 @@ final class EnemyNode: SKNode {
     private let groundShadow: SKSpriteNode
     private let sprite: SKSpriteNode
     private let flashSprite: SKSpriteNode
+    /// Key-light rim behind the frame (see `Volume`).
+    private let rim: SKSpriteNode
+    private var rimFlare: CGFloat = 0
+    private var rimFlareColor: UIColor = .white
     private let animator: FrameAnimator
     private let base: String
     private let accent: UIColor
@@ -91,6 +95,14 @@ final class EnemyNode: SKNode {
     private var attackTime = 1.0
     /// Seconds since the node appeared: drives the drop-in stretch (see `EntryFeel`).
     private var entryAge = 0.0
+    /// The boss's drop (set by the scene during its entrance): height of the body above its
+    /// shadow, extra size while high, and how fast it is falling (0…1, stretches it).
+    private var airHeight: CGFloat = 0
+    private var airScale: CGFloat = 1
+    private var airFall: CGFloat = 0
+    /// Perspective scale by depth in the arena (see `Volume`).
+    private var depthScale: CGFloat = Volume.farScale
+    private var lineYCache: CGFloat = 1
     private(set) var isDying = false
 
     /// Entrance and exit motion: drawn tall while it drops in (easing out over `stretchTime`),
@@ -124,8 +136,10 @@ final class EnemyNode: SKNode {
         flashSprite.blendMode = .add
         flashSprite.alpha = 0
         flashSprite.zPosition = 0.1
+        rim = Volume.makeRim(for: sprite)
         animator = FrameAnimator(sprite: sprite)
-        animator.followers = [flashSprite]
+        animator.followers = [flashSprite, rim]
+        animator.blend = Volume.blend
         groundShadow = Depth.makeShadow(radius: enemy.radius, alpha: Depth.enemyShadowAlpha)
         groundShadow.zPosition = -0.9
         super.init()
@@ -147,6 +161,7 @@ final class EnemyNode: SKNode {
             self.aura = aura
         }
         body.addChild(sprite)
+        sprite.addChild(rim)
         sprite.addChild(flashSprite)
 
         if let facing = enemy.shieldFacing {
@@ -215,6 +230,7 @@ final class EnemyNode: SKNode {
     /// `time` is the engine clock (only the hatching splitter children read it).
     func sync(_ enemy: Enemy, dt: Double, lineY: CGFloat, time: Double) {
         guard !isDying else { return }
+        lineYCache = lineY
         isFrozen = enemy.status.isFrozen && enemy.kind != .boss
         if enemy.splitBornAt != nil, !hatched { updateDaze(enemy, time: time) }
         if let hydra = enemy.hydra { syncHydra(hydra, enemy: enemy, dt: dt) }
@@ -293,6 +309,8 @@ final class EnemyNode: SKNode {
     func attack() {
         guard !isDying, state != .hydra, state != .charge, state != .finale else { return }
         attackTime = 0
+        rimFlare = Volume.rimFlare
+        rimFlareColor = accent
         enter(.attack)
         animator.play("attack", frames: frames("Attack"), sequence: [2, 3], fps: 8, playback: .once, fade: 0.04)
         let muzzle = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: radius * 1.6, height: radius * 1.6))
@@ -342,6 +360,16 @@ final class EnemyNode: SKNode {
         groundShadow.run(.fadeOut(withDuration: 0.1))
         hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
         run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
+    }
+
+    /// The scene drives the boss's drop with this (0 = on its post). The root stays at the post,
+    /// so the shadow waits on the floor while the body comes down onto it.
+    func setAirborne(_ height: CGFloat, scale: CGFloat, falling: CGFloat) {
+        // Applied to the body right away too: on the spawn frame the body was already placed.
+        body.position.y += max(0, height) - airHeight
+        airHeight = max(0, height)
+        airScale = scale
+        airFall = max(0, min(1, falling))
     }
 
     // MARK: Hydra
@@ -599,7 +627,7 @@ final class EnemyNode: SKNode {
         switch state {
         case .entrance:
             if kind == .boss {
-                if atPost { land() }
+                if atPost, airHeight <= 0.5 { land() }
             } else if animator.isFinished {
                 // Lands from the drop-in with a jelly squash.
                 squashTime = 0
@@ -754,17 +782,44 @@ final class EnemyNode: SKNode {
             attackLift = CGFloat(sin(p * .pi)) * 3
         }
 
+        // Wind-up: it gathers itself (crouches) until the shot springs it back up.
+        let crouch = state == .windup ? Volume.crouch * CGFloat(min(1, stateTime / Self.windupLead)) : 0
+
         // Dazed: the head lolls from side to side (fading out with the daze).
         let sway = daze * DizzyStars.sway * CGFloat(sin(t * DizzyStars.swayRate))
-        body.position = CGPoint(x: knock.dx, y: knock.dy + bob + attackLift)
+        let lift = bob + attackLift + airHeight
+        body.position = CGPoint(x: knock.dx, y: knock.dy + lift - crouch * radius * 0.6)
         body.zRotation = tilt + bank + sway
         if dizzy != nil { updateDizzy(dt: dt * rate) }
         // Drop-in: drawn tall and narrow, easing back to round (the boss marches in instead).
         entryAge += dt
         let entry = kind == .boss ? 0 : CGFloat(max(0, 1 - entryAge / EntryFeel.stretchTime))
-        let stretch = entry * entry * EntryFeel.stretch
-        body.xScale = 1 + breathe + squash + attackScale - stretch * 0.6
-        body.yScale = 1 - breathe * 0.6 - squash + attackScale * 0.4 + stretch
+        let stretch = entry * entry * EntryFeel.stretch + airFall * 0.12
+        // Perspective: farther up the arena is drawn a touch smaller; banking turns the body.
+        let depthGoal = Volume.farScale + (Volume.nearScale - Volume.farScale) * max(0, min(1, enemy.position.y / max(1, lineYCache)))
+        depthScale += (depthGoal - depthScale) * CGFloat(min(1, dt * 4))
+        let size = depthScale * airScale
+        let turn = 1 - abs(bank) * Volume.turnSquash
+        body.xScale = size * turn * (1 + breathe + squash + attackScale - stretch * 0.6 + crouch * 0.6)
+        body.yScale = size * (1 - breathe * 0.6 - squash + attackScale * 0.4 + stretch - crouch)
+
+        // Contact shadow: smaller and fainter the higher the body is off the floor.
+        let up = max(0, lift) / (radius * Volume.shadowLift)
+        let contact = 1 / (1 + up)
+        groundShadow.setScale(depthScale * (0.45 + 0.55 * contact))
+        groundShadow.alpha = Depth.enemyShadowAlpha * (0.3 + 0.7 * contact)
+
+        // Rim light: world-fixed toward the key light; it flares in the muzzle color on a shot.
+        rim.position = Volume.rimPosition(radius: radius, xScale: sprite.xScale)
+        if rimFlare > 0.01 {
+            rimFlare *= CGFloat(exp(-dt * Volume.rimFlareDecay))
+            rim.color = Volume.rimColor.mixed(with: rimFlareColor, by: min(1, rimFlare / Volume.rimFlare))
+            rim.alpha = Volume.rimAlpha + rimFlare
+        } else if rimFlare > 0 {
+            rimFlare = 0
+            rim.color = Volume.rimColor
+            rim.alpha = Volume.rimAlpha
+        }
     }
 
     // MARK: Hatching daze
