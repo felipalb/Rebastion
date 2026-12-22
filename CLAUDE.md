@@ -10,6 +10,8 @@ Jogo iOS (SwiftUI + SpriteKit) em `Rebastion/`. Lógica em `Game/`, cena e efeit
 
 Feedback real de jogador vem sempre antes de qualquer refatoração ou ideia nova.
 
+**Nada rodando depois do ciclo:** nenhum agente pode deixar simuladores ligados ou builds do Rebastion rodando em segundo plano. Ao fim de cada ciclo, encerre o app, os processos de piloto/`xcodebuild`/`xctrace` e desligue os simuladores usados; confira com `xcrun simctl list devices booted`. A sessão principal também confere isso ao fechar cada ciclo.
+
 ## Loop contínuo (`/loop`)
 
 - A sessão principal só orquestra: cada ciclo roda os dois subagentes (`game-engenharia` e `game-design-audio`) em paralelo, e cada um respeita o lock do `AGENT_SYNC.md`. O trabalho pesado fica no contexto dos subagentes, não no principal.
