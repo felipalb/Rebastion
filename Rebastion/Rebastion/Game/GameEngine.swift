@@ -481,6 +481,9 @@ final class GameEngine {
     @ObservationIgnored private(set) var ammoCount = 0
 
     @ObservationIgnored private var events: [GameEvent] = []
+    /// The enemies the ultimate can see this frame, refilled in place every frame: a fresh
+    /// `filter` here was a large (kernel-mapped) allocation per frame with a crowd on screen.
+    @ObservationIgnored private var ultimateView: [Enemy] = []
     @ObservationIgnored private var rng = SeededGenerator(seed: 1)
     @ObservationIgnored private var nextID = 1
     @ObservationIgnored private var ammo: [BallType] = []
@@ -973,6 +976,9 @@ final class GameEngine {
     }
 
     func drainEvents() -> [GameEvent] {
+        // Handing the buffer out makes the next `removeAll(keepingCapacity:)` copy it, so a
+        // quiet frame returns the empty literal and allocates nothing.
+        guard !events.isEmpty else { return [] }
         defer { events.removeAll(keepingCapacity: true) }
         return events
     }
@@ -1444,7 +1450,11 @@ final class GameEngine {
         flushSpawnedBalls()
         processDeaths()
         updateBossPowers()
-        updateUltimate(dt, visible: enemies.filter { $0.isAlive && $0.position.y + $0.radius > 0 && $0.position.y < heroY })
+        ultimateView.removeAll(keepingCapacity: true)
+        for enemy in enemies where enemy.isAlive && enemy.position.y + enemy.radius > 0 && enemy.position.y < heroY {
+            ultimateView.append(enemy)
+        }
+        updateUltimate(dt, visible: ultimateView)
         updateBossBar()
         checkWaveClear(dt)
         warnLethalShots()
@@ -2762,26 +2772,38 @@ final class GameEngine {
 
     private func updateLaunching(_ dt: Double) {
         launchTimer -= dt
-        let visible = enemies.filter { $0.position.y + $0.radius > 0 && isHittable($0) }
+        // One pass over the field, no arrays (this runs every frame): whether anything is in
+        // view, the tapped target if it still is, and the lowest enemy in the hero's lane (the
+        // first one on a tie, as `max(by:)` picked it).
+        var anyVisible = false
+        var manualIndex: Int?
+        var laneIndex: Int?
+        for i in enemies.indices where enemies[i].position.y + enemies[i].radius > 0 && isHittable(enemies[i]) {
+            anyVisible = true
+            if manualIndex == nil, let id = manualTargetID, enemies[i].id == id { manualIndex = i }
+            if isInLane(enemies[i]), laneIndex.map({ enemies[$0].position.y < enemies[i].position.y }) ?? true {
+                laneIndex = i
+            }
+        }
         if let point = manualAimPoint {
             aimTargetID = nil
             aimAngle = atan2(point.y - heroY, point.x - heroX)
-            guard launchTimer <= 0, !ammo.isEmpty, !visible.isEmpty else { return }
+            guard launchTimer <= 0, !ammo.isEmpty, anyVisible else { return }
             fireNext(angle: aimAngle)
             return
         }
-        let manual = manualTargetID.flatMap { id in visible.first { $0.id == id } }
-        if manual == nil { manualTargetID = nil }
+        if manualIndex == nil { manualTargetID = nil }
         // Auto-aim only covers the hero's own lane: to hit the rest, move or tap.
-        let target = manual ?? visible.filter(isInLane).max(by: { $0.position.y < $1.position.y })
-        updateMoveHint(dt, laneEmpty: target == nil && !visible.isEmpty)
-        guard let target else {
+        let targetIndex = manualIndex ?? laneIndex
+        updateMoveHint(dt, laneEmpty: targetIndex == nil && anyVisible)
+        guard let targetIndex else {
             aimTargetID = nil
             aimAngle = -.pi / 2
-            guard launchTimer <= 0, !ammo.isEmpty, !visible.isEmpty else { return }
+            guard launchTimer <= 0, !ammo.isEmpty, anyVisible else { return }
             fireNext(angle: aimAngle + rng.range(-0.04...0.04))
             return
         }
+        let target = enemies[targetIndex]
         aimTargetID = target.id
         let dx = target.position.x - heroX
         let dy = min(target.position.y - heroY, -40)
@@ -3033,9 +3055,17 @@ final class GameEngine {
 
     /// Reflected and counter-strike balls bend toward the nearest enemy.
     private func steerHoming(_ ball: inout Ball, dt: Double) {
-        guard let target = enemies
-            .filter({ enemy in enemy.isAlive && enemy.position.y + enemy.radius > 0 && !ball.immunities.contains(where: { $0.id == enemy.id }) })
-            .min(by: { distance($0.position, ball.position) < distance($1.position, ball.position) }) else { return }
+        // The nearest enemy it hasn't just hit (the first one on a tie, as `min(by:)` picked
+        // it), found in one pass: this runs per homing ball per frame.
+        var nearest: (index: Int, distance: CGFloat)?
+        for i in enemies.indices where enemies[i].isAlive && enemies[i].position.y + enemies[i].radius > 0 {
+            let id = enemies[i].id
+            guard !ball.immunities.contains(where: { $0.id == id }) else { continue }
+            let d = distance(enemies[i].position, ball.position)
+            if nearest.map({ d < $0.distance }) ?? true { nearest = (i, d) }
+        }
+        guard let nearest else { return }
+        let target = enemies[nearest.index]
         let speed = hypot(ball.velocity.dx, ball.velocity.dy)
         let current = atan2(ball.velocity.dy, ball.velocity.dx)
         let wanted = atan2(target.position.y - ball.position.y, target.position.x - ball.position.x)
@@ -3146,6 +3176,15 @@ final class GameEngine {
 
     private func collideWithEnemies(_ ball: inout Ball) {
         for index in enemies.indices {
+            // Broad phase on the stored fields before copying the whole enemy: this runs for
+            // every ball against every enemy each step, and almost every pair is far apart. It is
+            // the same box test the body check below starts with (the Hydra's heads sit away from
+            // its body, so it always goes through).
+            if enemies[index].hydra == nil {
+                let reach = ball.radius + enemies[index].radius
+                if abs(ball.position.x - enemies[index].position.x) >= reach
+                    || abs(ball.position.y - enemies[index].position.y) >= reach { continue }
+            }
             let enemy = enemies[index]
             // The entering boss is out of reach: balls fly through it.
             guard isHittable(enemy) else { continue }

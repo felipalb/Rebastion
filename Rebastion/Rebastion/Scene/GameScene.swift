@@ -200,11 +200,18 @@ final class GameScene: SKScene {
     /// Edge alerts for the Hydra snakes about to lunge, by head.
     private var hydraAlerts: [Int: HydraAlertNode] = [:]
     private var ballNodes: [Int: BallNode] = [:]
-    private var bulletNodes: [Int: (node: SKSpriteNode, art: String)] = [:]
+    private var bulletNodes: [Int: BulletEntry] = [:]
     private var ballPool: [BallNode] = []
-    /// Red glow on the floor where a heated ball falling back will land, by ball id.
-    private var hotLandingMarks: [Int: SKSpriteNode] = [:]
-    private var hotLandingPool: [SKSpriteNode] = []
+    /// Red glow on the floor where a heated ball falling back will land, by ball id, with its
+    /// white-hot core.
+    private var hotLandingMarks: [Int: HotMark] = [:]
+    private var hotLandingPool: [HotMark] = []
+    /// The ids seen this frame by each sync pass, emptied in place every frame (a fresh `Set`
+    /// per pass was a handful of allocations per frame with a crowd on screen).
+    private var liveEnemyIDs = Set<Int>()
+    private var liveBallIDs = Set<Int>()
+    private var liveMarkIDs = Set<Int>()
+    private var liveBulletIDs = Set<Int>()
     private var bulletPools: [String: [SKSpriteNode]] = [:]
     private var labelPool: [SKLabelNode] = []
     private var activeLabels = 0
@@ -738,9 +745,9 @@ final class GameScene: SKScene {
     // MARK: Sync
 
     private func syncEnemies(_ dt: Double) {
-        var alive = Set<Int>()
+        liveEnemyIDs.removeAll(keepingCapacity: true)
         for enemy in engine.enemies {
-            alive.insert(enemy.id)
+            liveEnemyIDs.insert(enemy.id)
             let node: EnemyNode
             if let existing = enemyNodes[enemy.id] {
                 node = existing
@@ -761,7 +768,7 @@ final class GameScene: SKScene {
                 crackGroundIfNeeded(at: enemy.position.x)
             }
         }
-        for (id, node) in enemyNodes where !alive.contains(id) {
+        for (id, node) in enemyNodes where !liveEnemyIDs.contains(id) {
             node.die()
             enemyNodes[id] = nil
         }
@@ -799,10 +806,10 @@ final class GameScene: SKScene {
     }
 
     private func syncBalls(_ dt: Double) {
-        var alive = Set<Int>()
+        liveBallIDs.removeAll(keepingCapacity: true)
         let banking = bankShotActive
         for ball in engine.balls {
-            alive.insert(ball.id)
+            liveBallIDs.insert(ball.id)
             let node: BallNode
             let fresh: Bool
             if let existing = ballNodes[ball.id] {
@@ -824,7 +831,7 @@ final class GameScene: SKScene {
             node.position = point(ball.position)
             node.update(velocity: ball.velocity, dt: dt)
         }
-        for (id, node) in ballNodes where !alive.contains(id) {
+        for (id, node) in ballNodes where !liveBallIDs.contains(id) {
             fadeGhost(at: node.position, color: node.isHot ? BallNode.hotColor : node.type.uiColor, size: 22)
             node.removeFromParent()
             ballNodes[id] = nil
@@ -837,35 +844,57 @@ final class GameScene: SKScene {
     /// How long before a hot ball lands its floor mark starts to quicken and shimmer.
     private static let hotMarkUrgentTime = 0.4
 
+    /// A hot ball's floor mark and its core, kept together so the per-frame update never
+    /// searches the children by name.
+    private struct HotMark {
+        let node: SKSpriteNode
+        let core: SKSpriteNode
+    }
+
+    /// Ids, the art pool and the children each frame turns or toggles, kept with the shot's
+    /// node so the per-frame update never searches the children by name (that search was most
+    /// of `syncBullets`).
+    private struct BulletEntry {
+        let node: SKSpriteNode
+        let art: String
+        /// The aimed or sword art that points along the flight path, if this art has one.
+        let heading: SKNode?
+        var ice: SKNode?
+    }
+
+    private func makeHotMark() -> HotMark {
+        let node = SKSpriteNode(texture: SceneTextures.glow)
+        node.color = BallNode.hotColor
+        node.colorBlendFactor = 1
+        node.blendMode = .add
+        // White-hot core that lights up only in the last moments before impact.
+        let core = SKSpriteNode(texture: SceneTextures.glow)
+        core.name = Self.hotCoreName
+        core.color = UIColor(red: 1, green: 0.78, blue: 0.4, alpha: 1)
+        core.colorBlendFactor = 1
+        core.blendMode = .add
+        core.zPosition = 0.1
+        node.addChild(core)
+        return HotMark(node: node, core: core)
+    }
+
     /// Telegraphs each heated ball on its way down: a red glow on the floor at the predicted
     /// landing spot (side-wall bounces folded in), brighter and wider as the ball closes in.
     private func syncHotLandingMarks() {
-        var alive = Set<Int>()
+        liveMarkIDs.removeAll(keepingCapacity: true)
         let lineY = engine.heroY
         let width = engine.arenaSize.width
         var falling = 0
         var closest: CGFloat = 0
         for ball in engine.balls where ball.isHot && ball.velocity.dy > 0 && ball.position.y < lineY {
-            alive.insert(ball.id)
-            let mark = hotLandingMarks[ball.id] ?? {
-                let node = hotLandingPool.popLast() ?? SKSpriteNode(texture: SceneTextures.glow)
-                node.color = BallNode.hotColor
-                node.colorBlendFactor = 1
-                node.blendMode = .add
-                if node.childNode(withName: Self.hotCoreName) == nil {
-                    // White-hot core that lights up only in the last moments before impact.
-                    let core = SKSpriteNode(texture: SceneTextures.glow)
-                    core.name = Self.hotCoreName
-                    core.color = UIColor(red: 1, green: 0.78, blue: 0.4, alpha: 1)
-                    core.colorBlendFactor = 1
-                    core.blendMode = .add
-                    core.zPosition = 0.1
-                    node.addChild(core)
-                }
-                fxLayer.addChild(node)
-                hotLandingMarks[ball.id] = node
-                return node
+            liveMarkIDs.insert(ball.id)
+            let hot = hotLandingMarks[ball.id] ?? {
+                let hot = hotLandingPool.popLast() ?? makeHotMark()
+                fxLayer.addChild(hot.node)
+                hotLandingMarks[ball.id] = hot
+                return hot
             }()
+            let mark = hot.node
             let timeToLand = Double((lineY - ball.position.y) / ball.velocity.dy)
             let r = ball.radius
             let span = max(1, width - 2 * r)
@@ -889,15 +918,13 @@ final class GameScene: SKScene {
             mark.position = CGPoint(x: r + u + tremor, y: groundTopY + 4)
             mark.size = CGSize(width: (26 + 22 * near) * pulse, height: (10 + 4 * near) * shimmer)
             mark.alpha = 0.3 + 0.6 * near + 0.1 * urgent
-            if let core = mark.childNode(withName: Self.hotCoreName) as? SKSpriteNode {
-                core.alpha = 0.85 * urgent
-                core.size = CGSize(width: (10 + 8 * urgent) * pulse, height: 5 + 2 * urgent)
-            }
+            hot.core.alpha = 0.85 * urgent
+            hot.core.size = CGSize(width: (10 + 8 * urgent) * pulse, height: 5 + 2 * urgent)
         }
-        for (id, node) in hotLandingMarks where !alive.contains(id) {
-            node.removeFromParent()
+        for (id, hot) in hotLandingMarks where !liveMarkIDs.contains(id) {
+            hot.node.removeFromParent()
             hotLandingMarks[id] = nil
-            hotLandingPool.append(node)
+            hotLandingPool.append(hot)
         }
         // Ember sizzle while a hot ball falls: louder and crackling as it nears the floor.
         // Silent outside live play (pause, upgrade pick, game over).
@@ -905,33 +932,35 @@ final class GameScene: SKScene {
     }
 
     private func syncBullets() {
-        var alive = Set<Int>()
+        liveBulletIDs.removeAll(keepingCapacity: true)
         for bullet in engine.bullets {
-            alive.insert(bullet.id)
-            let node: SKSpriteNode
+            liveBulletIDs.insert(bullet.id)
+            var entry: BulletEntry
             if let existing = bulletNodes[bullet.id] {
-                node = existing.node
+                entry = existing
             } else {
-                node = bulletPools[bullet.art]?.popLast() ?? makeBulletNode(bullet.kind, art: bullet.art)
+                let node = bulletPools[bullet.art]?.popLast() ?? makeBulletNode(bullet.kind, art: bullet.art)
                 // Splitting shots read bigger, their shards smaller.
                 node.setScale(bullet.radius / bullet.kind.radius)
-                bulletNodes[bullet.id] = (node, bullet.art)
+                // Shooter art points up and the sword art stands tip-up: either one is turned
+                // along the flight path below. A pooled node can still wear its ice shell.
+                let heading = node.childNode(withName: Self.aimedShotName) ?? node.childNode(withName: Self.swordShotName)
+                entry = BulletEntry(node: node, art: bullet.art, heading: heading, ice: node.childNode(withName: Self.iceName))
+                bulletNodes[bullet.id] = entry
                 bulletLayer.addChild(node)
             }
+            let node = entry.node
             node.position = point(bullet.position)
-            let ice = node.childNode(withName: Self.iceName)
-            if bullet.frozenUntil != nil, ice == nil {
-                node.addChild(makeIceNode(radius: bullet.kind.radius))
-            } else if bullet.frozenUntil == nil, let ice {
+            if bullet.frozenUntil != nil, entry.ice == nil {
+                let ice = makeIceNode(radius: bullet.kind.radius)
+                node.addChild(ice)
+                bulletNodes[bullet.id]?.ice = ice
+            } else if bullet.frozenUntil == nil, let ice = entry.ice {
                 ice.removeFromParent()
+                bulletNodes[bullet.id]?.ice = nil
             }
-            if let shot = node.childNode(withName: Self.aimedShotName) {
-                // Shooter art points up; turn its nose along the flight path (engine space is y-down).
-                shot.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
-            } else if let sword = node.childNode(withName: Self.swordShotName) {
-                // The sword art stands tip-up; point the tip along the flight path.
-                sword.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
-            }
+            // Engine space is y-down.
+            entry.heading?.zRotation = atan2(-bullet.velocity.dy, bullet.velocity.dx) - .pi / 2
             // A cracked heavy shot shrinks so the player sees it is one hit from breaking.
             if bullet.health < bullet.kind.health { node.setScale(0.75) }
             // A mortar throbs faster and faster as its fuse runs out.
@@ -941,7 +970,7 @@ final class GameScene: SKScene {
                 node.setScale(bullet.radius / bullet.kind.radius * CGFloat(throb))
             }
         }
-        for (id, entry) in bulletNodes where !alive.contains(id) {
+        for (id, entry) in bulletNodes where !liveBulletIDs.contains(id) {
             entry.node.removeFromParent()
             bulletNodes[id] = nil
             if bulletPools[entry.art, default: []].count < 160 { bulletPools[entry.art, default: []].append(entry.node) }
