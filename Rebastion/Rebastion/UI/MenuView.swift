@@ -77,20 +77,27 @@ struct MenuStage: View {
 }
 
 /// The title as a neon sign: flickers on whenever the home screen comes back, then breathes.
+/// The glow is a pre-drawn bitmap behind the letters (`NeonTitleGlow`) whose opacity Core
+/// Animation breathes: no blurred SwiftUI shadow is re-rasterized per frame.
 struct NeonLogo: View {
     let flicker: Int
     let animating: Bool
 
+    private static let fontSize: CGFloat = 48
+
     var body: some View {
-        TimelineView(.animation(paused: !animating)) { context in
-            let beat = (sin(context.date.timeIntervalSinceReferenceDate * 2.2) + 1) / 2
-            HStack(spacing: 0) {
-                letters("RE", color: GamePalette.heroOrange, beat: beat)
-                letters("BASTION", color: GamePalette.heroBlue, beat: beat)
-            }
-            .font(.system(size: 48, weight: .black, design: .rounded))
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
+        HStack(spacing: 0) {
+            letters("RE", color: GamePalette.heroOrange)
+            letters("BASTION", color: GamePalette.heroBlue)
+        }
+        .font(.system(size: Self.fontSize, weight: .black, design: .rounded))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .background {
+            NeonTitleGlow(parts: [("RE", Tones.heroOrange.ui), ("BASTION", Tones.heroBlue.ui)],
+                          fontSize: Self.fontSize, animating: animating)
+                .padding(-NeonTitleGlow.margin)
+                .allowsHitTesting(false)
         }
         .keyframeAnimator(initialValue: 1.0, trigger: flicker) { content, opacity in
             content.opacity(opacity)
@@ -110,11 +117,9 @@ struct NeonLogo: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private func letters(_ text: String, color: Color, beat: Double) -> some View {
+    private func letters(_ text: String, color: Color) -> some View {
         Text(text)
             .foregroundStyle(LinearGradient(colors: [.white, color], startPoint: .top, endPoint: .center))
-            .shadow(color: color, radius: 2)
-            .shadow(color: color.opacity(0.45 + 0.45 * beat), radius: 10 + 14 * beat)
     }
 }
 
@@ -143,6 +148,7 @@ struct RecordLine: View {
 }
 
 /// The one loud thing on the home screen: a glowing capsule that ripples like the charged ultimate.
+/// The capsule, ripples, sweep and glow are Core Animation layers (`StartButtonBackdrop`).
 struct StartRunButton: View {
     let animating: Bool
     let action: () -> Void
@@ -158,44 +164,11 @@ struct StartRunButton: View {
             .padding(.horizontal, 36)
             .frame(height: 64)
             .background {
-                TimelineView(.animation(paused: !animating)) { context in
-                    backdrop(time: context.date.timeIntervalSinceReferenceDate)
-                }
+                StartButtonBackdrop(animating: animating)
             }
         }
         .buttonStyle(StartPressStyle())
         .accessibilityLabel("Começar run")
-    }
-
-    private func backdrop(time: Double) -> some View {
-        let beat = (sin(time * 3) + 1) / 2
-        // A highlight sweeps across every few seconds, then rests.
-        let sweep = (time / 2.6).truncatingRemainder(dividingBy: 1) * 2.6 / 0.9
-        return ZStack {
-            ForEach(0..<2, id: \.self) { i in
-                let p = (time * 0.55 + Double(i) * 0.5).truncatingRemainder(dividingBy: 1)
-                Capsule()
-                    .stroke(GamePalette.primary.opacity((1 - p) * 0.7), lineWidth: 2)
-                    .padding(-18 * p)
-            }
-
-            Capsule()
-                .fill(LinearGradient(colors: [GamePalette.heroBlue, Color(red: 0.12, green: 0.5, blue: 1)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay {
-                    GeometryReader { proxy in
-                        // Taller than the capsule so the tilted band never shows its ends.
-                        LinearGradient(colors: [.clear, .white.opacity(0.65), .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 60, height: proxy.size.height * 3)
-                            .offset(y: -proxy.size.height)
-                            .rotationEffect(.degrees(20))
-                            .offset(x: -90 + (proxy.size.width + 180) * min(1, sweep))
-                            .opacity(sweep < 1 ? 1 : 0)
-                    }
-                    .clipShape(Capsule())
-                }
-                .overlay(Capsule().stroke(.white.opacity(0.7), lineWidth: 1.5))
-                .shadow(color: GamePalette.primary.opacity(0.5 + 0.35 * beat), radius: 14 + 10 * beat)
-        }
     }
 }
 
@@ -279,7 +252,8 @@ struct MenuCard: View {
                                 .fill(GamePalette.accent)
                                 .frame(width: 10, height: 10)
                                 .overlay(Circle().stroke(GamePalette.ink, lineWidth: 2))
-                                .shadow(color: GamePalette.accent, radius: 4)
+                                // A solid halo, not a blurred shadow re-drawn on every pulse.
+                                .background(Circle().fill(GamePalette.accent.opacity(0.35)).padding(-3))
                                 .phaseAnimator([1.0, 1.25]) { content, scale in
                                     content.scaleEffect(scale)
                                 } animation: { _ in .easeInOut(duration: 0.7) }

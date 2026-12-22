@@ -281,7 +281,7 @@ final class EnemyNode: SKNode {
         flashTime = critical ? 0.12 : 0.07
         flashSprite.removeAllActions()
         flashSprite.alpha = critical ? 1 : 0.85
-        flashSprite.run(.fadeOut(withDuration: critical ? 0.16 : 0.1))
+        flashSprite.run(FXActions.fadeOut(critical ? 0.16 : 0.1))
 
         // Recoil with the hit frames. Never cuts into an entrance, wind-up or attack, and a stream
         // of hits replays it at most every so often; the boss flinches more rarely than minions.
@@ -306,11 +306,7 @@ final class EnemyNode: SKNode {
         muzzle.setScale(0.3)
         muzzle.zPosition = 2
         body.addChild(muzzle)
-        muzzle.run(.sequence([
-            .group([.scale(to: 1.1, duration: 0.05), .rotate(byAngle: 0.5, duration: 0.12)]),
-            .group([.scale(to: 0.6, duration: 0.08), .fadeOut(withDuration: 0.08)]),
-            .removeFromParent(),
-        ]))
+        muzzle.run(FXActions.enemyMuzzle)
     }
 
     /// Boss phase change: a full dash in place with a white flash.
@@ -980,7 +976,7 @@ final class HydraRig: SKNode {
         let flash = flashes[target]
         flash.removeAllActions()
         flash.alpha = critical ? 1 : 0.8
-        flash.run(.fadeOut(withDuration: critical ? 0.16 : 0.1))
+        flash.run(FXActions.fadeOut(critical ? 0.16 : 0.1))
         guard hurtCooldown[target] <= 0, shownPoses[target] != .strike, shownPoses[target] != .dash else { return }
         hurtCooldown[target] = 0.5
         hurtTime[target] = 0.22

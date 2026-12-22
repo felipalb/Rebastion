@@ -3238,10 +3238,7 @@ final class GameScene: SKScene {
         glow.alpha = 1
         glow.position = tip
         fxLayer.addChild(glow)
-        glow.run(.sequence([
-            .group([.scale(to: 1.5, duration: 0.1), .fadeOut(withDuration: 0.1)]),
-            .removeFromParent(),
-        ])) { [weak self, weak glow] in
+        glow.run(FXActions.swellAndRemove(to: 1.5, duration: 0.1)) { [weak self, weak glow] in
             guard let self, let glow, self.muzzleGlowPool.count < Self.maxMuzzleGlowPool else { return }
             self.muzzleGlowPool.append(glow)
         }
@@ -3370,13 +3367,7 @@ final class GameScene: SKScene {
         fxLayer.addChild(flare)
         activeFlares += 1
         if !showcase { mergeableFlares.append(flare) }
-        let pop = SKAction.scale(to: 1.1, duration: duration * 0.35)
-        pop.timingMode = .easeOut
-        flare.run(.sequence([
-            .group([pop, .rotate(byAngle: 0.6, duration: duration)]),
-            .group([.scale(to: 0.5, duration: duration * 0.65), .fadeOut(withDuration: duration * 0.65)]),
-            .removeFromParent(),
-        ])) { [weak self, weak flare] in
+        flare.run(FXActions.flare(duration: duration)) { [weak self, weak flare] in
             guard let self else { return }
             self.activeFlares -= 1
             guard let flare else { return }
@@ -3402,10 +3393,7 @@ final class GameScene: SKScene {
         ghost.position = position
         ghost.alpha = 0.8
         ballLayer.addChild(ghost)
-        ghost.run(.sequence([
-            .group([.scale(to: 0.2, duration: 0.14), .fadeOut(withDuration: 0.14)]),
-            .removeFromParent(),
-        ]))
+        ghost.run(FXActions.swellAndRemove(to: 0.2, duration: 0.14))
     }
 
     private func nearestBallNode(to p: CGPoint, within limit: CGFloat) -> BallNode? {
@@ -3458,7 +3446,7 @@ final class GameScene: SKScene {
         emitter.position = position
         fxLayer.addChild(emitter)
         activeEmitters += 1
-        emitter.run(.sequence([.wait(forDuration: Double(lifetime) * 1.7), .removeFromParent()])) { [weak self] in
+        emitter.run(FXActions.emitterLife(Double(lifetime) * 1.7)) { [weak self] in
             self?.activeEmitters -= 1
         }
     }
@@ -3490,13 +3478,7 @@ final class GameScene: SKScene {
         ring.setScale(start / 10)
         fxLayer.addChild(ring)
         activeRings += 1
-        ring.run(.sequence([
-            .group([
-                .scale(to: end / 10, duration: duration),
-                .fadeOut(withDuration: duration),
-            ]),
-            .removeFromParent(),
-        ])) { [weak self, weak ring] in
+        ring.run(FXActions.ring(endScale: end / 10, duration: duration)) { [weak self, weak ring] in
             guard let self else { return }
             self.activeRings -= 1
             if let ring, self.ringPool.count < Self.maxActiveRings { self.ringPool.append(ring) }
@@ -3586,7 +3568,7 @@ final class GameScene: SKScene {
             segment.zRotation = atan2(b.y - a.y, b.x - a.x)
             fxLayer.addChild(segment)
             activeBoltSegments += 1
-            segment.run(.sequence([.fadeOut(withDuration: 0.18), .removeFromParent()])) { [weak self, weak segment] in
+            segment.run(FXActions.fadeAndRemove(0.18)) { [weak self, weak segment] in
                 guard let self else { return }
                 self.activeBoltSegments -= 1
                 if let segment, self.boltPool.count < Self.maxBoltSegments { self.boltPool.append(segment) }
@@ -3637,7 +3619,7 @@ final class GameScene: SKScene {
         overlay.removeAllActions()
         overlay.color = color
         overlay.alpha = alpha
-        overlay.run(.fadeOut(withDuration: 0.3))
+        overlay.run(FXActions.fadeOut(0.3))
     }
 
     /// Floating damage number. On the boss, hits add into one tally beside it; elsewhere numbers
@@ -3675,19 +3657,10 @@ final class GameScene: SKScene {
         textLayer.addChild(label)
         activeLabels += 1
 
-        let rise = SKAction.moveBy(x: CGFloat.random(in: -14...14), y: critical ? 46 : 30, duration: critical ? 0.7 : 0.5)
-        rise.timingMode = .easeOut
-        let pop = SKAction.sequence([
-            .scale(to: critical ? 1.35 : 1.1, duration: 0.07),
-            .scale(to: 1, duration: 0.1),
-        ])
-        // Small ticks (damage over time) clear fastest, plain hits a bit sooner than before, crits linger.
-        let hold = critical ? 0.4 : (small ? 0.12 : 0.2)
-        let fade = critical ? 0.3 : (small ? 0.2 : 0.25)
-        label.run(.sequence([
-            .group([rise, pop, .sequence([.wait(forDuration: hold), .fadeOut(withDuration: fade)])]),
-            .removeFromParent(),
-        ])) { [weak self, weak label] in
+        // Rise, pop, hold and fade per style, shared (`FXActions`); the sideways drift is a
+        // whole point in −14…14.
+        let style: FXActions.LabelStyle = critical ? .critical : (small ? .small : .plain)
+        label.run(FXActions.damageLabel(style, dx: Int.random(in: -14...14))) { [weak self, weak label] in
             guard let self, let label else { return }
             self.activeLabels -= 1
             if self.labelPool.count < 80 { self.labelPool.append(label) }

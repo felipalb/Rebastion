@@ -89,10 +89,21 @@ struct PrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
             .background(tint, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: tint.opacity(0.45), radius: configuration.isPressed ? 4 : 14)
+            // A solid halo just outside the edge, not a blurred shadow: the cards these buttons
+            // sit on swing in on a spring, and a blur was re-rasterized on every frame of it.
+            .background {
+                RoundedRectangle(cornerRadius: 16 + PrimaryHalo.width / 2, style: .continuous)
+                    .stroke(tint.opacity(configuration.isPressed ? 0.12 : PrimaryHalo.alpha), lineWidth: PrimaryHalo.width)
+                    .padding(-PrimaryHalo.width / 2)
+            }
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(duration: 0.18), value: configuration.isPressed)
     }
+}
+
+private enum PrimaryHalo {
+    static let width: CGFloat = 5
+    static let alpha = 0.32
 }
 
 struct SecondaryButtonStyle: ButtonStyle {
@@ -116,13 +127,19 @@ extension View {
         self
             .padding(24)
             .frame(maxWidth: 420)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            // Dark glass as a flat fill (no material blur under the 3D swing-in), the same tones
+            // as the upgrade sheet's face: over the 72% dim the blur read as this anyway.
+            .background(ModalGlass.fill, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(.white.opacity(0.12)))
             .modifier(ModalCardEntrance())
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.72))
     }
+}
+
+private enum ModalGlass {
+    static let fill = Color(Tones.ink.ui.mixed(with: Tones.heroNavy.ui, by: 0.34)).opacity(0.94)
 }
 
 /// Card entrance: swings up from lying tilted back (hinged at its bottom edge, in perspective),
