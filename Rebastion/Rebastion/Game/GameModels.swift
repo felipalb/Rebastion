@@ -257,7 +257,7 @@ enum ShotTrick: Equatable {
     case none
     /// Grunt. Bursts into 3/4/5 shards when a ball breaks it.
     case shatter
-    /// Tank. Slow mortar that blows into a ring of 6/8/10 shards unless broken first.
+    /// Tank. Slow mortar that blows into a ring of 6/8/10 shards; get clear of it.
     case fuse
     /// Splitter. Forks into 2/3/4 shots mid-flight.
     case fork
@@ -276,7 +276,7 @@ enum ShotTrick: Equatable {
         switch self {
         case .none: nil
         case .shatter: "SE ESTILHAÇA AO SER ATINGIDO"
-        case .fuse: "EXPLODE EM ANEL: ACERTE ANTES!"
+        case .fuse: "EXPLODE EM ANEL: AFASTE-SE!"
         case .fork: "SE BIFURCA NO AR"
         case .homing: "TELEGUIADO: PERSEGUE VOCÊ"
         case .surge: "ACELERA NO CAMINHO"
@@ -287,13 +287,12 @@ enum ShotTrick: Equatable {
 
 /// Enemy projectile types. Tougher kinds unlock as the run goes deeper.
 enum BulletKind: CaseIterable, Equatable {
-    /// Red star (the shooter's own art). Flies through the balls: dodge it. Only a Magnético
-    /// ball breaks it (and a shatter-trick one, which bursts into shards). See `Bullet.swattable`.
+    /// Red star (the shooter's own art). Flies through the balls: dodge it. Only the grunt's
+    /// shatter-trick shot breaks on a ball (it bursts into shards). See `Bullet.swattable`.
     case standard
     /// Violet, blunt star. Flies through the balls too: dodge it or clear it with the Pulse.
     case armored
-    /// Big orange star. The one regular shot meant to be shot down: two ball hits break it.
-    /// Costs two lives.
+    /// Big orange star. Flies through the balls like the others. Costs two lives.
     case heavy
     /// Black star seen only past `GameEngine.lethalScoreThreshold`. Unbreakable and ends the run.
     case lethal
@@ -315,8 +314,8 @@ enum BulletKind: CaseIterable, Equatable {
     var introSubtitle: String? {
         switch self {
         case .standard: nil
-        case .armored: "ROXOS: SÓ O MAGNÉTICO QUEBRA"
-        case .heavy: "LARANJA: QUEBRE COM 2 GOLPES · −2 ♥"
+        case .armored: "ROXOS: DESVIE"
+        case .heavy: "LARANJA: DESVIE · −2 ♥"
         case .lethal, .sword, .cannonball: nil
         }
     }
@@ -388,7 +387,7 @@ struct BallTraits {
     var aoeAppliesStatus = false
     var lifestealKills = 0
     var spreadsPoison = false
-    /// Magnético: pulls enemy shots within this radius and breaks even armored ones.
+    /// Magnético: pulls the breakable (grunt) shots within this radius into the ball.
     var magnetRadius: CGFloat = 0
     /// Campo Criogênico: pulled shots freeze in the air into a shield instead of breaking.
     var freezesShots = false
@@ -514,7 +513,7 @@ enum BallType: String, CaseIterable, Codable, Identifiable {
         case .specter: "Atravessa quase tudo e drena vida."
         case .napalm: "Explosões enormes que deixam tudo em chamas."
         case .plague: "Veneno que contagia ao matar o hospedeiro."
-        case .magnetic: "Atrai tiros inimigos próximos e rebate até os blindados."
+        case .magnetic: "Atrai e quebra os tiros estilhaçáveis de longe."
         case .prism: "Divide-se em 3 no primeiro ricochete na parede."
         case .gravity: "No impacto, um mini-vórtice agrupa os inimigos por 1s."
         case .elastic: "Cresce em tamanho e dano a cada inimigo atravessado."

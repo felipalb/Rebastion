@@ -343,16 +343,12 @@ struct Bullet: Identifiable {
     /// Fired by a boss (its volleys, rings, spiral, the Mecha's cannons, the Seraph's swords).
     var fromBoss = false
 
-    /// Whether a player ball swats this shot out of the air. Most shots fly through the balls:
-    /// a hero standing still used to hide behind its own stream of balls and cancel nearly
-    /// every shot (player feedback 2026-12-22 #3). Boss shots never break (their fury least of
-    /// all). Only the big orange heavy shot (two hits) and the shatter shot (it bursts into
-    /// shards when broken) are meant to be shot down; a Magnético ball also breaks the rest of
-    /// the horde's shots, plain and armored.
-    func swattable(magnetic: Bool) -> Bool {
-        guard !fromBoss, kind != .lethal, kind != .sword, kind != .cannonball else { return false }
-        if kind == .heavy || trick == .shatter { return true }
-        return magnetic
+    /// Whether a player ball swats this shot out of the air. Only the grunt's shatter shot
+    /// (it bursts into shards when broken) can be shot down; every other shot flies through
+    /// the balls, whatever the ball (player feedback 2026-12-22 #3 and #4: a hero standing
+    /// still used to hide behind its own stream of balls). Boss shots never break.
+    var swattable: Bool {
+        !fromBoss && trick == .shatter && kind != .lethal && kind != .sword && kind != .cannonball
     }
 }
 
@@ -2964,11 +2960,10 @@ final class GameEngine {
                 // Balls swat only the shots meant to be shot down (`Bullet.swattable`); the rest,
                 // boss shots above all, fly straight through them.
                 if !bullets.isEmpty {
-                    let magnetic = traits.magnetRadius > 0
                     for b in bullets.indices.reversed() {
                         let bullet = bullets[b]
                         guard bullet.frozenUntil == nil, bullet.lastBallID != ball.id,
-                              bullet.swattable(magnetic: magnetic) else { continue }
+                              bullet.swattable else { continue }
                         let reach = ball.radius + bullet.radius - 1
                         guard abs(bullet.position.x - ball.position.x) < reach,
                               abs(bullet.position.y - ball.position.y) < reach else { continue }
@@ -3144,10 +3139,11 @@ final class GameEngine {
         ball.velocity = CGVector(dx: cos(heading) * speed, dy: sin(heading) * speed)
     }
 
-    /// Magnético pulls nearby enemy shots into its path; Campo Criogênico freezes them in the air.
+    /// Magnético pulls nearby breakable shots (the grunt's) into its path; Campo Criogênico
+    /// freezes them in the air. Every other shot ignores the magnet: pulling or freezing it
+    /// would be a way to cancel it (feedback 2026-12-22 #4).
     private func pullShots(toward ball: Ball, traits: BallTraits, dt: Double) {
-        // Boss shots don't bend to the magnet: it would be a way to cancel them.
-        for b in bullets.indices where bullets[b].frozenUntil == nil && !bullets[b].fromBoss && bullets[b].kind != .lethal && bullets[b].kind != .sword {
+        for b in bullets.indices where bullets[b].frozenUntil == nil && bullets[b].swattable {
             let d = distance(bullets[b].position, ball.position)
             guard d < traits.magnetRadius, d > 1 else { continue }
             if traits.freezesShots {
