@@ -175,6 +175,18 @@ struct HeroMotion {
         tiltSpring.punch(amount)
     }
 
+    /// Anticipation held through a freeze (the ultimate's hit-stop): the body is set down in a
+    /// crouch of `crouch` right away (the springs don't run while the world is frozen, so a
+    /// punch alone would show nothing), already carrying the push of the release, so when time
+    /// comes back it springs up past rest into a stretch of about `release` and settles.
+    mutating func brace(crouch: CGFloat, release: CGFloat) {
+        squashSpring.value = crouch
+        squashSpring.speed = 0
+        squashSpring.punch(-(crouch + release))
+        recoilY.value = -crouch * 14
+        recoilY.speed = 0
+    }
+
     mutating func hurt(lethal: Bool) {
         sinceHurt = 0
         recoilY.punch(lethal ? -12 : -7)
@@ -255,6 +267,23 @@ struct EnemyMotion {
         knockY = MotionSpring(frequency: heft.frequency, damping: heft.damping)
         squashSpring = MotionSpring(frequency: heft.frequency * 1.1, damping: heft.damping * 0.8)
         tiltSpring = MotionSpring(frequency: heft.frequency * 0.6, damping: heft.damping)
+        // Heavier bodies bank slower and swing longer.
+        bankSpring = MotionSpring(frequency: max(1.2, heft.frequency * 0.42), damping: 0.5)
+    }
+
+    /// Leans into the sideways speed `vx` (pt/s, + = right) and harder into a change of it:
+    /// a flyer cutting across tips into the turn, overshoots when it straightens and rocks
+    /// back level. `scale` softens it (the boss leans half as much).
+    mutating func bankInto(_ vx: CGFloat, dt: Double, scale: CGFloat) {
+        guard dt > 0 else { return }
+        if let last = lastDrift {
+            let accel = (vx - last) / CGFloat(dt)
+            drift += (accel - drift) * CGFloat(min(1, dt * 8))
+        }
+        lastDrift = vx
+        let lean = -(vx / 260 + drift / 2600) * scale
+        bankSpring.step(toward: max(-0.24, min(0.24, lean)), dt: dt)
+        Self.clamp(&bankSpring, 0.3)
     }
 
     var offset: CGVector {
@@ -262,6 +291,12 @@ struct EnemyMotion {
     }
     var squash: CGFloat { squashSpring.value }
     var tilt: CGFloat { tiltSpring.value }
+    /// Banking into the sideways drift (radians), on its own slow spring: it leans into a turn
+    /// late, swings a little past it when the turn ends, and settles (see `bankInto`).
+    var bank: CGFloat { bankSpring.value }
+    private var bankSpring: MotionSpring
+    private var lastDrift: CGFloat?
+    private var drift: CGFloat = 0
 
     private var tremor: CGFloat {
         guard tremorLeft > 0 else { return 0 }

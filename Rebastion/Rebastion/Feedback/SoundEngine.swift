@@ -246,7 +246,9 @@ final class SoundEngine {
         /// Blast, one per timbre ("boom", "crunch", "whump"): −16.7 dB each, the old blast's
         /// level (which clipped at 1.0 inside `mix`; the new mixes never do).
         static let explosionPeaks: [Float] = [0.6198, 0.7495, 0.6737]
-        /// Per tail (`UltimateTail` order): the blast at −19.1 dB whichever tail rides on it.
+        /// Per tail (`UltimateTail` order). With the war blast (soft-clipped drums, gong and
+        /// brass, 2026-12-22) the same peaks give −15.3…−14.4 dB weighted (−19.1 dB before):
+        /// ~4 dB over the old blast, ~1.5 dB over the explosion, under `bossDown` (−11.8 dB).
         static let pulsePeaks: [Float] = [0.7033, 0.7615, 0.7033, 0.6873, 0.6961, 0.7156]
         /// Grace-escape thud, one per timbre ("thud", "crumble"): −23.1 dB each, so at the
         /// scene's 0.8 it sits ~5 dB under `hurt` (−19.8 dB) and a little over the hit stream.
@@ -1318,14 +1320,21 @@ final class SoundEngine {
         // One per `UltimateTail`: the same blast, then a quiet tail that says why it went off.
         // The tails come in after the blast's peak, so every variant keeps its level.
         // (In C#: the thump on C#3, the fifth sweeping C#3 → C#6 with G# on top, C# bells.)
+        // War weight (player 2026-12-22 #3 (d): the ultimate "muito pouco presente"): the bright
+        // sweep and bells gave way to a war blast. The crack, then two war drums, the blast and
+        // the answer as time comes back (0.12 s in, the end of the scene's freeze), a sub that
+        // sags from C#2 into the floor, a war gong on C#4 and a low brass stab on C# (C#3 G#3
+        // C#4) swelling out of the blast, the shockwave's whoosh and a rumble rolling away.
         let pulseBlast: [AVAudioPCMBuffer] = [
             noise(0.006, gain: 0.25, cutoff: 0.95, seed: 0x9E15),
-            tone(0.4, from: Note.cs3, to: 52, wave: .sine, gain: 0.2),
-            tone(0.6, from: Note.cs3, to: Note.cs6, wave: .sine, gain: 0.12),
-            tone(0.6, from: Note.gs3, to: Note.gs6, wave: .sine, gain: 0.048),
-            sweptNoise(0.5, from: 0.05, to: 0.6, gain: 0.12),
-            strikes([(0.03, Note.cs4, 0.08, 0.5), (0.04, Note.gs4, 0.065, 0.5), (0.05, Note.cs5, 0.05, 0.55)],
-                    partials: ChainMusic.chime),
+            warDrum(at: 0, size: 0.5, seed: 0x9E21),
+            warDrum(at: 0.12, size: 0.42, seed: 0x9E22),
+            tone(0.9, from: 69.3, to: 31, wave: .sine, gain: 0.09, attack: 0.006),
+            strikes([(0.004, Note.cs4, 0.11, 1.1)], partials: ChainMusic.lowBell, attack: 0.002),
+            strikes([(0.02, Note.cs3, 0.2, 0.8), (0.028, Note.gs3, 0.15, 0.75), (0.034, Note.cs4, 0.11, 0.7)],
+                    partials: Self.warBrass, attack: 0.014),
+            sweptNoise(0.45, from: 0.05, to: 0.5, gain: 0.1),
+            delayed(noise(1.1, gain: 0.14, cutoff: 0.025, seed: 0x9E31, attack: 0.08), by: 0.06),
         ]
         let pulseTails: [[AVAudioPCMBuffer]] = [
             // plain: the blast alone.
@@ -1344,7 +1353,10 @@ final class SoundEngine {
             // ward (Espelho, Muralha): a glassy C#6–G#6 ring that hangs on like a shield.
             [strikes([(0.15, Note.cs6, 0.024, 0.7), (0.15, Note.gs6, 0.012, 0.7)], partials: bankGlass, attack: 0.004)],
         ]
-        buffers[.pulse] = zip(pulseTails, CueMix.pulsePeaks).map { tail, peak in normalized(mix(pulseBlast + tail), peak: peak) }
+        // The blast is pushed into a soft clip (war drums and brass "in the red"), the tails ride
+        // clean on top: about 4 dB more weight than the old bright blast at the same peaks.
+        let warBlast = driven(mix(pulseBlast), drive: 3)
+        buffers[.pulse] = zip(pulseTails, CueMix.pulsePeaks).map { tail, peak in normalized(mix([warBlast] + tail), peak: peak) }
         // Hero hit: a dull body thump, a crunchy burst and a short falling "ow" in the mid
         // range (where phone speakers live). No square wave, so it hurts without grating.
         buffers[.hurt] = [1.0, 0.89].map { m in
@@ -1645,6 +1657,9 @@ final class SoundEngine {
                 strikes([(0.08, Note.gs5, 0.09, 0.34)], partials: ChainMusic.chime, attack: 0.004),
             ],
         ], CueMix.recordStampPeaks).map { parts, peak in normalized(mix(parts), peak: peak) }
+        #if DEBUG
+        debugDumpCues()
+        #endif
     }
 
     /// Brass for the war-triumph cues: harmonic partials with a strong 2nd and 3rd that fade
@@ -1708,6 +1723,41 @@ final class SoundEngine {
 
     /// No square wave on purpose: every cue is built from sines and soft triangles.
     private enum Wave { case sine, triangle }
+
+    #if DEBUG
+    /// `-dumpCues YES`: writes the ultimate's blasts and the explosion (the loudness reference,
+    /// −16.7 dB weighted in `CueMix`) as 16-bit WAVs to the app's tmp folder, to measure offline.
+    private func debugDumpCues() {
+        guard UserDefaults.standard.bool(forKey: "dumpCues") else { return }
+        let dir = FileManager.default.temporaryDirectory
+        let pick: [(String, Sound)] = [("pulse", .pulse), ("explosion", .explosion), ("bossDown", .bossDown)]
+        for (name, sound) in pick {
+            for (i, buffer) in (buffers[sound] ?? []).enumerated() {
+                let pcm = samples(buffer).map { Int16(max(-1, min(1, $0)) * 32767) }
+                var data = Data()
+                func put<T>(_ v: T) { withUnsafeBytes(of: v) { data.append(contentsOf: $0) } }
+                data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + pcm.count * 2).littleEndian)
+                data.append(contentsOf: Array("WAVEfmt ".utf8)); put(UInt32(16).littleEndian)
+                put(UInt16(1).littleEndian); put(UInt16(1).littleEndian); put(UInt32(sampleRate).littleEndian)
+                put(UInt32(sampleRate * 2).littleEndian); put(UInt16(2).littleEndian); put(UInt16(16).littleEndian)
+                data.append(contentsOf: Array("data".utf8)); put(UInt32(pcm.count * 2).littleEndian)
+                pcm.forEach { put($0.littleEndian) }
+                try? data.write(to: dir.appendingPathComponent("cue-\(name)-\(i).wav"))
+            }
+        }
+        print("[CUES] dumped to \(dir.path)")
+    }
+    #endif
+
+    /// Soft clip: `tanh(drive · x)` with the input first scaled to a unit peak, so the drive
+    /// means the same whatever the mix's level. Thickens a blast without a hard edge.
+    private func driven(_ buffer: AVAudioPCMBuffer, drive: Float) -> AVAudioPCMBuffer {
+        let raw = samples(buffer)
+        let peak = raw.reduce(Float(0)) { max($0, abs($1)) }
+        guard peak > 0 else { return buffer }
+        let k = drive / peak
+        return makeBuffer(raw.map { tanh(k * $0) })
+    }
 
     private func makeBuffer(_ samples: [Float]) -> AVAudioPCMBuffer {
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count)))!

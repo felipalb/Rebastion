@@ -108,4 +108,73 @@ enum FXActions {
             ])
         }
     }
+    // MARK: Enemy death (player 2026-12-22 #3 (f): weight, a body that falls)
+
+    enum DeathFeel {
+        /// The whole fall, from the killing hit to gone.
+        static let duration = 0.34
+        /// Throw along the hit (points) for a body of mass 1; lighter fly farther.
+        static let throwDistance: CGFloat = 22
+        /// Hop off the hit, then the drop under gravity (points).
+        static let hop: CGFloat = 9
+        static let drop: CGFloat = 34
+        /// Tumble (radians) for mass 1, to the side the hit came from.
+        static let tumble: CGFloat = 1.25
+        /// The silhouette it darkens to.
+        static let corpse = UIColor(red: 0.1, green: 0.08, blue: 0.12, alpha: 1)
+    }
+
+    private struct DeathKey: Hashable {
+        let dx: Int8, dy: Int8, spin: Int8, mass: Int16
+    }
+    private static var deathCache: [DeathKey: SKAction] = [:]
+
+    /// The body's fall: thrown along the hit (`dx`, `dy` unit, scene space), a hop and a drop
+    /// eased like gravity, a tumble, then it shrinks out limp and fades. Relative actions only,
+    /// so one cached action fits any size; keyed on the hit in 0.5 steps and on the mass
+    /// (a few hundred at most).
+    static func enemyDeath(dx: CGFloat, dy: CGFloat, mass: CGFloat, spin: CGFloat) -> SKAction {
+        let qx = Int8(max(-2, min(2, (dx * 2).rounded())))
+        let qy = Int8(max(-2, min(2, (dy * 2).rounded())))
+        // Struck from the left it tumbles clockwise; straight from below it keeps the alternate side.
+        let side: Int8 = qx != 0 ? (qx > 0 ? -1 : 1) : (spin >= 0 ? 1 : -1)
+        let key = DeathKey(dx: qx, dy: qy, spin: side, mass: Int16((mass * 10).rounded()))
+        if let action = deathCache[key] { return action }
+        let f = DeathFeel.self
+        let d = f.duration
+        let m = max(0.5, mass)
+        let push = min(36, max(6, f.throwDistance / m))
+        let hx = CGFloat(qx) / 2, hy = CGFloat(qy) / 2
+        let across = SKAction.moveBy(x: hx * push, y: 0, duration: d)
+        across.timingMode = .easeOut
+        // Up off the hit (heavier bodies barely leave), then down faster and faster.
+        let lift = max(0, hy) * push * 0.5 + f.hop / m.squareRoot()
+        let up = SKAction.moveBy(x: 0, y: lift, duration: d * 0.32)
+        up.timingMode = .easeOut
+        let down = SKAction.moveBy(x: 0, y: -(lift + f.drop + min(0, hy) * push * 0.5), duration: d * 0.68)
+        down.timingMode = .easeIn
+        let tumble = SKAction.rotate(byAngle: CGFloat(side) * f.tumble / m.squareRoot(), duration: d)
+        tumble.timingMode = .easeOut
+        // From the flattened impact frame (x 1.14, y 0.82) to limp and small.
+        let limpX = SKAction.scaleX(by: 0.64 / 1.14, y: 0.72 / 0.82, duration: d - 0.05)
+        limpX.timingMode = .easeIn
+        let action = SKAction.group([
+            across, .sequence([up, down]), tumble,
+            .sequence([.wait(forDuration: 0.05), limpX]),
+            .sequence([.wait(forDuration: 0.1), .fadeOut(withDuration: d - 0.1)]),
+        ])
+        if deathCache.count < limit { deathCache[key] = action }
+        return action
+    }
+
+    /// The sprite goes from the white hit frame to a dark silhouette.
+    static let corpseDarken: SKAction = .sequence([
+        .wait(forDuration: 0.04),
+        .colorize(with: DeathFeel.corpse, colorBlendFactor: 0.82, duration: 0.1),
+    ])
+
+    /// Leaves after `seconds`.
+    static func removeAfter(_ seconds: Double) -> SKAction {
+        cached(7, seconds) { .sequence([.wait(forDuration: seconds), .removeFromParent()]) }
+    }
 }

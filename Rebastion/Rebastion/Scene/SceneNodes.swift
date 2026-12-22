@@ -114,6 +114,9 @@ final class EnemyNode: SKNode {
         static let stretch: CGFloat = 0.16
         static let landingSquash: CGFloat = 0.2
         static let deathSpin: CGFloat = 0.35
+        /// Speed stretch: up to 6% long along the travel, reached at 1500 pt/s.
+        static let speedStretch: CGFloat = 0.06
+        static let speedStretchAt: CGFloat = 1500
     }
 
     /// Seconds before the engine fires that the wind-up starts, so the strike frame lands on the shot.
@@ -309,6 +312,14 @@ final class EnemyNode: SKNode {
         muzzle.run(FXActions.enemyMuzzle)
     }
 
+    /// The boss tearing out of its intro art: it swells toward the camera and shudders, on its
+    /// own springs (no clip change, the hover keeps playing).
+    func roar() {
+        guard !isDying else { return }
+        motion.squash(-0.12)
+        motion.shake(1)
+    }
+
     /// Boss phase change: a full dash in place with a white flash.
     func enrage() {
         guard !isDying else { return }
@@ -328,34 +339,40 @@ final class EnemyNode: SKNode {
         flashSprite.run(.fadeOut(withDuration: 0.35))
     }
 
-    /// Death with impact, without hiding anything: one white frame, the body is thrown a little
-    /// along the killing hit, flattened against it, and shrinks out as it fades (never swells
-    /// over the field), with a small twist alternating sides so a cleared row doesn't spin in
-    /// unison. Gone in 0.15 s, as before.
+    /// Death with weight, without hiding anything (player 2026-12-22 #3 (f): realism). One white
+    /// frame, then the body goes limp: it is thrown along the killing hit (light bodies far,
+    /// heavy ones barely), rises a little and drops under gravity, tumbling to the side it was
+    /// struck from, while it darkens to a silhouette and fades, so a corpse never reads as a
+    /// live threat. Gone in `DeathFeel.duration`. The boss keeps its short pop (the scene
+    /// stages its fall).
     func die() {
         guard !isDying else { return }
         isDying = true
         removeAction(forKey: "spawn")
         flashSprite.removeAllActions()
         flashSprite.alpha = 1
-        let hit = motion.lastHit
-        let throwBy = radius * (kind == .boss ? 0.15 : 0.45) / max(1, motion.heft.mass * 0.6)
-        let fly = SKAction.moveBy(x: hit.dx * throwBy, y: hit.dy * throwBy, duration: 0.15)
-        fly.timingMode = .easeOut
-        // Flattened across the hit for the first beat, then shrinking out.
-        let flatten = SKAction.group([
-            .scaleX(to: body.xScale * 1.18, duration: 0.04),
-            .scaleY(to: body.yScale * 0.78, duration: 0.04),
-        ])
-        let shrink = SKAction.scale(to: 0.55 * depthScale, duration: 0.11)
-        shrink.timingMode = .easeIn
-        let spin = SKAction.rotate(byAngle: (enemyID % 2 == 0 ? 1 : -1) * EntryFeel.deathSpin, duration: 0.15)
-        spin.timingMode = .easeOut
-        body.run(.group([fly, spin, .sequence([flatten, shrink]), .sequence([.wait(forDuration: 0.04), .fadeOut(withDuration: 0.11)])]))
         flashSprite.run(.fadeOut(withDuration: 0.08))
-        groundShadow.run(.fadeOut(withDuration: 0.1))
+        groundShadow.run(.fadeOut(withDuration: 0.16))
         hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
-        run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
+        let hit = motion.lastHit
+        if kind == .boss {
+            let throwBy = radius * 0.15 / max(1, motion.heft.mass * 0.6)
+            let fly = SKAction.moveBy(x: hit.dx * throwBy, y: hit.dy * throwBy, duration: 0.15)
+            fly.timingMode = .easeOut
+            let shrink = SKAction.scale(to: 0.55 * depthScale, duration: 0.11)
+            shrink.timingMode = .easeIn
+            body.run(.group([fly, .sequence([.wait(forDuration: 0.04), shrink]),
+                             .sequence([.wait(forDuration: 0.04), .fadeOut(withDuration: 0.11)])]))
+            run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
+            return
+        }
+        // Flattened against the hit for a beat (the impact), then limp.
+        body.xScale *= 1.14
+        body.yScale *= 0.82
+        sprite.run(FXActions.corpseDarken)
+        let heft = motion.heft.mass
+        body.run(FXActions.enemyDeath(dx: hit.dx, dy: hit.dy, mass: heft, spin: enemyID % 2 == 0 ? 1 : -1))
+        run(FXActions.removeAfter(FXActions.DeathFeel.duration))
     }
 
     /// Size of the frame the boss is drawn in, and its anchor height (fraction from the bottom),
@@ -597,9 +614,10 @@ final class EnemyNode: SKNode {
         }
         lastEnginePosition = enemy.position
 
-        // Flyers bank into their sideways drift; the boss is heavier and leans less.
-        let bankTarget = max(-0.2, min(0.2, -velocity.dx / 260)) * (kind == .boss ? 0.5 : 1)
-        bank += (bankTarget - bank) * CGFloat(min(1, dt * 6))
+        // Flyers bank into their sideways drift and harder into a change of it, on a spring
+        // (late into the turn, a swing past level as it straightens); the boss leans half.
+        motion.bankInto(isFrozen ? 0 : velocity.dx, dt: dt, scale: kind == .boss ? 0.5 : 1)
+        bank = motion.bank
 
         // The runner and bomber art dives towards the lower left; it turns to face the way it
         // weaves, but only once the weave is well under way so it doesn't flicker at the turn.
@@ -759,8 +777,14 @@ final class EnemyNode: SKNode {
         depthScale += (depthGoal - depthScale) * CGFloat(min(1, dt * 4))
         let size = depthScale * emergeScale
         let turn = 1 - abs(bank) * Volume.turnSquash
-        body.xScale = size * turn * max(0.6, 1 + breathe + squash - stretch * 0.6)
-        body.yScale = size * max(0.6, 1 - breathe * 0.6 - squash + stretch)
+        // Speed: a fast body is drawn a touch long along its travel (a diving runner reads
+        // taller, a sideways sweep wider), giving back volume across it.
+        let speed = hypot(velocity.dx, velocity.dy)
+        let rush = kind == .boss ? 0 : min(EntryFeel.speedStretch, speed / EntryFeel.speedStretchAt)
+        let vertical = speed > 1 ? abs(velocity.dy) / speed : 0
+        let longY = rush * vertical, longX = rush * (1 - vertical)
+        body.xScale = size * turn * max(0.6, 1 + breathe + squash - stretch * 0.6 + longX - longY * 0.5)
+        body.yScale = size * max(0.6, 1 - breathe * 0.6 - squash + stretch + longY - longX * 0.5)
 
         // Contact shadow: smaller and fainter the higher the body is off the floor.
         let up = max(0, lift + knock.dy) / (radius * Volume.shadowLift)

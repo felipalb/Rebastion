@@ -29,12 +29,21 @@ final class GameScene: SKScene {
     /// entrance frame.
     private var bossCinematic: (variant: BossVariant, spawned: Bool)?
     private var bossEmergeFrom: (offset: CGVector, scale: CGFloat)?
+    /// The boss tears out of its intro art: it roars once its node is up (`syncBossEmergence`).
+    private var bossRoarPending = false
+    /// Embers thrown off the burning edge of the intro art into the arena (one emitter, moved
+    /// around the burn every frame while it runs; built on the first boss).
+    private var burnEmbers: SKEmitterNode?
     /// The arena flooded with the intro's color: hangs from the top edge, grows down to cover
     /// the arena and drains back up. Under every character, ball and shot.
     private let bossFlood = SKSpriteNode(texture: GameScene.floodTexture)
     /// Camera dolly: the arena camera starts this much zoomed in and eases back to 1 (wave
     /// openings and the boss landing), with a small roll that settles with it.
     private var dolly = (time: 1.0, duration: 1.0, from: CGFloat(1), roll: CGFloat(0))
+    /// The point a dolly zooms on (scene space); nil = the arena's center.
+    private var dollyFocus: CGPoint?
+    /// The ultimate's shared beat: freeze, shadow, column of light, floor wave (`UltimateMoment`).
+    private let ultimateMoment = UltimateMoment()
 
     private enum GroundSegmentState {
         case intact
@@ -414,6 +423,8 @@ final class GameScene: SKScene {
     private enum MotionFeel {
         /// Dash stretch: up to 10% wider (and 6% shorter), reached at 320 pt/s.
         static let dashStretchMax: CGFloat = 0.1
+        /// How much of the body's lean and squash pivots on the soles (1 = feet fully planted).
+        static let footPlant: CGFloat = 0.85
         static let dashStretchSpeed: CGFloat = 3200
         /// Crouch on the push-off and on the brake (`HeroMotion.squash` units).
         static let pushSquash: CGFloat = 0.08
@@ -470,6 +481,7 @@ final class GameScene: SKScene {
         bossFlood.zPosition = 0.4
         bossFlood.isHidden = true
         addChild(bossFlood)
+        addChild(ultimateMoment.root)
 
         heroShadow.size = CGSize(width: 54, height: 16)
         heroShadow.color = .black
@@ -1382,6 +1394,13 @@ final class GameScene: SKScene {
         hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + squash * 0.75) * (1 + heroStretch)
         hero.yScale = (1 + breath * breathAmount - squash) * (1 - heroStretch * 0.6)
         hero.zRotation = max(-0.3, min(0.3, heroMotion.tilt))
+        // Weight on the feet (player 2026-12-22 #3 (f)): the lean and the squash pivot on the
+        // soles, not on the middle of the sprite, so a crouch sinks the body into its legs, a
+        // stretch rises off them and a lean tips the body over planted feet instead of
+        // sliding them. `footPlant` < 1 leaves a little sway at the feet.
+        let sole = Self.heroFootDrop * hero.yScale
+        hero.position.x -= MotionFeel.footPlant * sole * sin(hero.zRotation)
+        hero.position.y += MotionFeel.footPlant * (sole * cos(hero.zRotation) - Self.heroFootDrop)
 
         // Contact shadow: stretched along a dash, pulled under the recoil and the lean, smaller
         // and fainter as the body lifts, and squashed as the body squashes.
@@ -1924,6 +1943,7 @@ final class GameScene: SKScene {
         if cinematic.spawned, engine.bossEntranceElapsed != nil {
             syncBossEmergence(entrance, variant: cinematic.variant)
         }
+        syncBurnEmbers(entrance: opening >= GameEngine.bossSpawnLead ? entrance : nil, variant: cinematic.variant)
         layoutFlood(cover: flood * (1 - drain), strength: flood * (1 - drain * drain))
     }
 
@@ -1988,6 +2008,10 @@ final class GameScene: SKScene {
         }
         let from = bossEmergeFrom ?? emergeStart(node: node, post: post, variant: variant)
         bossEmergeFrom = from
+        if bossRoarPending {
+            bossRoarPending = false
+            node.roar()
+        }
         let move = CGFloat(C.smoother(C.ramp(entrance, C.moveStart, C.moveEnd)))
         let swell = 1 + C.breakSwell * CGFloat(sin(.pi * C.ramp(entrance, 0, C.moveStart + 0.4)))
         let scale = (from.scale + (1 - from.scale) * move) * swell
@@ -2013,7 +2037,58 @@ final class GameScene: SKScene {
     private func endBossCinematic() {
         bossCinematic = nil
         bossEmergeFrom = nil
+        bossRoarPending = false
         bossFlood.isHidden = true
+        burnEmbers?.particleBirthRate = 0
+    }
+
+    /// While the intro art burns away around the boss, embers fly off its edge into the arena
+    /// (player 2026-12-22 #3 (e): the art and the arena as one piece). The emitter hops to a new
+    /// spot on the burn ring every frame, aimed outward, so the sparks trace the whole edge.
+    private func syncBurnEmbers(entrance: Double?, variant: BossVariant) {
+        guard !Depth.reduceMotion, let entrance, let view, let window = view.window else {
+            burnEmbers?.particleBirthRate = 0
+            return
+        }
+        let burn = BossCinematic.burn(variant, in: window.bounds.size, entrance: entrance)
+        guard burn.progress > 0.02, burn.progress < 0.97 else {
+            burnEmbers?.particleBirthRate = 0
+            return
+        }
+        let emitter = burnEmbers ?? makeBurnEmbers()
+        burnEmbers = emitter
+        let angle = CGFloat.random(in: 0..<(2 * .pi))
+        let edge = CGPoint(x: burn.center.x + cos(angle) * burn.radius, y: burn.center.y + sin(angle) * burn.radius)
+        let center = convertPoint(fromView: view.convert(burn.center, from: nil))
+        let spot = convertPoint(fromView: view.convert(edge, from: nil))
+        emitter.position = spot
+        emitter.emissionAngle = atan2(spot.y - center.y, spot.x - center.x)
+        emitter.particleColor = BossCinematic.tint(variant).mixed(with: UIColor(red: 1, green: 0.85, blue: 0.6, alpha: 1), by: 0.7)
+        // Thick while the burn is small and slow, thinning as it races out.
+        emitter.particleBirthRate = 260 * CGFloat(1 - burn.progress * 0.6)
+    }
+
+    private func makeBurnEmbers() -> SKEmitterNode {
+        let emitter = SKEmitterNode()
+        emitter.particleTexture = SceneTextures.spark
+        emitter.particleBirthRate = 0
+        emitter.particleLifetime = 0.75
+        emitter.particleLifetimeRange = 0.4
+        emitter.particleSpeed = 110
+        emitter.particleSpeedRange = 70
+        emitter.emissionAngleRange = 0.9
+        emitter.yAcceleration = -240
+        emitter.particleAlpha = 0.95
+        emitter.particleAlphaSpeed = -1.2
+        emitter.particleScale = 0.4
+        emitter.particleScaleRange = 0.18
+        emitter.particleScaleSpeed = -0.35
+        emitter.particleColorBlendFactor = 1
+        emitter.particleBlendMode = .add
+        emitter.zPosition = 0.2
+        emitter.targetNode = fxLayer
+        fxLayer.addChild(emitter)
+        return emitter
     }
 
     /// `.bossArrived`: the entrance is over and the boss is at its post.
@@ -2510,30 +2585,48 @@ final class GameScene: SKScene {
 
     private func ultimateBlast(_ kind: UltimateKind, at p: CGPoint, trigger: UltimateTrigger?) {
         let reach = max(size.width, size.height)
-        heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true, subtitle: ultimateReason(trigger))
-        // It fires on its own now, so the hero sells the release: rears up as the charge lets
-        // go, with a flash at the chest and a beat of hit-stop.
-        heroMotion.squash(-0.16)
-        heroMotion.shove(CGVector(dx: 0, dy: 10))
-        flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: kind.tint, size: 120, duration: 0.22, showcase: true)
-        hitStop = max(hitStop, 0.05)
-        // The hit is felt in the camera (a shove and a short punch-in), not painted over the
-        // field: the full-screen flashes below stay low so no shot is ever hidden.
-        cameraThud(-10)
-        cameraDolly(zoom: 0.045, duration: 0.5)
+        heroCallout(kind.title.uppercased(), color: kind.tint, size: 34, urgent: true, subtitle: ultimateReason(trigger))
+        // The MOMENT (player 2026-12-22 #3 (d)), the same beat for all eight: the world freezes
+        // with the hero crouched on the charge, the arena drops into shadow under everything
+        // that moves, a column of light bursts up from the hero and a shockwave runs along the
+        // floor; then time comes back in slow motion as the hero springs up out of the crouch.
+        let foot = CGPoint(x: hero.position.x, y: groundTopY)
+        hitStop = max(hitStop, UltimateMoment.Feel.freeze)
+        slowMotion = max(slowMotion, UltimateMoment.Feel.freeze + UltimateMoment.Feel.slowTail)
+        heroMotion.brace(crouch: 0.2, release: 0.18)
+        heroMotion.shove(CGVector(dx: 0, dy: 12))
+        ultimateMoment.fire(tint: kind.tint, foot: foot, arena: size, reduceMotion: Depth.reduceMotion)
+        flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: kind.tint, size: 170, duration: 0.3, showcase: true)
+        flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: .white, size: 90, duration: 0.16, showcase: true)
+        // Embers thrown up out of the light and dust blown off the floor both ways.
+        burst(at: CGPoint(x: hero.position.x, y: hero.position.y + 6), color: kind.tint, count: 34, speed: 300,
+              lifetime: 0.75, scale: 0.45, angle: .pi / 2, spread: .pi * 0.45)
+        heroDust(direction: 1, count: 10)
+        heroDust(direction: -1, count: 10)
+        // The hit is felt in the camera: a heavy shove down and a punch-in on the hero (the
+        // hero stays put, the arena swells around it), not painted over the field.
+        cameraThud(-16)
+        cameraDolly(zoom: 0.075, duration: 0.75, focus: CGPoint(x: hero.position.x, y: hero.position.y + 40))
+        // A second thump of the war drum lands as time comes back.
+        run(.sequence([.wait(forDuration: UltimateMoment.Feel.freeze), .run { [weak self] in
+            self?.feedback.haptics.impact(.heavy)
+            self?.cameraThud(-6)
+        }]))
+        // The arena is already in shadow under the light: the screen-wide flashes stay faint
+        // (a white wash over the shadow only greys the picture out).
         switch kind {
         case .pulse:
             ring(at: p, color: .white, from: 20, to: reach * 1.1, duration: 0.55, width: 10)
             ring(at: p, color: kind.tint, from: 10, to: reach * 0.8, duration: 0.45, width: 6)
-            screenFlash(color: .white, alpha: 0.23)
+            screenFlash(color: .white, alpha: 0.115)
             addTrauma(0.55)
         case .stasis:
             ring(at: p, color: kind.tint, from: 20, to: reach * 1.2, duration: 0.8, width: 14)
             ring(at: p, color: .white, from: 10, to: reach * 0.6, duration: 0.5, width: 4)
-            screenFlash(color: kind.tint, alpha: 0.2)
+            screenFlash(color: kind.tint, alpha: 0.1)
             addTrauma(0.25)
         case .storm:
-            screenFlash(color: kind.tint, alpha: 0.17)
+            screenFlash(color: kind.tint, alpha: 0.085)
             addTrauma(0.7)
         case .swarm:
             ring(at: p, color: kind.tint, from: 10, to: 140, duration: 0.4, width: 6)
@@ -2544,13 +2637,13 @@ final class GameScene: SKScene {
             ring(at: p, color: kind.tint, from: reach * 0.55, to: 16, duration: 0.5, width: 8)
             ring(at: p, color: .white, from: reach * 0.35, to: 8, duration: 0.38, width: 3)
             flare(at: p, color: kind.tint, size: 160, duration: 0.25, showcase: true)
-            screenFlash(color: kind.tint, alpha: 0.15)
+            screenFlash(color: kind.tint, alpha: 0.075)
             addTrauma(0.4)
         case .mirror:
             let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
             ring(at: center, color: .white, from: 120, to: 36, duration: 0.35, width: 6)
             ring(at: center, color: kind.tint, from: 20, to: reach * 0.6, duration: 0.5, width: 4)
-            screenFlash(color: .white, alpha: 0.17)
+            screenFlash(color: .white, alpha: 0.085)
             addTrauma(0.2)
         case .bulwark:
             let line = size.height - engine.barrierY
@@ -2559,12 +2652,12 @@ final class GameScene: SKScene {
                 burst(at: CGPoint(x: x, y: line), color: kind.tint, count: 8, speed: 180, lifetime: 0.45, scale: 0.5, angle: .pi / 2, spread: 0.9)
             }
             ring(at: p, color: kind.tint, from: 20, to: reach * 0.7, duration: 0.5, width: 6)
-            screenFlash(color: kind.tint, alpha: 0.15)
+            screenFlash(color: kind.tint, alpha: 0.075)
             addTrauma(0.35)
         case .overclock:
             ring(at: p, color: kind.tint, from: reach, to: 30, duration: 0.45, width: 10)
             ring(at: p, color: .white, from: 20, to: reach * 0.8, duration: 0.6, width: 3)
-            screenFlash(color: kind.tint, alpha: 0.23)
+            screenFlash(color: kind.tint, alpha: 0.115)
             addTrauma(0.25)
         }
         feedback.sound.playUltimate(trigger)
@@ -3060,6 +3153,10 @@ final class GameScene: SKScene {
                 if bossCinematic == nil { bossCinematic = (engine.bossVariant, true) }
                 bossCinematic?.spawned = true
                 bossEmergeFrom = nil
+                // It tears out of the art: the arena takes the jolt with it.
+                bossRoarPending = true
+                cameraThud(-9)
+                addTrauma(0.22)
                 sound.play(.bossWarn, variant: 1, volume: 0.35)
                 haptics.impact(.medium)
             case .bossPhase:
@@ -3183,6 +3280,7 @@ final class GameScene: SKScene {
             case .runStarted:
                 resetGround(animated: false)
                 shards.clear()
+                ultimateMoment.reset()
                 endBossCinematic()
                 furyClock = nil
                 // Menu → run: the camera dives in over the arena and settles.
@@ -3733,7 +3831,14 @@ final class GameScene: SKScene {
         // Dolly back out to the arena with an ease-out, the roll settling with it.
         dolly.time = min(dolly.duration, dolly.time + dt)
         let k = CGFloat(1 - pow(1 - dolly.time / dolly.duration, 3))
-        cameraNode.setScale(dolly.from + (1 - dolly.from) * k)
+        let zoom = dolly.from + (1 - dolly.from) * k
+        cameraNode.setScale(zoom)
+        if let focus = dollyFocus {
+            // Zoom on the focus: it stays put on screen while the rest of the arena swells out.
+            cameraNode.position.x += (focus.x - center.x) * (1 - zoom)
+            cameraNode.position.y += (focus.y - center.y) * (1 - zoom)
+            if dolly.time >= dolly.duration { dollyFocus = nil }
+        }
         cameraNode.zRotation = shakeRoll + dolly.roll * (1 - k)
         // Parallax: the floor art is "far", so it follows a share of the shake and drifts
         // against the hero, while everything on the floor moves with the camera.
@@ -3749,9 +3854,10 @@ final class GameScene: SKScene {
     }
 
     /// Starts a camera dolly: zoomed in by `zoom` (0.06 = 6%) and easing out over `duration`.
-    private func cameraDolly(zoom: CGFloat, duration: Double, roll: CGFloat = 0) {
+    private func cameraDolly(zoom: CGFloat, duration: Double, roll: CGFloat = 0, focus: CGPoint? = nil) {
         guard !Depth.reduceMotion, feedback.screenShake else { return }
         dolly = (0, duration, 1 - zoom, roll)
+        dollyFocus = focus
     }
 
     // MARK: Touch

@@ -143,6 +143,36 @@ enum BossCinematic {
     /// The intro frames' size ratio (1170 × 2532).
     static let artAspect: CGFloat = 1170 / 2532
 
+    // Alive (player 2026-12-22 #3 (e): "mais animada e mais conectada com o frame da intro").
+    /// A handheld camera on the art while it is up: drift (points) and roll (degrees), fading
+    /// out over the last `liveFade` s before the spawn so the boss is exactly where the scene
+    /// picks it up when it breaks out.
+    static let drift: CGFloat = 7
+    static let roll: Double = 0.55
+    static let liveFade = 0.45
+    /// Each new frame of a one-shot card lands like a cut on a beat: a zoom kick on the boss
+    /// that dies out in `kickDecay` s; the last frame (the boss's climax) hits harder.
+    static let frameKick: CGFloat = 0.022
+    static let lastFrameKick: CGFloat = 0.05
+    static let kickDecay = 0.07
+    /// Break-out: the art jolts as the boss tears out (points, dying in `joltDecay` s) and then
+    /// rushes past the camera around the boss while it burns, so the eye goes THROUGH the
+    /// intro into the arena instead of watching it fade.
+    static let jolt: CGFloat = 7
+    static let joltDecay = 0.09
+    static let pushThrough: CGFloat = 0.3
+
+    /// The burn around the boss as it breaks out, on a full-screen container of `size` (points,
+    /// y down): its center and radius. Shared by the art (the hole) and the scene (the embers
+    /// thrown off the burning edge into the arena).
+    static func burn(_ variant: BossVariant, in size: CGSize, entrance: Double) -> (center: CGPoint, radius: CGFloat, progress: Double) {
+        let boss = bossOnScreen(variant, in: size, zoom: holdZoom)
+        let reach = hypot(max(boss.center.x, size.width - boss.center.x),
+                          max(boss.center.y, size.height - boss.center.y)) + EmberEdge.wide
+        let breaking = ramp(entrance, breakStart, breakEnd)
+        return (boss.center, reach * CGFloat(breaking * breaking), breaking)
+    }
+
     /// Which color floods the arena in the boss opening and in FÚRIA TOTAL. Still with the
     /// player: each boss's own intro color (`.perBoss`) or the same war red for all (`.warRed`).
     /// Change only this line.
@@ -399,7 +429,7 @@ private struct SpellCutInCard: View {
 
 /// The hot edge that rides the iris on the way in and the burn on the way out: a soft wide band
 /// in the ember color and a thin near-white line. Two strokes, no blur.
-private struct EmberEdge: View {
+struct EmberEdge: View {
     static let wide: CGFloat = 16
     static let thin: CGFloat = 4
 
@@ -455,15 +485,49 @@ private struct BossIntroCard: View {
 
     private typealias C = BossCinematic
 
+    /// The zoom kick of the newest frame (one-shot cards; a looping card only kicks on its
+    /// first change, out of the typed subtitle): 0 when none.
+    private var frameKick: CGFloat {
+        let count = frames.count
+        guard count > 1 else { return 0 }
+        let t = frameTime
+        let since: Double, strength: CGFloat
+        if loops {
+            guard t >= Self.loopLead else { return 0 }
+            since = t - Self.loopLead
+            strength = C.frameKick
+        } else {
+            let index = Int(t / Self.frameStep)
+            guard index >= 1, index <= count - 1 else { return 0 }
+            since = t - Double(index) * Self.frameStep
+            strength = index == count - 1 ? C.lastFrameKick : C.frameKick
+        }
+        return strength * CGFloat(exp(-since / C.kickDecay))
+    }
+
     var body: some View {
         let opening = C.ramp(time, C.artInStart, C.artInEnd)
-        let breaking = C.ramp(time - GameEngine.bossSpawnLead, C.breakStart, C.breakEnd)
+        let entrance = time - GameEngine.bossSpawnLead
+        let breaking = C.ramp(entrance, C.breakStart, C.breakEnd)
         let push = C.smooth(C.ramp(time, C.artInStart, GameEngine.bossIntroDuration))
         let zoom = C.zoomFrom + (C.holdZoom - C.zoomFrom) * CGFloat(push)
+        // Alive while it is up: the handheld drift and the frame kicks, gone by the spawn.
+        let live = reduceMotion ? 0 : CGFloat(C.smooth(opening)
+            * (1 - C.smooth(C.ramp(time, GameEngine.bossSpawnLead - C.liveFade, GameEngine.bossSpawnLead))))
+        let drift = CGSize(width: live * C.drift * CGFloat(sin(time * 1.7)),
+                           height: live * C.drift * 0.6 * CGFloat(sin(time * 1.13 + 1)))
+        let roll = Double(live) * C.roll * sin(time * 0.9)
+        // The break-out: a jolt as it tears, then the art rushes past the camera as it burns.
+        let sinceBreak = entrance - C.breakStart
+        let jolt = reduceMotion || sinceBreak < 0 ? 0
+            : C.jolt * CGFloat(exp(-sinceBreak / C.joltDecay) * sin(sinceBreak * 95))
+        let through = reduceMotion ? 1 : 1 + C.pushThrough * CGFloat(breaking * breaking)
+        let kick = reduceMotion ? 0 : frameKick * live
 
         GeometryReader { geo in
             let size = geo.size
             let boss = C.bossOnScreen(variant, in: size, zoom: zoom)
+            let focus = UnitPoint(x: boss.center.x / max(1, size.width), y: boss.center.y / max(1, size.height))
             // Far enough from the boss to clear every corner.
             let reach = hypot(max(boss.center.x, size.width - boss.center.x),
                               max(boss.center.y, size.height - boss.center.y)) + EmberEdge.wide
@@ -477,6 +541,10 @@ private struct BossIntroCard: View {
                         .scaledToFill()
                         .frame(width: size.width, height: size.height)
                         .scaleEffect(zoom)
+                        // Kicks and the rush through it pivot on the boss, so the boss holds still.
+                        .scaleEffect((1 + kick) * through, anchor: focus)
+                        .rotationEffect(.degrees(roll), anchor: focus)
+                        .offset(x: drift.width + jolt, y: drift.height - jolt * 0.6)
                         .frame(width: size.width, height: size.height)
                         .clipped()
                 } else {
