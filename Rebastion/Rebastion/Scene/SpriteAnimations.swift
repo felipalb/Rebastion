@@ -106,9 +106,13 @@ enum SpriteAnimations {
             await MainActor.run {
                 warming -= 1
                 guard cache[key] == nil else { return }
-                cache[key] = zip(names, images).map { name, image in
+                let textures = zip(names, images).map { name, image in
                     image.map { SKTexture(image: $0) } ?? SKTexture(imageNamed: name)
                 }
+                cache[key] = textures
+                // Ready for the GPU now, not on the clip's first frame on screen (the evolved
+                // Seraph's first frames stalled the render ~50 ms right after FÚRIA TOTAL).
+                SKTexture.preload(textures) {}
             }
         }
     }

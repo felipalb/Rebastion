@@ -61,12 +61,25 @@ enum BossIntroArt {
             guard preparingSpell == variant else { return }
             preparingSpell = nil
             spell = (variant, frames)
+            preload.frames = frames
         }
     }
 
     static func releaseSpell() {
         spell = nil
+        preload.frames = []
     }
+
+    /// Decoded FÚRIA TOTAL frames still waiting for their first trip to the GPU. The card's first
+    /// frame used to stall ~60 ms on that upload (the main thread idle, waiting on the render),
+    /// so `SpellPreloadLayer` draws them invisibly, one per beat, as soon as they are decoded:
+    /// that lands during the boss's entrance glide, when nothing is fighting yet.
+    @Observable
+    final class Preload {
+        var frames: [UIImage] = []
+    }
+
+    static let preload = Preload()
 
     /// Decoded off the main thread (`byPreparingForDisplay`); missing names are skipped.
     private static func decoded(_ names: [String]) async -> [UIImage] {
@@ -93,10 +106,10 @@ enum BossIntroArt {
     }
 }
 
-/// The boss wave's opening as one continuous piece, on the engine's real clocks (player feedback
-/// 2026-12-21 #2 (d)). `T` is the time since `.waveStarted(isBoss: true)`: the intro clock
-/// (`bossIntroElapsed`, 0…`bossIntroDuration`), a short hold, then `bossSpawnLead` +
-/// `bossEntranceElapsed` once the boss has spawned.
+/// The boss wave's opening as one continuous piece, on the engine's real clock (player feedback
+/// 2026-12-21 #2 (d)). `T` is `GameEngine.bossOpeningElapsed`, the time since
+/// `.waveStarted(isBoss: true)`: the intro (0…`bossIntroDuration`), the short run to the spawn
+/// at `bossSpawnLead`, then `bossSpawnLead` + the entrance, up to `.bossArrived`.
 /// 1. The arena floods with the intro's color from the top (`GameScene`, `bossFlood`).
 /// 2. The intro art opens over that color from the boss outward (an iris with an ember edge),
 ///    and pushes in slowly.
@@ -220,35 +233,18 @@ enum FuryCinematic {
     static var focus: CGPoint?
 }
 
-/// Reads the engine's boss clocks on its own, so only this layer redraws during the opening.
-/// The 0.1 s between the end of the intro clock and the boss's spawn has no clock: the art holds
-/// its last state there (`latch`).
+/// Reads the engine's opening clock on its own, so only this layer redraws during the opening.
+/// `bossOpeningElapsed` runs from `.waveStarted(isBoss: true)` to `.bossArrived` with no gap
+/// (the intro, the 0.1 s before the spawn, then `bossSpawnLead` + the entrance), so the art never
+/// has to hold a remembered state.
 struct BossIntroLayer: View {
     let engine: GameEngine
-    @State private var latch = Latch()
-
-    final class Latch {
-        var time: Double?
-    }
-
-    private var time: Double? {
-        let lead = GameEngine.bossSpawnLead
-        if let entrance = engine.bossEntranceElapsed {
-            return entrance < BossCinematic.breakEnd ? lead + entrance : nil
-        }
-        if let intro = engine.bossIntroElapsed { return intro }
-        if let last = latch.time, last < lead, last > GameEngine.bossIntroDuration - 0.2,
-           engine.phase != .menu, engine.phase != .gameOver {
-            return last
-        }
-        return nil
-    }
 
     var body: some View {
-        let time = time
-        let _ = (latch.time = time)
-        // Nothing to draw while the arena floods (the scene does it).
-        if let time, time >= BossCinematic.artInStart {
+        // Nothing to draw while the arena floods (the scene does it), nor once the art has
+        // burned away around the boss.
+        if let time = engine.bossOpeningElapsed, time >= BossCinematic.artInStart,
+           time < GameEngine.bossSpawnLead + BossCinematic.breakEnd {
             BossIntroCard(
                 frames: BossIntroArt.frames(for: engine.bossVariant),
                 loops: BossIntroArt.loops(engine.bossVariant),
@@ -269,6 +265,40 @@ struct SpellCutInLayer: View {
         if let time = engine.spellCutInElapsed {
             SpellCutInCard(variant: engine.bossVariant, time: time)
                 .onDisappear { BossIntroArt.releaseSpell() }
+        } else {
+            SpellPreloadLayer(preload: BossIntroArt.preload)
+        }
+    }
+}
+
+/// Draws the decoded FÚRIA TOTAL frames once each, invisibly and at full screen size (the size
+/// the card draws them at), one frame image per `beat`, so each upload costs its own frame
+/// instead of all of them landing on the card's first frame. Then it lets them go.
+private struct SpellPreloadLayer: View {
+    let preload: BossIntroArt.Preload
+    @State private var index = 0
+
+    private static let beat = Duration.milliseconds(120)
+
+    var body: some View {
+        let frames = preload.frames
+        if !frames.isEmpty {
+            Image(uiImage: frames[min(index, frames.count - 1)])
+                .resizable()
+                .scaledToFill()
+                .ignoresSafeArea()
+                .opacity(0.001)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .task(id: frames.count) {
+                    for next in frames.indices {
+                        index = next
+                        try? await Task.sleep(for: Self.beat)
+                    }
+                    guard !Task.isCancelled else { return }
+                    index = 0
+                    preload.frames = []
+                }
         }
     }
 }

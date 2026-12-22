@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Timing of the pick beat: the tapped card lights up and the others step back for `hold`
 /// seconds before the engine takes the choice, so the decision lands instead of vanishing.
@@ -78,16 +79,12 @@ struct UpgradeView: View {
             .padding(.bottom, 12)
             .frame(maxWidth: 460)
             .background {
-                UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
-                            .fill(LinearGradient(colors: [accent.opacity(0.22), GamePalette.heroNavy.opacity(0.35)], startPoint: .top, endPoint: .bottom))
-                    )
-                    .overlay(alignment: .top) {
-                        UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
-                            .stroke(accent.opacity(0.7), lineWidth: 1.5)
-                    }
+                // The sheet's face is a Core Animation gradient layer, not a SwiftUI fill: the
+                // material and the SwiftUI gradients were re-rasterized on the CPU on every frame
+                // of the entrance (cycle 5: ~500 ms of the main thread's first second). Same
+                // tones as before (dark glass, the accent wash on top, navy below).
+                GradientPlate(colors: SheetFace.colors(accent), topCornerRadius: 30,
+                              border: UIColor(accent.opacity(0.7)), borderWidth: 1.5)
                     .ignoresSafeArea(edges: .bottom)
             }
             .offset(y: appeared ? 0 : 420)
@@ -95,8 +92,9 @@ struct UpgradeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             // Keep the arena bright: a light glow in the accent color rising from the sheet,
-            // never the dark fade of the game-over screen.
-            LinearGradient(colors: [accent.opacity(0.08), accent.opacity(0.18), GamePalette.heroNavy.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+            // never the dark fade of the game-over screen. A Core Animation layer (see the
+            // sheet's face): drawn by the render server, never on the main thread.
+            GradientPlate(colors: [UIColor(accent.opacity(0.08)), UIColor(accent.opacity(0.18)), UIColor(GamePalette.heroNavy.opacity(0.45))])
                 .ignoresSafeArea()
         }
         .onAppear {
@@ -219,6 +217,57 @@ struct UpgradeView: View {
     }
 }
 
+/// The sheet's face: the old material's dark glass (ink) with the accent wash on top and navy
+/// below, flattened into two nearly opaque stops.
+private enum SheetFace {
+    static let opacity: CGFloat = 0.96
+
+    static func colors(_ accent: Color) -> [UIColor] {
+        let glass = Tones.ink.ui
+        let top = glass.mixed(with: Neon.heroNavy, by: 0.3).mixed(with: UIColor(accent), by: 0.24)
+        let bottom = glass.mixed(with: Neon.heroNavy, by: 0.38)
+        return [top.withAlphaComponent(opacity), bottom.withAlphaComponent(opacity)]
+    }
+}
+
+/// A vertical gradient drawn by a `CAGradientLayer`: the render server paints it, so it costs
+/// the main thread nothing while the views over it animate (a SwiftUI gradient this big was
+/// re-rasterized on the CPU every frame). Optional rounded top corners and border.
+private struct GradientPlate: UIViewRepresentable {
+    let colors: [UIColor]
+    var topCornerRadius: CGFloat = 0
+    var border: UIColor?
+    var borderWidth: CGFloat = 0
+
+    final class PlateView: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+    }
+
+    func makeUIView(context: Context) -> PlateView {
+        let view = PlateView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        let layer = view.layer as! CAGradientLayer
+        layer.startPoint = CGPoint(x: 0.5, y: 0)
+        layer.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer.cornerCurve = .continuous
+        return view
+    }
+
+    func updateUIView(_ view: PlateView, context: Context) {
+        let layer = view.layer as! CAGradientLayer
+        let cgColors = colors.map(\.cgColor)
+        if (layer.colors as? [CGColor]) != cgColors { layer.colors = cgColors }
+        if layer.cornerRadius != topCornerRadius {
+            layer.cornerRadius = topCornerRadius
+            layer.masksToBounds = topCornerRadius > 0
+        }
+        if layer.borderWidth != borderWidth { layer.borderWidth = borderWidth }
+        if layer.borderColor != border?.cgColor { layer.borderColor = border?.cgColor }
+    }
+}
+
 /// A one-shot ring of stars and sparkles thrown out from the level-up title.
 private struct SparkleBurst: View {
     let colors: [Color]
@@ -334,7 +383,18 @@ struct UpgradeCard: View {
                         .accessibilityHidden(true)
                 }
             }
-            .shadow(color: shadowColor, radius: pick == .chosen ? 18 : 14)
+            // The glow around a chosen or legendary card: a hard halo stroke just outside the
+            // edge, no blurred shadow (those were rasterized on every frame of the deal).
+            // The legendary shimmer only fades the halo's opacity.
+            .background {
+                if let glow = glowColor {
+                    RoundedRectangle(cornerRadius: 20 + Glow.width / 2, style: .continuous)
+                        .stroke(glow, lineWidth: Glow.width)
+                        .padding(-Glow.width / 2)
+                        .opacity(pick == .chosen ? 1 : shimmer ? 1 : Glow.dim)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .buttonStyle(CardPressStyle())
         .scaleEffect(reduceMotion ? 1 : pick == .chosen ? PickBeat.chosenScale : pick == .passed ? PickBeat.passedScale : 1)
@@ -349,9 +409,15 @@ struct UpgradeCard: View {
         }
     }
 
-    private var shadowColor: Color {
-        if pick == .chosen { return option.color.opacity(0.65) }
-        return option.rarity >= .legendary ? option.rarity.color.opacity(shimmer ? 0.7 : 0.25) : .clear
+    private enum Glow {
+        static let width: CGFloat = 5
+        /// The legendary halo's low point while it shimmers.
+        static let dim = 0.35
+    }
+
+    private var glowColor: Color? {
+        if pick == .chosen { return option.color.opacity(0.5) }
+        return option.rarity >= .legendary ? option.rarity.color.opacity(0.55) : nil
     }
 
     private var borderStyle: AnyShapeStyle {

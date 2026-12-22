@@ -1908,31 +1908,23 @@ final class GameScene: SKScene {
         return SKTexture(image: image)
     }()
 
-    /// The scene's half of `BossCinematic`: the flood over the arena (intro clock, then held,
-    /// then drained on the entrance clock) and the boss's way out of the art.
+    /// The scene's half of `BossCinematic`, on the engine's continuous opening clock
+    /// (`bossOpeningElapsed`, no gap from the wave's start to the landing): the flood over the
+    /// arena, full through the spawn, drained after it, and the boss's way out of the art.
     private func syncBossCinematic() {
         guard let cinematic = bossCinematic else { return }
-        typealias C = BossCinematic
-        let cover: Double
-        let strength: Double
-        if let entrance = engine.bossEntranceElapsed {
-            let drain = C.smooth(C.ramp(entrance, C.drainStart, C.drainEnd))
-            cover = 1 - drain
-            strength = 1 - drain * drain
-            syncBossEmergence(entrance, variant: cinematic.variant)
-        } else if let intro = engine.bossIntroElapsed {
-            let flood = C.smooth(C.ramp(intro, 0, C.floodEnd))
-            cover = flood
-            strength = flood
-        } else if !cinematic.spawned, engine.phase != .menu, engine.phase != .gameOver {
-            // Between the intro clock and the spawn: hold.
-            cover = 1
-            strength = 1
-        } else {
+        guard let opening = engine.bossOpeningElapsed else {
             endBossCinematic()
             return
         }
-        layoutFlood(cover: cover, strength: strength)
+        typealias C = BossCinematic
+        let entrance = max(0, opening - GameEngine.bossSpawnLead)
+        let flood = C.smooth(C.ramp(opening, 0, C.floodEnd))
+        let drain = C.smooth(C.ramp(entrance, C.drainStart, C.drainEnd))
+        if cinematic.spawned, engine.bossEntranceElapsed != nil {
+            syncBossEmergence(entrance, variant: cinematic.variant)
+        }
+        layoutFlood(cover: flood * (1 - drain), strength: flood * (1 - drain * drain))
     }
 
     /// The flood sprite from the top of the arena down to `cover` (0…1), at `strength` of its
