@@ -188,10 +188,14 @@ struct GameView: View {
         }
         .overlay {
             if let upgradeWarmUp {
-                UpgradeView(engine: upgradeWarmUp, feedback: session.feedback)
-                    .opacity(0.001)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                ZStack {
+                    UpgradeView(engine: upgradeWarmUp, feedback: session.feedback)
+                    // The pause card too: its first opening cost 83 ms (30–34 ms after).
+                    PauseView(session: session)
+                }
+                .opacity(0.001)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .task {

@@ -10,6 +10,10 @@ enum SpriteAnimations {
 
     private static var cache: [String: [SKTexture]] = [:]
     private static var warmUpQueue: [(base: String, action: String)] = []
+    #if DEBUG
+    /// Clips held in the cache (the frame probe's memory line).
+    static var debugCachedClips: Int { cache.count }
+    #endif
 
     nonisolated static let enemyActions = ["Idle", "Move", "Dash", "Dodge", "Attack", "Hit"]
     nonisolated static let heroActions = ["Idle", "DashLeft", "DashRight", "Shoot", "Hit", "Surprised", "Dust", "MoveDust"]

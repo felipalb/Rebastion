@@ -431,6 +431,11 @@ final class GameEngine {
     var bossEntranceProgress: Double? {
         bossEntranceElapsed.map { min(1, $0 / Self.bossEntranceDuration) }
     }
+    /// One continuous clock over a boss wave's whole opening, from `.waveStarted(isBoss: true)`
+    /// to `.bossArrived`, nil outside it: it equals `bossIntroElapsed` through the intro, holds no
+    /// gap between the intro's end and the spawn, and is `bossSpawnLead + bossEntranceElapsed`
+    /// once the boss has spawned. Only advances while playing, like the clocks it covers.
+    private(set) var bossOpeningElapsed: Double?
     /// Seconds into the boss's spell card before its full-fury form, nil when none is showing.
     private(set) var spellCutInElapsed: Double?
     private(set) var bossHealthRatio: Double?
@@ -764,6 +769,11 @@ final class GameEngine {
     // MARK: Lifecycle
 
     func start(config: RunConfig) {
+        #if DEBUG
+        var config = config
+        if let kind = Self.debugUltKind { config.ultimate = kind }
+        if let hero = Self.debugCharacter { config.character = hero }
+        #endif
         self.config = config
         rng = SeededGenerator(seed: config.seed)
         #if DEBUG
@@ -793,6 +803,7 @@ final class GameEngine {
         runIntroElapsed = 0
         bossIntroElapsed = nil
         bossEntranceElapsed = nil
+        bossOpeningElapsed = nil
         bossHealthRatio = nil
         upgradeChoices = []
         pendingLevelUps = 0
@@ -930,6 +941,7 @@ final class GameEngine {
         runIntroElapsed = nil
         bossIntroElapsed = nil
         bossEntranceElapsed = nil
+        bossOpeningElapsed = nil
         bossHealthRatio = nil
         heroGear = [:]
         gearSetRarity = nil
@@ -1322,6 +1334,13 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugPickWait = 0.0
     /// `-levelUpStress`: playing time since the last forced level-up.
     @ObservationIgnored fileprivate var debugStressClock = 0.0
+    /// `-autoRuns` / `-autoPause`: real seconds in the current game-over, menu or pause beat, the
+    /// runs finished so far, and real seconds played since the last forced pause.
+    @ObservationIgnored fileprivate var debugLifecycleClock = 0.0
+    @ObservationIgnored fileprivate var debugRunsDone = 0
+    @ObservationIgnored fileprivate var debugPauseClock = 0.0
+    /// The boss opening clock's last value and largest step this opening (`-frameProbe` check).
+    @ObservationIgnored fileprivate var debugOpening = (last: 0.0, maxStep: 0.0)
     #endif
 
     // MARK: Update loop
@@ -1330,11 +1349,12 @@ final class GameEngine {
         #if DEBUG
         if DebugFrameProbe.enabled, DebugFrameProbe.shared.context == nil {
             DebugFrameProbe.shared.context = { [unowned self] in
-                String(format: "onda %d %@ t=%.1f inim=%d bolas=%d tiros=%d", wave, "\(phase)", time,
-                       enemies.count, balls.count, bullets.count)
+                String(format: "onda %d %@ t=%.1f inim=%d bolas=%d tiros=%d%@", wave, "\(phase)", time,
+                       enemies.count, balls.count, bullets.count, ultimateFull ? " ult cheia" : "")
             }
             DebugFrameProbe.shared.start()
         }
+        if !debugFastForwarding { debugLifecycle(rawDelta) }
         // `-simSpeed N`: validation runs step the engine N times per frame.
         if Self.simSpeed > 1, !debugFastForwarding {
             debugFastForwarding = true
@@ -1387,7 +1407,10 @@ final class GameEngine {
         #if DEBUG
         debugLevelUpStress(dt)
         let debugEventMark = events.count
-        defer { debugTrackBoss(since: debugEventMark) }
+        defer {
+            debugTrackBoss(since: debugEventMark)
+            debugMarkMoments(since: debugEventMark)
+        }
         debugRunClock += dt
         if Self.autoPlay {
             runAutopilot()
@@ -1405,6 +1428,7 @@ final class GameEngine {
         updateRunIntro(dt)
         updateBossIntro(dt)
         updateBossEntrance(dt)
+        updateBossOpening(dt)
         updateCombo(dt)
         updatePulseCooldown(dt)
         updateTimedPowers(dt)
@@ -1498,6 +1522,7 @@ final class GameEngine {
             spawnTimer = Self.bossSpawnLead
             bossVariant = BossVariant.forWave(number)
             bossIntroElapsed = 0
+            bossOpeningElapsed = 0
             // The boss's name is on its intro card.
             showBanner(title: "CHEFE · ONDA \(number)", subtitle: nil, style: .boss, duration: 2.4)
         } else {
@@ -3479,6 +3504,9 @@ final class GameEngine {
         banner = Banner(id: nextBannerID, title: title, subtitle: subtitle, style: style)
         nextBannerID += 1
         bannerTimer = duration
+        #if DEBUG
+        if title == "NOVO TIRO" || title == "TIROS EVOLUÍRAM" { DebugFrameProbe.shared.mark("tiro", for: 1) }
+        #endif
     }
 
     private func updateBanner(_ dt: Double) {
@@ -3508,10 +3536,22 @@ final class GameEngine {
         bossIntroElapsed = elapsed + dt < Self.bossIntroDuration ? elapsed + dt : nil
     }
 
+    /// Before the spawn the opening clock runs on its own (stopping at `bossSpawnLead`, where the
+    /// spawn picks it up); after it, it is the entrance clock shifted by the lead.
+    private func updateBossOpening(_ dt: Double) {
+        guard let opening = bossOpeningElapsed else { return }
+        if let entrance = bossEntranceElapsed {
+            bossOpeningElapsed = Self.bossSpawnLead + entrance
+        } else {
+            bossOpeningElapsed = min(Self.bossSpawnLead, opening + dt)
+        }
+    }
+
     /// The boss just spawned above the arena: shots still flying vanish and hot balls cool down,
     /// so the entrance hurts no one. Balls in flight keep flying and come back as usual.
     private func beginBossEntrance() {
         bossEntranceElapsed = 0
+        bossOpeningElapsed = Self.bossSpawnLead
         bullets.removeAll()
         for i in balls.indices where balls[i].isHot { balls[i].isHot = false }
         events.append(.bossSpawned(variant: bossVariant, entrance: Self.bossEntranceDuration))
@@ -3523,6 +3563,7 @@ final class GameEngine {
         guard let elapsed = bossEntranceElapsed else { return }
         guard let i = enemies.firstIndex(where: { $0.kind == .boss }) else {
             bossEntranceElapsed = nil
+            bossOpeningElapsed = nil
             return
         }
         let next = elapsed + dt
@@ -3534,6 +3575,7 @@ final class GameEngine {
             return
         }
         bossEntranceElapsed = nil
+        bossOpeningElapsed = nil
         enemies[i].position.y = enemies[i].holdY
         events.append(.bossArrived(enemies[i].position))
     }
@@ -3561,6 +3603,16 @@ final class GameEngine {
         choices.append(.refusePact)
         engine.upgradeChoices = choices
         engine.upgradeContext = .levelUp
+        // The sheet looks different for the altar, the boss chest and the pact reward: step the
+        // throwaway engine through them while the warm-up is on screen (it is up for 0.5 s), so
+        // the run's first pact or chest doesn't pay those first-use costs either (51 ms measured
+        // on the first altar of a run, 30–34 ms on the next ones).
+        Task { @MainActor [weak engine] in
+            for context in [UpgradeContext.pact, .bossChest, .pactReward] {
+                try? await Task.sleep(for: .milliseconds(110))
+                engine?.upgradeContext = context
+            }
+        }
         return engine
     }
 
@@ -3577,7 +3629,7 @@ final class GameEngine {
         phase = .choosingUpgrade
         dragAnchor = nil
         #if DEBUG
-        DebugFrameProbe.shared.mark("modal", for: 1)
+        DebugFrameProbe.shared.mark("modal \(upgradeContext)", for: 1)
         #endif
     }
 
@@ -3836,10 +3888,12 @@ final class GameEngine {
         runIntroElapsed = nil
         bossIntroElapsed = nil
         bossEntranceElapsed = nil
+        bossOpeningElapsed = nil
         upgradeChoices = []
         phase = .gameOver
         events.append(.gameOver)
         #if DEBUG
+        DebugFrameProbe.shared.mark("fim de run", for: 1)
         debugLogRunEnd()
         #endif
     }
@@ -3870,6 +3924,7 @@ final class GameEngine {
         runIntroElapsed = nil
         bossIntroElapsed = nil
         bossEntranceElapsed = nil
+        bossOpeningElapsed = nil
         spellCutInElapsed = nil
         banner = nil
         spawnRemaining = 0
@@ -4374,6 +4429,54 @@ extension GameEngine {
     /// instead of banking off the top wall onto their open side.
     static let autoBank = UserDefaults.standard.object(forKey: "autoBank") == nil
         || UserDefaults.standard.bool(forKey: "autoBank")
+    /// `-ultKind storm` (or any `UltimateKind`) and `-character pyra` (any `HeroCharacter`):
+    /// the run uses that ultimate or hero whatever the profile has picked.
+    static let debugUltKind: UltimateKind? = UserDefaults.standard.string(forKey: "ultKind").flatMap(UltimateKind.init(rawValue:))
+    static let debugCharacter: HeroCharacter? = UserDefaults.standard.string(forKey: "character").flatMap(HeroCharacter.init(rawValue:))
+    /// `-autoRuns N`: after a game over the run goes back to the home screen on its own and a
+    /// new run starts, N runs in all, to measure memory over menu → run → game over → menu.
+    static let debugAutoRuns = max(0, UserDefaults.standard.integer(forKey: "autoRuns"))
+    /// `-autoPause S`: every S real seconds of play the run pauses for 1 s and resumes.
+    static let debugAutoPause = max(0, UserDefaults.standard.double(forKey: "autoPause"))
+    /// Seconds each step of `-autoRuns` holds (game-over screen, home screen) and a forced pause lasts.
+    static let debugLifecycleBeat = 2.5
+
+    /// `-autoRuns` and `-autoPause`, stepped once per frame in real time.
+    fileprivate func debugLifecycle(_ dt: Double) {
+        switch phase {
+        case .gameOver where Self.debugAutoRuns > 0:
+            debugLifecycleClock += dt
+            guard debugLifecycleClock >= Self.debugLifecycleBeat else { return }
+            debugLifecycleClock = 0
+            debugRunsDone += 1
+            DebugFrameProbe.shared.mark("menu", for: 1)
+            FileHandle.standardOutput.write(Data(String(format: "[CICLO] run %d/%d terminou → menu · mem %.1f MB\n",
+                                                        debugRunsDone, Self.debugAutoRuns, DebugFrameProbe.footprintMB()).utf8))
+            returnToMenu()
+        case .menu where Self.debugAutoRuns > 0 && debugRunsDone > 0 && debugRunsDone < Self.debugAutoRuns:
+            debugLifecycleClock += dt
+            guard debugLifecycleClock >= Self.debugLifecycleBeat else { return }
+            debugLifecycleClock = 0
+            DebugFrameProbe.shared.mark("run", for: 1)
+            FileHandle.standardOutput.write(Data(String(format: "[CICLO] menu → run %d · mem %.1f MB\n",
+                                                        debugRunsDone + 1, DebugFrameProbe.footprintMB()).utf8))
+            start(config: config)
+        case .playing where Self.debugAutoPause > 0:
+            debugPauseClock += dt
+            guard debugPauseClock >= Self.debugAutoPause else { return }
+            debugPauseClock = 0
+            DebugFrameProbe.shared.mark("pausa", for: 1)
+            pause()
+        case .paused where Self.debugAutoPause > 0:
+            debugLifecycleClock += dt
+            guard debugLifecycleClock >= 1 else { return }
+            debugLifecycleClock = 0
+            DebugFrameProbe.shared.mark("retoma", for: 1)
+            resume()
+        default:
+            debugLifecycleClock = 0
+        }
+    }
 
     fileprivate func debugLevelUpStress(_ dt: Double) {
         guard let period = Self.debugLevelUpStress, bossEntranceElapsed == nil else { return }
@@ -4437,6 +4540,38 @@ extension GameEngine {
     /// Boss entrance probe: what happens in the first `DebugBoss.window` seconds after the boss
     /// spawns (hits on the hero, damage on the boss, shots, ultimates, charge, balls), when it
     /// settles at its hold height, and how long the fight takes. Logged as `chefe …` lines.
+    /// Opens a frame-probe window (`-frameProbe`) on the run's big moments, so each one's cost
+    /// reads apart from the rest of the run: boss opening, arrival, phases, fury card, transform,
+    /// defeat, every ultimate and every fusion.
+    fileprivate func debugMarkMoments(since mark: Int) {
+        guard DebugFrameProbe.enabled else { return }
+        if let opening = bossOpeningElapsed {
+            debugOpening.maxStep = max(debugOpening.maxStep, opening - debugOpening.last)
+            debugOpening.last = opening
+        }
+        guard mark < events.count else { return }
+        let probe = DebugFrameProbe.shared
+        let boss = "\(bossVariant)"
+        for event in events[mark...] {
+            switch event {
+            case .waveStarted(_, true): probe.mark("abertura \(boss)", for: Self.bossSpawnLead + Self.bossEntranceDuration)
+            case .bossArrived:
+                probe.mark("chegada \(boss)", for: 1)
+                print(String(format: "[FRAME] relógio da abertura %@: último valor %.3f s antes da chegada (fim %.1f s), maior passo %.1f ms",
+                             boss, debugOpening.last, Self.bossSpawnLead + Self.bossEntranceDuration, debugOpening.maxStep * 1000))
+                debugOpening = (0, 0)
+            case let .bossPhase(phase): probe.mark("fase \(phase) \(boss)", for: 1)
+            case .spellCutIn: probe.mark("fúria \(boss)", for: Self.spellCutInDuration + 0.5)
+            case .bossTransform: probe.mark("transforma \(boss)", for: 1.5)
+            case .bossEvolved: probe.mark("evolui \(boss)", for: 1)
+            case .bossDefeated: probe.mark("queda \(boss)", for: 3)
+            case let .ultimate(kind, _): probe.mark("ult \(kind.rawValue)", for: 1)
+            case let .fusion(type): probe.mark("fusão \(type.rawValue)", for: 1)
+            default: break
+            }
+        }
+    }
+
     fileprivate func debugTrackBoss(since mark: Int) {
         guard Self.autoPlay else { return }
         let fresh = events[min(mark, events.count)...]

@@ -2,6 +2,8 @@
 import Foundation
 import QuartzCore
 import Darwin
+import SpriteKit
+import UIKit
 
 /// Debug builds only: launching with `-frameProbe YES` logs the main thread's frame times, to
 /// measure hitches without Instruments. Every 5 s of wall clock it prints one `[FRAME]` line
@@ -94,6 +96,51 @@ final class DebugFrameProbe: NSObject {
     private var lastCPU = 0.0
     private var windowCPU = 0.0
 
+    /// The app's memory as the system counts it against the jetsam limit (`phys_footprint`), in MB.
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    /// The game's `SKView`, found once in the window hierarchy (SwiftUI's `SpriteView` hosts it).
+    private weak var skView: SKView?
+
+    /// Memory and scene size for the window line: footprint, live nodes, nodes running actions,
+    /// and the frame-texture cache, to spot anything that keeps growing over a run (or across runs).
+    private func memoryLine() -> String {
+        MainActor.assumeIsolated {
+            if skView?.scene == nil { skView = Self.findSKView() }
+            var nodes = 0
+            var acting = 0
+            if let scene = skView?.scene {
+                var stack: [SKNode] = [scene]
+                while let node = stack.popLast() {
+                    nodes += 1
+                    if node.hasActions() { acting += 1 }
+                    stack.append(contentsOf: node.children)
+                }
+            }
+            return String(format: "mem %.1f MB nós %d com ação %d texturas %d", Self.footprintMB(), nodes, acting,
+                          SpriteAnimations.debugCachedClips)
+        }
+    }
+
+    @MainActor private static func findSKView() -> SKView? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        var stack: [UIView] = windows
+        while let view = stack.popLast() {
+            if let sk = view as? SKView, sk.scene != nil { return sk }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     private var link: CADisplayLink?
     private let launch = CACurrentMediaTime()
     private var last: CFTimeInterval = 0
@@ -130,14 +177,17 @@ final class DebugFrameProbe: NSObject {
         tickMarks(now, ms)
         if ms > Self.peakMs {
             // `unix` is the wall clock, to line the peak up with an Instruments trace.
-            print(String(format: "[FRAME] pico %.0f ms em t=%.2f s unix=%.3f · %@", ms, now - launch,
-                         Date().timeIntervalSince1970, context?() ?? ""))
+            // Main-thread CPU inside the frame: close to the frame's length means the main thread
+            // was busy (our work); far below it means it was waiting (a lock, I/O, the GPU) or the
+            // host machine didn't schedule it (simulator noise under load).
+            print(String(format: "[FRAME] pico %.0f ms (CPU do main %.0f ms) em t=%.2f s unix=%.3f · %@", ms,
+                         (cpu - lastCPU) * 1000, now - launch, Date().timeIntervalSince1970, context?() ?? ""))
         }
         guard now - windowStart >= 5 else { return }
         let counts = Self.counters.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-        print(String(format: "[FRAME] janela t=%.0f s: %d quadros, média %.2f ms, >25 ms %d, pior %.0f ms, CPU do main %.0f%% · %@ · %@",
+        print(String(format: "[FRAME] janela t=%.0f s: %d quadros, média %.2f ms, >25 ms %d, pior %.0f ms, CPU do main %.0f%% · %@ · %@ · %@",
                      now - launch, frames, total / Double(max(1, frames)), slow, worst,
-                     (cpu - windowCPU) / max(0.001, now - windowStart) * 100, context?() ?? "", counts))
+                     (cpu - windowCPU) / max(0.001, now - windowStart) * 100, context?() ?? "", memoryLine(), counts))
         windowCPU = cpu
         Self.counters.removeAll(keepingCapacity: true)
         windowStart = now
