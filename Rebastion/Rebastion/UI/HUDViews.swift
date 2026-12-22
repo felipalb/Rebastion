@@ -299,6 +299,7 @@ struct UltimateChargeBar: View {
     /// full (the engine doesn't publish it), so it's a closure.
     var holdRatio: () -> Double = { 0 }
     /// Two seconds after it fills, the icon stops pulsing so the HUD settles down.
+    private static let attention = 2.0
     @State private var settled = false
     /// Bumped when the reactor jams (short lock pulse) and when it frees up (spring pop).
     @State private var jamTrigger = 0
@@ -333,9 +334,6 @@ struct UltimateChargeBar: View {
                             .frame(width: 1.5)
                             .offset(x: proxy.size.width * mark)
                     }
-                    if ready && !jammed {
-                        fuse(width: proxy.size.width)
-                    }
                 }
             }
             .frame(height: 6)
@@ -344,6 +342,14 @@ struct UltimateChargeBar: View {
             } animation: { _ in .easeInOut(duration: 0.5) }
             .animation(.easeOut(duration: 0.2), value: ratio)
             .animation(.easeOut(duration: 0.35), value: locked)
+            // Outside the glow and the implicit animations above: the fuse redraws every frame,
+            // and inside `phaseAnimator` each of those redraws was animated and piled up
+            // (AGENT_SYNC, Engenharia 7º ciclo: 953 ms of main thread in the sheet's first second).
+            .overlay {
+                if ready && !jammed {
+                    GeometryReader { proxy in fuse(width: proxy.size.width) }
+                }
+            }
             Group {
                 if locked {
                     Text("TRAVADA")
@@ -378,7 +384,7 @@ struct UltimateChargeBar: View {
         .task(id: ready) {
             settled = false
             guard ready else { return }
-            try? await Task.sleep(for: .seconds(UltimateReadyEdges.attention))
+            try? await Task.sleep(for: .seconds(Self.attention))
             settled = true
         }
         .accessibilityElement(children: .ignore)
@@ -565,56 +571,5 @@ struct LastLifeVignette: View {
             .phaseAnimator([0.35, 0.9]) { content, opacity in
                 content.opacity(opacity)
             } animation: { _ in .easeInOut(duration: 0.6) }
-    }
-}
-
-/// "About to fire": while the full ultimate waits for its moment, the screen edges glow in the
-/// hero's orange, brighter and pulsing faster as the fuse burns (`holdRatio` 0 → 1, forced shot
-/// at 1): from dark at 1.5 Hz to full at 6 Hz. Nothing shows while the charge is just held
-/// (empty screen); the overlay leaves the moment the ultimate fires.
-struct UltimateReadyEdges: View {
-    /// Seconds the bar's icon keeps pulsing once the ultimate is full.
-    static let attention = 2.0
-    private static let slowRate = 1.5
-    private static let fastRate = 6.0
-
-    let holdRatio: () -> Double
-
-    private let color = GamePalette.heroOrange
-    private let depth: CGFloat = 28
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
-            let r = min(1, max(0, holdRatio()))
-            // Phase of a chirp whose rate climbs linearly with the fuse, so it never jumps.
-            let t = r * GameEngine.ultimateMaxHold
-            let cycles = Self.slowRate * t + (Self.fastRate - Self.slowRate) * t * t / (2 * GameEngine.ultimateMaxHold)
-            let beat = 0.5 + 0.5 * cos(2 * Double.pi * cycles)
-            edges.opacity(pow(r, 0.7) * (0.45 + 0.55 * beat))
-        }
-    }
-
-    private var edges: some View {
-        ZStack {
-            edge(.top)
-            edge(.bottom)
-            edge(.leading)
-            edge(.trailing)
-            Rectangle().strokeBorder(color.opacity(0.9), lineWidth: 2.5)
-        }
-    }
-
-    private func edge(_ edge: Edge) -> some View {
-        let start: UnitPoint, end: UnitPoint, alignment: Alignment
-        switch edge {
-        case .top: (start, end, alignment) = (.top, .bottom, .top)
-        case .bottom: (start, end, alignment) = (.bottom, .top, .bottom)
-        case .leading: (start, end, alignment) = (.leading, .trailing, .leading)
-        case .trailing: (start, end, alignment) = (.trailing, .leading, .trailing)
-        }
-        let horizontal = edge == .top || edge == .bottom
-        return LinearGradient(colors: [color.opacity(0.7), color.opacity(0)], startPoint: start, endPoint: end)
-            .frame(width: horizontal ? nil : depth, height: horizontal ? depth : nil)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
 }

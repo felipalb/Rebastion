@@ -181,15 +181,6 @@ struct GameView: View {
         .animation(.easeOut(duration: 0.26), value: showsMenu)
         .animation(.easeOut(duration: 0.3), value: inMenu)
         .overlay {
-            if engine.canPulse {
-                UltimateReadyEdges { engine.ultimateHoldRatio }
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.3), value: engine.canPulse)
-        .overlay {
             BossIntroLayer(engine: engine)
         }
         .overlay {

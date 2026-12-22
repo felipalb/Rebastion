@@ -24,8 +24,14 @@ final class GameScene: SKScene {
     private let debrisLayer = SKNode()
     private lazy var floorRings = FloorRings(layer: floorLayer)
     private lazy var shards = DepthShards(layer: debrisLayer)
-    /// The boss is dropping onto its post with its own frames (see `BossDropFeel`).
-    private var bossDropping = false
+    /// The boss wave's opening (see `BossCinematic`): the variant, whether the boss has spawned
+    /// yet, and where its body starts (over the boss in the intro art), measured on its first
+    /// entrance frame.
+    private var bossCinematic: (variant: BossVariant, spawned: Bool)?
+    private var bossEmergeFrom: (offset: CGVector, scale: CGFloat)?
+    /// The arena flooded with the intro's color: hangs from the top edge, grows down to cover
+    /// the arena and drains back up. Under every character, ball and shot.
+    private let bossFlood = SKSpriteNode(texture: GameScene.floodTexture)
     /// Camera dolly: the arena camera starts this much zoomed in and eases back to 1 (wave
     /// openings and the boss landing), with a small roll that settles with it.
     private var dolly = (time: 1.0, duration: 1.0, from: CGFloat(1), roll: CGFloat(0))
@@ -46,10 +52,6 @@ final class GameScene: SKScene {
     private let hero = SKSpriteNode(color: .clear, size: CGSize(width: 88, height: 88))
     private let heroGlow = SKSpriteNode(texture: SceneTextures.glow)
     private let heroShadow = SKSpriteNode(texture: SceneTextures.glow)
-    /// Key-light rim behind the hero's frames (see `Volume`), flaring in the shot's color.
-    private lazy var heroRim = Volume.makeRim(for: hero)
-    private var heroRimFlare: CGFloat = 0
-    private var heroRimFlareColor: UIColor = .white
     private lazy var gearRig = HeroGearRig(heroSize: hero.size.width, anchorY: hero.anchorPoint.y)
     private var renderedGear: [HeroGearSlot: UpgradeRarity] = [:]
     private var renderedCharacter: HeroCharacter?
@@ -80,10 +82,6 @@ final class GameScene: SKScene {
     private let pulseAura = SKShapeNode(circleOfRadius: 40)
     /// Swirling marks over the hero's head while the evolved Seraph has the controls inverted.
     private let confusionRig = SKNode()
-    /// Soft glows on the side walls during a boss fight, where a shot would bank straight back
-    /// into the boss. Teaches wall aiming without a word.
-    private let bankHints = [SKSpriteNode(texture: SceneTextures.glow), SKSpriteNode(texture: SceneTextures.glow)]
-    private var bankHintAmount: CGFloat = 0
     /// Open-side hits of this run that already floated the gold "▲" ricochet hint.
     private var ricochetHintsShown = 0
     /// Ultimate fuse: time to the next ring closing on the hero, and the aura's beat phase
@@ -362,11 +360,10 @@ final class GameScene: SKScene {
     private var heroPrevX: CGFloat?
     private var heroVelocity: CGFloat = 0
     private var runPhase = 0.0
+    /// Recoil, steps, lean and hit reactions on springs (see `HeroMotion`).
+    private var heroMotion = HeroMotion()
     private var heroFacing: CGFloat = 1
     private var heroTargetFacing: CGFloat = 1
-    private var heroRecoil = CGVector.zero
-    private var heroRecoilSquash: CGFloat = 0
-    private var heroHurtTime = 0.0
 
     // Frame animation: movement uses the dash frames, launches drive the shoot cycle, damage plays the hit frames.
     private enum HeroPose {
@@ -384,18 +381,15 @@ final class GameScene: SKScene {
     private var heroDashDirection: CGFloat = 1
     private var heroSlowTime = 0.0
     private var heroLastShot = -10.0
-    private var heroAfterimageTimer = 0.0
     private var heroMoveDustTimer = 0.0
     private var heroMoveDustToggle = false
     /// How long the hero has been on the move, and the way it went, to puff dust when it settles.
     private var heroMoveTime = 0.0
     private var heroMoveSign: CGFloat = 1
     private var heroLastStopDust = -10.0
-    /// Motion feel on top of the frames: stretch along the dash, a forward tip that springs
-    /// back on the brake, and pooled speed lines behind a fast dash.
+    /// Motion feel on top of the frames: stretch along the dash and pooled speed lines behind
+    /// a fast dash (recoil, steps, lean and the brake are `heroMotion`).
     private var heroStretch: CGFloat = 0
-    private var heroBrakeClock = 10.0
-    private var heroBrakeDirection: CGFloat = 1
     private var heroStreakTimer = 0.0
     private var heroStreakPool: [SKSpriteNode] = []
     private var activeHeroStreaks = 0
@@ -408,11 +402,12 @@ final class GameScene: SKScene {
         /// Dash stretch: up to 10% wider (and 6% shorter), reached at 320 pt/s.
         static let dashStretchMax: CGFloat = 0.1
         static let dashStretchSpeed: CGFloat = 3200
-        /// Crouch on the push-off and on the brake (`heroRecoilSquash` units).
+        /// Crouch on the push-off and on the brake (`HeroMotion.squash` units).
         static let pushSquash: CGFloat = 0.08
         static let brakeSquash: CGFloat = 0.1
-        /// Forward tip on the brake (radians), a damped wobble gone in ~0.4 s.
-        static let brakeTip: CGFloat = 0.14
+        /// The body leans into the push-off and is thrown forward on the brake (radians).
+        static let pushTip: CGFloat = 0.08
+        static let brakeTip: CGFloat = 0.16
         static let streakEvery = 0.045
         static let streakMinSpeed: CGFloat = 260
         static let maxStreaks = 8
@@ -457,6 +452,11 @@ final class GameScene: SKScene {
         addChild(floorLayer)
         debrisLayer.zPosition = 0.7
         addChild(debrisLayer)
+        bossFlood.anchorPoint = CGPoint(x: 0.5, y: 1)
+        bossFlood.colorBlendFactor = 1
+        bossFlood.zPosition = 0.4
+        bossFlood.isHidden = true
+        addChild(bossFlood)
 
         heroShadow.size = CGSize(width: 54, height: 16)
         heroShadow.color = .black
@@ -475,15 +475,6 @@ final class GameScene: SKScene {
         heroLayer.addChild(pulseAura)
         buildConfusionRig()
 
-        for hint in bankHints {
-            hint.size = CGSize(width: 40, height: 120)
-            hint.color = Neon.primary
-            hint.colorBlendFactor = 1
-            hint.blendMode = .add
-            hint.isHidden = true
-            fxLayer.addChild(hint)
-        }
-
         heroGlow.size = CGSize(width: 110, height: 110)
         heroGlow.color = Neon.primary
         heroGlow.colorBlendFactor = 1
@@ -494,11 +485,6 @@ final class GameScene: SKScene {
         // Frames are 512 px with padding; 88 pt keeps the character the size the single sprite had.
         hero.anchorPoint = CGPoint(x: 0.5, y: 0.36)
         heroLayer.addChild(hero)
-        heroRim.anchorPoint = hero.anchorPoint
-        heroRim.alpha = Volume.heroRimAlpha
-        hero.addChild(heroRim)
-        heroAnimator.followers = [heroRim]
-        heroAnimator.blend = Volume.blend
         hero.addChild(gearRig.back)
         hero.addChild(gearRig.front)
         renderedGear = engine.heroGear
@@ -653,9 +639,8 @@ final class GameScene: SKScene {
         syncPowers(raw)
         syncHero(raw)
         syncXPMotes(animDT)
-        syncBossDrop()
+        syncBossCinematic()
         shards.update(animDT)
-        syncBankHints(raw)
         syncUltimateFuse(raw)
         updateShake(raw)
         syncMusic()
@@ -1339,59 +1324,37 @@ final class GameScene: SKScene {
         } else if abs(heroVelocity) > 40 {
             heroTargetFacing = heroVelocity > 0 ? -1 : 1
         }
-        let previousFacing = heroFacing
         heroFacing += (heroTargetFacing - heroFacing) * CGFloat(min(1, dt * 16))
-        // Turning in place: dissolve the old side into the mirrored one at the midpoint, with a
-        // slight squash, instead of popping the art inside out.
-        if heroPose == .idle, (previousFacing >= 0) != (heroFacing >= 0) {
-            heroAnimator.crossfade(0.12)
-        }
+        // Turning in place: the art narrows to its edge and flips at the midpoint (no copy).
         let facingScale = heroPose == .idle ? (heroFacing >= 0 ? 1 : -1) * (0.82 + 0.18 * abs(heroFacing)) : 1
 
         let stretchGoal = heroIsDashing ? min(MotionFeel.dashStretchMax, abs(heroVelocity) / MotionFeel.dashStretchSpeed) : 0
         heroStretch += (stretchGoal - heroStretch) * CGFloat(min(1, dt * 18))
-        heroBrakeClock += dt
-        let brakeTip = heroBrakeClock < 0.6
-            ? -heroBrakeDirection * MotionFeel.brakeTip * CGFloat(exp(-heroBrakeClock * 9) * sin(heroBrakeClock * 24))
-            : 0
 
-        let recoilDecay = CGFloat(exp(-dt * 14))
-        heroRecoil.dx *= recoilDecay
-        heroRecoil.dy *= recoilDecay
-        heroRecoilSquash *= CGFloat(exp(-dt * 12))
-        heroHurtTime = max(0, heroHurtTime - dt)
+        let motionDT = hitStop > 0 ? 0 : dt
+        heroMotion.update(dt: motionDT, velocity: heroVelocity,
+                          grounded: heroPose != .surprised && heroPose != .hurt)
+        let push = heroMotion.offset
+        let squash = heroMotion.squash
 
         // The frames carry gait and breathing; these only add weight on top.
         let breath = CGFloat(sin(sceneTime * 2.6))
         let breathAmount: CGFloat = heroPose == .idle ? 0.015 : 0
         let bob = heroPose == .idle ? CGFloat(abs(sin(runPhase))) * 2 * moving : 0
-        let hurtWobble = CGFloat(sin(heroHurtTime * 60) * heroHurtTime / 0.35) * 0.2
-        let lean: CGFloat = heroPose == .dash ? 0.06 : 0.12
 
-        hero.position = CGPoint(x: position.x + heroRecoil.dx, y: position.y + heroRecoil.dy + bob)
-        hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + heroRecoilSquash * 0.75) * (1 + heroStretch)
-        hero.yScale = (1 + breath * breathAmount - heroRecoilSquash) * (1 - heroStretch * 0.6)
-        hero.zRotation = max(-0.18, min(0.18, -heroVelocity / 220 * lean)) + hurtWobble + brakeTip
-        heroAnimator.syncGhost()
-        // Rim light toward the key light; the muzzle lights it up in the shot's color.
-        heroRim.position = Volume.rimPosition(radius: Volume.heroRimRadius, xScale: hero.xScale)
-        if heroRimFlare > 0.01 {
-            heroRimFlare *= CGFloat(exp(-dt * Volume.rimFlareDecay))
-            heroRim.color = Volume.rimColor.mixed(with: heroRimFlareColor, by: min(1, heroRimFlare / Volume.rimFlare))
-            heroRim.alpha = Volume.heroRimAlpha + heroRimFlare
-        } else if heroRimFlare > 0 {
-            heroRimFlare = 0
-            heroRim.color = Volume.rimColor
-            heroRim.alpha = Volume.heroRimAlpha
-        }
+        hero.position = CGPoint(x: position.x + push.dx, y: position.y + push.dy + bob)
+        hero.xScale = facingScale * (1 - breath * breathAmount * 0.5 + squash * 0.75) * (1 + heroStretch)
+        hero.yScale = (1 + breath * breathAmount - squash) * (1 - heroStretch * 0.6)
+        hero.zRotation = max(-0.3, min(0.3, heroMotion.tilt))
 
-        // Contact shadow: stretched along a dash, pulled under the recoil, smaller and fainter
-        // as the bob or the recoil lifts the body, and squashed as the body squashes.
+        // Contact shadow: stretched along a dash, pulled under the recoil and the lean, smaller
+        // and fainter as the body lifts, and squashed as the body squashes.
         let stretch = heroPose == .dash ? min(0.35, abs(heroVelocity) / 900) : 0
-        let lift = max(0, bob + heroRecoil.dy)
+        let lift = max(0, bob + push.dy)
         let contact = 1 / (1 + lift / 24)
-        heroShadow.position = CGPoint(x: position.x + heroRecoil.dx * 0.5 - heroVelocity * 0.02, y: position.y - 19)
-        heroShadow.xScale = (0.55 + 0.45 * contact) * (1 - breath * 0.03 + stretch + heroRecoilSquash * 0.6)
+        heroShadow.position = CGPoint(x: position.x + push.dx * 0.5 - heroVelocity * 0.02 - heroMotion.tilt * 30,
+                                      y: position.y - 19)
+        heroShadow.xScale = (0.55 + 0.45 * contact) * (1 - breath * 0.03 + stretch + squash * 0.6)
         heroShadow.yScale = (0.55 + 0.45 * contact) * (1 - breath * 0.03)
         heroShadow.alpha = 0.55 * (0.4 + 0.6 * contact)
 
@@ -1417,9 +1380,13 @@ final class GameScene: SKScene {
             heroGlow.color = engine.config.character.tint
             if swapped { heroTransform() }
         }
-        if heroHurtTime > 0 {
+        if heroMotion.hurtWhite {
+            // The impact frame: white for a beat, then the coral fade.
+            hero.color = .white
+            hero.colorBlendFactor = 0.9
+        } else if heroMotion.hurtTint > 0 {
             hero.color = Neon.coral
-            hero.colorBlendFactor = 0.75 * CGFloat(heroHurtTime / 0.35)
+            hero.colorBlendFactor = 0.75 * heroMotion.hurtTint
         } else {
             hero.color = engine.config.character.tint
             hero.colorBlendFactor = engine.config.character == .vanguard ? 0 : 0.35
@@ -1495,29 +1462,6 @@ final class GameScene: SKScene {
         }
         reticleTicks.path = tick
         reticleTicks.lineWidth = stroke
-    }
-
-    private func syncBankHints(_ dt: Double) {
-        let boss = engine.phase == .playing ? engine.enemies.first { $0.kind == .boss } : nil
-        bankHintAmount += ((boss == nil ? 0 : 1) - bankHintAmount) * CGFloat(min(1, dt * 3))
-        let visible = bankHintAmount > 0.01
-        bankHints.forEach { $0.isHidden = !visible }
-        guard visible else { return }
-        if let boss {
-            // Mirror the boss across each side wall: the line from the launch point to the mirror
-            // crosses the wall exactly where the ball must hit to fly back into the boss.
-            let origin = CGPoint(x: engine.heroX, y: engine.heroY - 18)
-            let width = engine.arenaSize.width
-            let toWall = [origin.x, width - origin.x]
-            let bossToWall = [boss.position.x, width - boss.position.x]
-            for (i, hint) in bankHints.enumerated() {
-                let t = toWall[i] / max(1, toWall[i] + bossToWall[i])
-                let y = origin.y + t * (boss.position.y - origin.y)
-                hint.position = point(CGPoint(x: i == 0 ? 0 : width, y: y))
-            }
-        }
-        let breath = 0.75 + 0.25 * CGFloat(sin(sceneTime * 3))
-        bankHints.forEach { $0.alpha = 0.5 * bankHintAmount * breath }
     }
 
     private func spawnXPMotes(at p: CGPoint, count: Int) {
@@ -1635,9 +1579,9 @@ final class GameScene: SKScene {
                 heroAnimator.update(hitStop > 0 ? 0 : dt)
                 return
             } else if shooting {
-                enterHeroShoot(fade: 0.06)
+                enterHeroShoot()
             } else {
-                enterHeroIdle(fade: 0.1)
+                enterHeroIdle()
             }
         }
         if heroPose == .hurt {
@@ -1646,9 +1590,9 @@ final class GameScene: SKScene {
                 return
             }
             if shooting {
-                enterHeroShoot(fade: 0.05)
+                enterHeroShoot()
             } else {
-                enterHeroIdle(fade: 0.08)
+                enterHeroIdle()
             }
         }
 
@@ -1662,12 +1606,7 @@ final class GameScene: SKScene {
                 startHeroDash(direction: direction, reversing: heroIsDashing)
             } else if heroPose == .dashIn, heroAnimator.isFinished {
                 heroPose = .dash
-                heroAnimator.play("dash", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [1, 2], fps: 16, playback: .loop, fade: 0.04)
-            }
-            heroAfterimageTimer -= dt
-            if heroAfterimageTimer <= 0 {
-                heroAfterimageTimer = 0.035
-                spawnHeroAfterimage()
+                heroAnimator.play("dash", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [1, 2], fps: 16, playback: .loop)
             }
             heroStreakTimer -= dt
             if heroStreakTimer <= 0, abs(heroVelocity) > MotionFeel.streakMinSpeed {
@@ -1677,11 +1616,10 @@ final class GameScene: SKScene {
         } else if heroIsDashing {
             // Brake on the landing frame and kick up dust ahead of the feet; the body crouches
             // and tips forward, then springs back upright.
-            heroRecoilSquash = max(heroRecoilSquash, MotionFeel.brakeSquash)
-            heroBrakeClock = 0
-            heroBrakeDirection = heroDashDirection
+            heroMotion.squash(MotionFeel.brakeSquash)
+            heroMotion.tip(-heroDashDirection * MotionFeel.brakeTip)
             heroPose = .dashOut
-            heroAnimator.play("dashOut", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [3], fps: 9, playback: .once, fade: 0.05)
+            heroAnimator.play("dashOut", frames: heroFrames(heroDashDirection > 0 ? "DashRight" : "DashLeft"), sequence: [3], fps: 9, playback: .once)
             heroDust(direction: heroDashDirection, count: 8)
             heroStopDust(direction: heroDashDirection, strength: 1)
             // Come out of the dash facing the way it went (idle art faces left).
@@ -1691,15 +1629,15 @@ final class GameScene: SKScene {
             switch heroPose {
             case .dashOut where heroAnimator.isFinished:
                 if shooting {
-                    enterHeroShoot(fade: 0.05)
+                    enterHeroShoot()
                 } else {
-                    enterHeroIdle(fade: 0.12)
+                    enterHeroIdle()
                 }
             case .shoot where !shooting:
                 heroPose = .shootOut
-                heroAnimator.play("shootOut", frames: heroFrames("Shoot"), sequence: [0], fps: 9, playback: .once, fade: 0.06)
+                heroAnimator.play("shootOut", frames: heroFrames("Shoot"), sequence: [0], fps: 9, playback: .once)
             case .shootOut where heroAnimator.isFinished:
-                enterHeroIdle(fade: 0.12)
+                enterHeroIdle()
             default:
                 break
             }
@@ -1711,34 +1649,35 @@ final class GameScene: SKScene {
         heroPose = .dashIn
         heroDashDirection = direction
         heroSlowTime = 0
-        heroAfterimageTimer = 0
-        heroAnimator.play("dashIn", frames: heroFrames(direction > 0 ? "DashRight" : "DashLeft"), sequence: [0], fps: 20, playback: .once, fade: reversing ? 0.07 : 0.06)
+        heroAnimator.play("dashIn", frames: heroFrames(direction > 0 ? "DashRight" : "DashLeft"), sequence: [0], fps: 20, playback: .once)
         heroDust(direction: -direction, count: reversing ? 12 : 8)
         heroStreakTimer = 0
         if !reversing {
-            // Crouch into the push-off.
-            heroRecoilSquash = max(heroRecoilSquash, MotionFeel.pushSquash)
+            // Crouch into the push-off and lean into the run.
+            heroMotion.squash(MotionFeel.pushSquash)
+            heroMotion.tip(-direction * MotionFeel.pushTip)
         }
         if reversing {
             // Hard cut back: a squash and a flare at the feet.
-            heroRecoilSquash = 0.12
+            heroMotion.squash(0.12)
+            heroMotion.tip(-direction * MotionFeel.brakeTip)
             flare(at: CGPoint(x: hero.position.x, y: hero.position.y - 14), color: engine.config.character.tint, size: 30, duration: 0.12)
         }
     }
 
-    private func enterHeroIdle(fade: Double) {
+    private func enterHeroIdle() {
         heroPose = .idle
-        heroAnimator.play("idle", frames: heroFrames("Idle"), fps: 6, playback: .loop, fade: fade)
+        heroAnimator.play("idle", frames: heroFrames("Idle"), fps: 6, playback: .loop)
     }
 
     private func enterHeroHurt() {
         heroPose = .hurt
-        heroAnimator.play("hurt", frames: heroFrames("Hit"), fps: 14, playback: .once, fade: 0.03)
+        heroAnimator.play("hurt", frames: heroFrames("Hit"), fps: 14, playback: .once)
     }
 
     private func enterHeroSurprised() {
         heroPose = .surprised
-        heroAnimator.play("surprised", frames: heroFrames("Surprised"), sequence: [0, 1, 2, 1, 2, 1, 2, 3], fps: 7, playback: .once, fade: 0.04)
+        heroAnimator.play("surprised", frames: heroFrames("Surprised"), sequence: [0, 1, 2, 1, 2, 1, 2, 3], fps: 7, playback: .once)
     }
 
     /// Pops animated pixel-art "!!" exclamation marks above the hero at the start of a run.
@@ -1777,17 +1716,17 @@ final class GameScene: SKScene {
         ]))
     }
 
-    private func enterHeroShoot(fade: Double) {
+    private func enterHeroShoot() {
         heroPose = .shoot
         // Fire → recoil → charge, then hold the charge until the next launch restarts it.
-        heroAnimator.play("shoot", frames: heroFrames("Shoot"), sequence: [2, 3, 1], fps: 22, playback: .once, fade: fade)
+        heroAnimator.play("shoot", frames: heroFrames("Shoot"), sequence: [2, 3, 1], fps: 22, playback: .once)
     }
 
     /// Called for every launch, in sync with the muzzle flash.
     private func heroDidShoot(color: UIColor) {
         heroLastShot = sceneTime
         guard !heroIsDashing, heroPose != .dashOut, heroPose != .hurt else { return }
-        enterHeroShoot(fade: heroPose == .shoot ? 0 : 0.04)
+        enterHeroShoot()
         // Twin shoulder cannons flare on the firing frame.
         for side: CGFloat in [-1, 1] {
             let tip = CGPoint(x: hero.position.x + side * 20, y: hero.position.y + 38)
@@ -1849,32 +1788,12 @@ final class GameScene: SKScene {
     private func heroTransform() {
         let tint = engine.config.character.tint
         let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
-        heroRecoilSquash = 0.14
+        heroMotion.squash(0.14)
         flare(at: center, color: tint, size: 110, duration: 0.3)
         ring(at: center, color: tint, from: 12, to: 90, duration: 0.4, width: 4)
         burst(at: center, color: tint, count: 22, speed: 170, lifetime: 0.5, scale: 0.4, angle: .pi / 2, spread: .pi)
         feedback.sound.play(.select, volume: 0.6)
         feedback.haptics.impact(.medium)
-    }
-
-    private func spawnHeroAfterimage() {
-        guard let texture = hero.texture else { return }
-        let ghost = SKSpriteNode(texture: texture, size: hero.size)
-        ghost.anchorPoint = hero.anchorPoint
-        ghost.position = hero.position
-        ghost.zRotation = hero.zRotation
-        ghost.xScale = hero.xScale
-        ghost.yScale = hero.yScale
-        ghost.color = engine.config.character.tint
-        ghost.colorBlendFactor = 1
-        ghost.blendMode = .add
-        ghost.alpha = 0.35
-        ghost.zPosition = -0.5
-        heroLayer.addChild(ghost)
-        ghost.run(.sequence([
-            .group([.fadeOut(withDuration: 0.2), .scaleX(to: hero.xScale * 0.9, duration: 0.2)]),
-            .removeFromParent(),
-        ]))
     }
 
     /// A thin speed line left behind the dashing hero: it trails off backwards and thins out.
@@ -1940,60 +1859,105 @@ final class GameScene: SKScene {
     }
 
     /// Wave colors, matching the wave banner's tint.
-    // MARK: Boss drop
+    // MARK: Boss cinematic
 
-    /// The boss's entrance (`.bossSpawned` → `GameEngine.bossEntranceDuration` → `.bossArrived`)
-    /// drawn with its own sprite and frames: it hangs out of sight while its shadow spreads on
-    /// the floor at its post, then plunges, faster and faster, drawn a little bigger while it is
-    /// high (nearer the camera), and slams down on the landing. It is untouchable for the whole
-    /// entrance, so the drawn height may run ahead of the engine's smooth descent; from the
-    /// landing on, the sprite is back on the engine's position.
-    private enum BossDropFeel {
-        /// Fraction of the entrance it stays out of sight before the plunge starts.
-        static let hang = 0.1
-        /// Fall curve exponent over the plunge (ease-in, so it hits the floor at full speed).
-        static let fallPower: CGFloat = 1.7
-        /// Start height above the post, in boss radii past the top of the arena.
-        static let skyMargin: CGFloat = 1.6
-        /// Extra size while high above the floor (fades to 1 at the landing).
-        static let skyScale: CGFloat = 0.22
-    }
+    /// Top 78% solid, the bottom fading out: the flood's leading edge is soft.
+    private static let floodTexture: SKTexture = {
+        let size = CGSize(width: 4, height: 128)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let colors = [UIColor.white.cgColor, UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.78, 1])!
+            context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+        return SKTexture(image: image)
+    }()
 
-    private func syncBossDrop() {
-        guard bossDropping else { return }
-        guard let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }),
-              let node = enemyNodes[boss.id],
-              let progress = engine.bossEntranceProgress else {
-            // Landed, cleared or ended without the event: back on the engine's position.
-            enemyNodes.values.first { $0.kind == .boss }?.setAirborne(0, scale: 1, falling: 0)
-            bossDropping = false
+    /// The scene's half of `BossCinematic`: the flood over the arena (intro clock, then held,
+    /// then drained on the entrance clock) and the boss's way out of the art.
+    private func syncBossCinematic() {
+        guard let cinematic = bossCinematic else { return }
+        typealias C = BossCinematic
+        let cover: Double
+        let strength: Double
+        if let entrance = engine.bossEntranceElapsed {
+            let drain = C.smooth(C.ramp(entrance, C.drainStart, C.drainEnd))
+            cover = 1 - drain
+            strength = 1 - drain * drain
+            syncBossEmergence(entrance, variant: cinematic.variant)
+        } else if let intro = engine.bossIntroElapsed {
+            let flood = C.smooth(C.ramp(intro, 0, C.floodEnd))
+            cover = flood
+            strength = flood
+        } else if !cinematic.spawned, engine.phase != .menu, engine.phase != .gameOver {
+            // Between the intro clock and the spawn: hold.
+            cover = 1
+            strength = 1
+        } else {
+            endBossCinematic()
             return
         }
-        typealias K = BossDropFeel
+        let o: CGFloat = 40
+        bossFlood.isHidden = strength <= 0.001
+        bossFlood.position = CGPoint(x: size.width / 2, y: size.height + o)
+        bossFlood.size = CGSize(width: size.width + 2 * o, height: (size.height + 2 * o) * 1.25)
+        // Reduce Motion: the color only fades, it doesn't sweep.
+        bossFlood.yScale = Depth.reduceMotion ? 1 : max(0.001, CGFloat(cover))
+        bossFlood.alpha = C.floodAlpha * CGFloat(strength)
+    }
+
+    /// The boss's body starts over the boss in the intro art (same place, same size, so the art
+    /// burning away uncovers it), swells a little toward the camera as it breaks out, then glides
+    /// back to its post, shrinking into the distance; its floor shadow firms up as it arrives.
+    /// The boss is untouchable for the whole entrance, so the drawn body may leave the engine's
+    /// position; from `.bossArrived` on it is back on it.
+    private func syncBossEmergence(_ entrance: Double, variant: BossVariant) {
+        guard let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }),
+              let node = enemyNodes[boss.id] else { return }
+        typealias C = BossCinematic
         let post = point(CGPoint(x: boss.position.x, y: boss.holdY))
-        let sky = boss.holdY + boss.radius * K.skyMargin
-        let height: CGFloat
-        let falling: CGFloat
-        if Depth.reduceMotion {
-            // No plunge: the engine's own smooth descent, shadow included.
-            height = max(0, boss.holdY - boss.position.y)
-            falling = 0
-        } else {
-            let t = max(0, min(1, (CGFloat(progress) - CGFloat(K.hang)) / CGFloat(1 - K.hang)))
-            height = sky * (1 - pow(t, K.fallPower))
-            falling = pow(t, K.fallPower - 1)
-        }
         node.position = post
-        node.setAirborne(height, scale: 1 + K.skyScale * height / max(1, sky), falling: falling)
+        if Depth.reduceMotion {
+            // No break-out: the engine's own smooth descent, from above the arena.
+            node.setEmergence(offset: CGVector(dx: 0, dy: boss.holdY - boss.position.y), scale: 1, presence: 1)
+            return
+        }
+        let from = bossEmergeFrom ?? emergeStart(node: node, post: post, variant: variant)
+        bossEmergeFrom = from
+        let move = CGFloat(C.smoother(C.ramp(entrance, C.moveStart, C.moveEnd)))
+        let swell = 1 + C.breakSwell * CGFloat(sin(.pi * C.ramp(entrance, 0, C.moveStart + 0.4)))
+        let scale = (from.scale + (1 - from.scale) * move) * swell
+        node.setEmergence(offset: CGVector(dx: from.offset.dx * (1 - move), dy: from.offset.dy * (1 - move)),
+                          scale: scale, presence: move)
+    }
+
+    /// Where the boss is in the intro art, in this scene: the art fills the window
+    /// (`BossCinematic.bossOnScreen`), so it goes window → view → scene (camera included).
+    private func emergeStart(node: EnemyNode, post: CGPoint, variant: BossVariant) -> (offset: CGVector, scale: CGFloat) {
+        guard let view, let window = view.window else { return (.zero, 1) }
+        let art = BossCinematic.bossOnScreen(variant, in: window.bounds.size, zoom: BossCinematic.holdZoom)
+        let center = convertPoint(fromView: view.convert(art.center, from: nil))
+        let foot = convertPoint(fromView: view.convert(CGPoint(x: art.center.x, y: art.center.y + art.height), from: nil))
+        let height = abs(center.y - foot.y)
+        let body = BossCinematic.spriteBody(variant)
+        let scale = max(1, height / max(1, node.frameSide * body.height))
+        // The body's center sits this far above the node's anchor at scale 1.
+        let lift = (1 - body.centerFromTop - node.frameAnchorY) * node.frameSide
+        return (CGVector(dx: center.x - post.x, dy: center.y - post.y - lift * scale), scale)
+    }
+
+    private func endBossCinematic() {
+        bossCinematic = nil
+        bossEmergeFrom = nil
+        bossFlood.isHidden = true
     }
 
     /// `.bossArrived`: the entrance is over and the boss is at its post.
-    private func landBossDrop() {
-        guard bossDropping else { return }
-        bossDropping = false
-        guard let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }) else { return }
+    private func bossArrived() {
+        let wasEmerging = bossCinematic?.spawned == true
+        endBossCinematic()
+        guard wasEmerging, let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }) else { return }
         let node = enemyNodes[boss.id]
-        node?.setAirborne(0, scale: 1, falling: 0)
+        node?.setEmergence(offset: .zero, scale: 1, presence: 1)
         bossLanding(at: node?.position ?? point(boss.position), radius: boss.radius)
     }
 
@@ -2035,8 +1999,10 @@ final class GameScene: SKScene {
         let width = size.width, top = size.height
         let barrier = size.height - engine.barrierY
         if boss {
-            arenaTransition.openGate(width: width, topY: top, color: Neon.coral, pulses: 3)
-            arenaTransition.sweep(width: width, from: top, to: barrier, color: Neon.coral, duration: 0.9)
+            // The arena floods with the intro's color instead (`syncBossCinematic`).
+            bossCinematic = (engine.bossVariant, false)
+            bossEmergeFrom = nil
+            bossFlood.color = BossCinematic.tint(engine.bossVariant)
         } else {
             let modifier = engine.waveModifier
             let tint = waveTint(modifier)
@@ -2384,14 +2350,13 @@ final class GameScene: SKScene {
         case .shoot, .shootOut: .shoot
         case .hurt: .hit
         }
-        let hurt = heroHurtTime > 0 ? 0.75 * CGFloat(heroHurtTime / 0.35) : 0
+        let white = heroMotion.hurtWhite
         gearRig.update(
             pose: pose,
             frame: heroAnimator.frame,
             dt: hitStop > 0 ? 0 : dt,
-            tint: Neon.coral,
-            tintAmount: hurt,
-            rim: (heroRim.position, heroRim.color, heroRimFlare)
+            tint: white ? .white : Neon.coral,
+            tintAmount: white ? 0.9 : 0.75 * heroMotion.hurtTint
         )
     }
 
@@ -2477,8 +2442,8 @@ final class GameScene: SKScene {
         heroCallout(kind.title.uppercased(), color: kind.tint, size: 28, urgent: true, subtitle: ultimateReason(trigger))
         // It fires on its own now, so the hero sells the release: rears up as the charge lets
         // go, with a flash at the chest and a beat of hit-stop.
-        heroRecoilSquash = -0.16
-        heroRecoil = CGVector(dx: 0, dy: 10)
+        heroMotion.squash(-0.16)
+        heroMotion.shove(CGVector(dx: 0, dy: 10))
         flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: kind.tint, size: 120, duration: 0.22, showcase: true)
         hitStop = max(hitStop, 0.05)
         switch kind {
@@ -2838,10 +2803,8 @@ final class GameScene: SKScene {
                 burst(at: p, color: Neon.coral, count: ring ? 10 : 4, speed: ring ? 120 : 70, lifetime: 0.22, scale: 0.25)
                 if ring { addTrauma(0.12) }
             case let .heroHurt(damage, lethal):
-                heroHurtTime = 0.35
                 enterHeroHurt()
-                heroRecoil = CGVector(dx: 0, dy: lethal ? -12 : -6)
-                heroRecoilSquash = 0.14
+                heroMotion.hurt(lethal: lethal)
                 screenFlash(color: lethal ? .white : Neon.coral, alpha: lethal ? 0.8 : (damage > 1 ? 0.6 : 0.45))
                 burst(at: hero.position, color: Neon.coral, count: lethal ? 60 : 24 * damage, speed: 220, lifetime: 0.5, scale: 0.6)
                 heroCallout(lethal ? "FATAL!" : "−\(damage) ♥", color: Neon.coral, size: lethal ? 34 : (damage > 1 ? 30 : 26), urgent: true)
@@ -3011,9 +2974,11 @@ final class GameScene: SKScene {
                 sound.play(.waveClear)
                 haptics.notify(.success)
             case .bossSpawned:
-                // The boss's own sprite drops onto its post (`syncBossDrop`); the shockwave waits
-                // for the landing (`bossLanding`).
-                bossDropping = true
+                // The boss comes out of its intro art (`syncBossEmergence`); the shockwave waits
+                // for its arrival at the post (`bossLanding`).
+                if bossCinematic == nil { bossCinematic = (engine.bossVariant, true) }
+                bossCinematic?.spawned = true
+                bossEmergeFrom = nil
                 sound.play(.bossWarn, variant: 1, volume: 0.35)
                 haptics.impact(.medium)
             case .bossPhase:
@@ -3118,7 +3083,7 @@ final class GameScene: SKScene {
                 break
             case .bossArrived:
                 // End of the boss's entrance (Engineering hook): the boss hits the floor.
-                landBossDrop()
+                bossArrived()
             case let .fusion(type):
                 ring(at: hero.position, color: type.uiColor, from: 10, to: 220, duration: 0.7, width: 8)
                 ring(at: hero.position, color: .white, from: 10, to: 160, duration: 0.5, width: 4)
@@ -3137,7 +3102,7 @@ final class GameScene: SKScene {
             case .runStarted:
                 resetGround(animated: false)
                 shards.clear()
-                bossDropping = false
+                endBossCinematic()
                 // Menu → run: the camera dives in over the arena and settles.
                 cameraDolly(zoom: 0.09, duration: 0.9, roll: -0.03)
                 for mote in xpMotes {
@@ -3150,7 +3115,8 @@ final class GameScene: SKScene {
                 let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
                 let tint = engine.config.character.tint
                 enterHeroSurprised()
-                heroRecoilSquash = 0.16
+                heroMotion.reset()
+                heroMotion.squash(0.16)
                 flare(at: center, color: .white, size: 110, duration: 0.25)
                 ring(at: center, color: tint, from: 12, to: 180, duration: 0.45, width: 4)
                 heroDust(direction: -1, count: 8)
@@ -3158,8 +3124,8 @@ final class GameScene: SKScene {
                 haptics.impact(.medium)
                 run(.wait(forDuration: 0.26)) { [weak self] in
                     guard let self, self.engine.phase == .playing else { return }
-                    self.heroRecoil = CGVector(dx: 0, dy: 8)
-                    self.heroRecoilSquash = -0.14
+                    self.heroMotion.shove(CGVector(dx: 0, dy: 8))
+                    self.heroMotion.squash(-0.14)
                     self.spawnHeroSurprisedAlert()
                     self.feedback.sound.play(.bossWarn, volume: 0.45)
                     self.feedback.haptics.notify(.warning)
@@ -3176,10 +3142,7 @@ final class GameScene: SKScene {
         let direction = CGVector(dx: cos(angle), dy: sin(angle))
         let tip = CGPoint(x: origin.x + direction.dx * 14, y: origin.y + direction.dy * 14)
 
-        heroRecoil = CGVector(dx: -direction.dx * 5, dy: -direction.dy * 5)
-        heroRecoilSquash = 0.08
-        heroRimFlare = Volume.rimFlare
-        heroRimFlareColor = color
+        heroMotion.shot(direction: direction)
 
         flare(at: tip, color: color, size: 34, duration: 0.09, rotation: angle)
         let glow = muzzleGlowPool.popLast() ?? {

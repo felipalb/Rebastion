@@ -93,15 +93,127 @@ enum BossIntroArt {
     }
 }
 
-/// Reads the engine's intro clock on its own, so only this layer redraws every frame of the intro.
+/// The boss wave's opening as one continuous piece, on the engine's real clocks (player feedback
+/// 2026-12-21 #2 (d)). `T` is the time since `.waveStarted(isBoss: true)`: the intro clock
+/// (`bossIntroElapsed`, 0…`bossIntroDuration`), a short hold, then `bossSpawnLead` +
+/// `bossEntranceElapsed` once the boss has spawned.
+/// 1. The arena floods with the intro's color from the top (`GameScene`, `bossFlood`).
+/// 2. The intro art opens over that color from the boss outward (an iris with an ember edge),
+///    and pushes in slowly.
+/// 3. The boss breaks out: the art burns away around it in a growing ring, uncovering the boss's
+///    own sprite drawn exactly where (and as big as) the boss was in the art; the sprite then
+///    glides back to its post in the arena, shrinking into the distance.
+/// 4. The color drains back up out of the arena, slowly, while the boss settles.
+/// Cheap: one image, shape clips and two strokes in SwiftUI; one gradient sprite in the scene.
+enum BossCinematic {
+    // 1. Flood (intro clock).
+    static let floodEnd = 0.7
+    /// Opacity of the flood over the arena at its fullest.
+    static let floodAlpha: CGFloat = 0.84
+    // 2. The art opens from the boss (intro clock) and pushes in until the intro ends.
+    static let artInStart = 0.45
+    static let artInEnd = 0.95
+    static let zoomFrom: CGFloat = 1.0
+    /// Zoom the art holds from the end of the intro on: the scene places the boss with it.
+    static let holdZoom: CGFloat = 1.05
+    // 3. Break-out (entrance clock): the hole in the art, then the glide to the post.
+    static let breakStart = 0.05
+    static let breakEnd = 0.75
+    static let moveStart = 0.3
+    static let moveEnd = 2.7
+    /// The boss swells toward the camera as it breaks out, before it recedes.
+    static let breakSwell: CGFloat = 0.06
+    // 4. Drain (entrance clock).
+    static let drainStart = 0.6
+    static let drainEnd = 2.9
+
+    /// The intro frames' size ratio (1170 × 2532).
+    static let artAspect: CGFloat = 1170 / 2532
+
+    /// The intro's background color, which becomes the arena's while the boss comes in.
+    static func tint(_ variant: BossVariant) -> UIColor {
+        switch variant {
+        case .void: UIColor(red: 0.62, green: 0.03, blue: 0.3, alpha: 1)
+        case .hydra: UIColor(red: 0.16, green: 0.46, blue: 0.05, alpha: 1)
+        case .mecha: UIColor(red: 0.72, green: 0.06, blue: 0.04, alpha: 1)
+        case .seraph: UIColor(red: 0.03, green: 0.24, blue: 0.52, alpha: 1)
+        }
+    }
+
+    /// The boss in its intro art: center and height, in units of the art (y down), measured on
+    /// the frames.
+    private static func artBoss(_ variant: BossVariant) -> (center: CGPoint, height: CGFloat) {
+        switch variant {
+        case .void: (CGPoint(x: 0.5, y: 0.345), 0.35)
+        case .hydra: (CGPoint(x: 0.5, y: 0.37), 0.36)
+        case .mecha: (CGPoint(x: 0.49, y: 0.335), 0.37)
+        case .seraph: (CGPoint(x: 0.5, y: 0.355), 0.33)
+        }
+    }
+
+    /// The boss's body in its arena frames (`<base>_Idle_0N`, 512 px): vertical center from the
+    /// top and height, in units of the frame.
+    static func spriteBody(_ variant: BossVariant) -> (centerFromTop: CGFloat, height: CGFloat) {
+        switch variant {
+        case .void: (0.45, 0.9)
+        case .hydra: (0.505, 0.814)
+        case .mecha: (0.455, 0.91)
+        case .seraph: (0.45, 0.9)
+        }
+    }
+
+    /// Where the boss is drawn on a full-screen container of `size` (points, y down), with the
+    /// art filling it (`scaledToFill`) and scaled by `zoom` around the center.
+    static func bossOnScreen(_ variant: BossVariant, in size: CGSize, zoom: CGFloat) -> (center: CGPoint, height: CGFloat) {
+        let artHeight = max(size.height, size.width / artAspect) * zoom
+        let artWidth = artHeight * artAspect
+        let boss = artBoss(variant)
+        return (CGPoint(x: size.width / 2 + (boss.center.x - 0.5) * artWidth,
+                        y: size.height / 2 + (boss.center.y - 0.5) * artHeight),
+                boss.height * artHeight)
+    }
+
+    static func ramp(_ t: Double, _ from: Double, _ to: Double) -> Double {
+        max(0, min(1, (t - from) / (to - from)))
+    }
+
+    static func smooth(_ t: Double) -> Double { t * t * (3 - 2 * t) }
+    static func smoother(_ t: Double) -> Double { t * t * t * (t * (6 * t - 15) + 10) }
+}
+
+/// Reads the engine's boss clocks on its own, so only this layer redraws during the opening.
+/// The 0.1 s between the end of the intro clock and the boss's spawn has no clock: the art holds
+/// its last state there (`latch`).
 struct BossIntroLayer: View {
     let engine: GameEngine
+    @State private var latch = Latch()
+
+    final class Latch {
+        var time: Double?
+    }
+
+    private var time: Double? {
+        let lead = GameEngine.bossSpawnLead
+        if let entrance = engine.bossEntranceElapsed {
+            return entrance < BossCinematic.breakEnd ? lead + entrance : nil
+        }
+        if let intro = engine.bossIntroElapsed { return intro }
+        if let last = latch.time, last < lead, last > GameEngine.bossIntroDuration - 0.2,
+           engine.phase != .menu, engine.phase != .gameOver {
+            return last
+        }
+        return nil
+    }
 
     var body: some View {
-        if let time = engine.bossIntroElapsed {
+        let time = time
+        let _ = (latch.time = time)
+        // Nothing to draw while the arena floods (the scene does it).
+        if let time, time >= BossCinematic.artInStart {
             BossIntroCard(
                 frames: BossIntroArt.frames(for: engine.bossVariant),
                 loops: BossIntroArt.loops(engine.bossVariant),
+                variant: engine.bossVariant,
                 time: time
             )
             .onDisappear { BossIntroArt.release() }
@@ -193,7 +305,7 @@ private struct SpellCutInCard: View {
     }
 }
 
-/// Timing and look of the war-film cut shared by the boss intro and the FÚRIA TOTAL card.
+/// Timing and look of the war-film cut around the FÚRIA TOTAL card.
 struct WarCut {
     /// Darkening and bars, then the reveal slash (s).
     let enter: Double
@@ -216,14 +328,8 @@ struct WarCut {
     let flashIn: Double
     let flashOut: Double
 
-    static let bossIntro = WarCut(
-        enter: 0.4, bars: 0.16, exit: 0.38, dim: 0.7, barHeight: 0.08, slant: 0.55,
-        zoomFrom: 1.16, zoomHold: 1.03, zoomEnd: 1.07, split: 0.3,
-        blade: Color(red: 1, green: 0.86, blue: 0.8), flash: .white, flashIn: 0.32, flashOut: 0.22
-    )
-
-    /// Shorter (the card lasts `GameEngine.spellCutInDuration` = 1.1 s), taller bars, ember blade
-    /// and an ember flash instead of a white one: the boss's last phase, not its arrival.
+    /// The card lasts `GameEngine.spellCutInDuration` = 1.1 s: tall bars, ember blade and an
+    /// ember flash for the boss's last phase.
     static let fury = WarCut(
         enter: 0.26, bars: 0.09, exit: 0.28, dim: 0.62, barHeight: 0.1, slant: 0.55,
         zoomFrom: 1.14, zoomHold: 1.03, zoomEnd: 1.08, split: 0.28,
@@ -339,11 +445,13 @@ struct WarCutFrame<Content: View>: View {
     }
 }
 
-/// The boss's cutscene over the whole screen, inside `WarCutFrame` (`WarCut.bossIntro`); all of
-/// it fits inside `GameEngine.bossIntroDuration`.
+/// The boss's intro art over the whole screen (see `BossCinematic`): it opens from the boss over
+/// the flooded arena and burns away around the boss when it breaks out. Reduce Motion: fades.
 private struct BossIntroCard: View {
     let frames: [UIImage]
     let loops: Bool
+    let variant: BossVariant
+    /// Seconds since the boss wave started (`BossCinematic`'s T).
     let time: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -351,9 +459,12 @@ private struct BossIntroCard: View {
     /// Looping cards: how long frame 1 (subtitle still typing) stays up before the loop starts.
     private static let loopLead = 0.3
     private static let loopStep = 0.14
+    /// Ember edge of the iris and of the burn: a soft wide band and a hot thin line.
+    private static let edgeWide: CGFloat = 16
+    private static let edgeThin: CGFloat = 4
 
-    /// Frame clock: starts when the reveal is done, so the first frame is not wasted under the cut.
-    private var frameTime: Double { max(0, time - WarCut.bossIntro.enter * 0.7) }
+    /// Frame clock: starts as the art opens.
+    private var frameTime: Double { max(0, time - BossCinematic.artInStart - 0.1) }
 
     /// One-shot: 1, 2, 3, 4, 4, 4…  Looping: 1, then 2, 3, 4, 3, 2, 3, 4… so the hover bobs smoothly.
     private var frameIndex: Int {
@@ -365,23 +476,91 @@ private struct BossIntroCard: View {
         return cycle[Int((t - Self.loopLead) / Self.loopStep) % cycle.count]
     }
 
+    private typealias C = BossCinematic
+
     var body: some View {
-        let index = frames.isEmpty ? 0 : frameIndex
-        WarCutFrame(cut: .bossIntro, time: time, duration: GameEngine.bossIntroDuration, reduceMotion: reduceMotion) { size, phase in
-            if !frames.isEmpty {
-                Image(uiImage: frames[index])
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size.width, height: size.height)
-                    .scaleEffect(phase.zoom)
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-                    .overlay(Color.black.opacity(0.55 * phase.out))
-            } else {
-                Color.black
+        let opening = C.ramp(time, C.artInStart, C.artInEnd)
+        let breaking = C.ramp(time - GameEngine.bossSpawnLead, C.breakStart, C.breakEnd)
+        let push = C.smooth(C.ramp(time, C.artInStart, GameEngine.bossIntroDuration))
+        let zoom = C.zoomFrom + (C.holdZoom - C.zoomFrom) * CGFloat(push)
+        let edge = Color(C.tint(variant).mixed(with: UIColor(red: 1, green: 0.85, blue: 0.6, alpha: 1), by: 0.65))
+
+        GeometryReader { geo in
+            let size = geo.size
+            let boss = C.bossOnScreen(variant, in: size, zoom: zoom)
+            // Far enough from the boss to clear every corner.
+            let reach = hypot(max(boss.center.x, size.width - boss.center.x),
+                              max(boss.center.y, size.height - boss.center.y)) + Self.edgeWide
+            // The iris opens fast and settles; the burn starts slow on the boss and races out.
+            let iris = reach * CGFloat(1 - pow(1 - opening, 3))
+            let hole = reach * CGFloat(breaking * breaking)
+            ZStack {
+                if !frames.isEmpty {
+                    Image(uiImage: frames[frameIndex])
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                        .scaleEffect(zoom)
+                        .frame(width: size.width, height: size.height)
+                        .clipped()
+                } else {
+                    Color(C.tint(variant))
+                }
+            }
+            .modifier(Aperture(center: boss.center, iris: iris, hole: hole, reduceMotion: reduceMotion,
+                               opacity: reduceMotion ? opening * (1 - breaking) : 1))
+            .overlay {
+                if !reduceMotion {
+                    // The ember edge rides the iris on the way in and the burn on the way out.
+                    let radius = breaking > 0 ? hole : iris
+                    let live = breaking > 0 ? breaking < 1 : opening > 0 && opening < 1
+                    if live, radius > 1 {
+                        ZStack {
+                            Circle().stroke(edge.opacity(0.4), lineWidth: Self.edgeWide)
+                            Circle().stroke(Color(red: 1, green: 0.93, blue: 0.8).opacity(0.95), lineWidth: Self.edgeThin)
+                        }
+                        .frame(width: radius * 2, height: radius * 2)
+                        .position(boss.center)
+                    }
+                }
             }
         }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Shows the art inside a circle of radius `iris` and outside one of radius `hole`, both around
+/// the boss (an even-odd clip, no offscreen pass). Reduce Motion: no clip, a plain opacity.
+private struct Aperture: ViewModifier {
+    let center: CGPoint
+    let iris: CGFloat
+    let hole: CGFloat
+    let reduceMotion: Bool
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content.opacity(opacity)
+        } else {
+            content.clipShape(Ring(center: center, outer: iris, inner: hole), style: FillStyle(eoFill: true))
+        }
+    }
+
+    private struct Ring: Shape {
+        let center: CGPoint
+        let outer: CGFloat
+        let inner: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.addEllipse(in: CGRect(x: center.x - outer, y: center.y - outer, width: outer * 2, height: outer * 2))
+            if inner > 0 {
+                path.addEllipse(in: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2))
+            }
+            return path
+        }
     }
 }
 

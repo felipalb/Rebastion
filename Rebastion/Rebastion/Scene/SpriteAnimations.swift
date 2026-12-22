@@ -144,12 +144,9 @@ enum SpriteAnimations {
 }
 
 /// Plays frame sequences on a sprite. Time is pushed in from outside so hit-stop, freeze and
-/// slow effects can scale or stop it. Switching clips can cross-fade through a ghost of the old frame.
-///
-/// The ghost is a child of the sprite, so it would inherit any mirroring applied after the switch
-/// (a left-facing frame flipping into a right-facing one would show its ghost mirrored too). It
-/// remembers the sprite's horizontal scale at the moment of the switch and cancels later changes,
-/// so the old frame keeps its orientation while it dissolves into the new one.
+/// slow effects can scale or stop it. Frames cut hard, like hand-drawn animation: a clip switch
+/// or a frame step never leaves a second, fading copy of the art on screen (player feedback
+/// 2026-12-21 #2 (c): "the sprite looks doubled"). The weight comes from the body's motion.
 @MainActor
 final class FrameAnimator {
     enum Playback {
@@ -162,12 +159,6 @@ final class FrameAnimator {
     let sprite: SKSpriteNode
     /// Extra sprites (e.g. the white hit-flash overlay) that must always show the same frame.
     var followers: [SKSpriteNode] = []
-    /// In-betweens: on every frame step inside a clip, the old frame dissolves into the new one
-    /// over this fraction of a frame (0 = hard cuts), capped at `Volume.blendMax` seconds.
-    var blend = 0.0
-    /// Seconds left (and total) of the running in-between dissolve.
-    private var inbetween = 0.0
-    private var inbetweenLength = 0.0
 
     private(set) var clip = ""
     private(set) var playback: Playback = .loop
@@ -177,17 +168,9 @@ final class FrameAnimator {
     private var fps = 10.0
     private var time = 0.0
     private var shownFrame = -1
-    private let ghost = SKSpriteNode()
-    /// The sprite's `xScale` when the ghost was captured.
-    private var ghostXScale: CGFloat = 1
 
     init(sprite: SKSpriteNode) {
         self.sprite = sprite
-        ghost.anchorPoint = sprite.anchorPoint
-        ghost.size = sprite.size
-        ghost.alpha = 0
-        ghost.zPosition = 0.05
-        sprite.addChild(ghost)
     }
 
     /// Index into the current sequence.
@@ -197,13 +180,11 @@ final class FrameAnimator {
     /// Seconds since the clip started.
     var elapsed: Double { time }
 
-    func play(_ clip: String, frames: [SKTexture], sequence: [Int]? = nil, fps: Double, playback: Playback, fade: Double = 0, restart: Bool = true) {
+    func play(_ clip: String, frames: [SKTexture], sequence: [Int]? = nil, fps: Double, playback: Playback, restart: Bool = true) {
         if !restart, clip == self.clip {
             self.fps = fps
             return
         }
-        inbetween = 0
-        if fade > 0 { crossfade(fade) } else if !ghost.hasActions() { ghost.alpha = 0 }
         self.clip = clip
         self.frames = frames
         self.sequence = sequence ?? Array(frames.indices)
@@ -213,34 +194,6 @@ final class FrameAnimator {
         isFinished = false
         shownFrame = -1
         apply()
-    }
-
-    /// Leaves a ghost of the frame on screen right now and dissolves it over `duration`. Call it
-    /// before mirroring the sprite (or swapping its frames) so the change blends instead of popping.
-    func crossfade(_ duration: Double) {
-        guard duration > 0, let texture = sprite.texture else { return }
-        // A ghost still fading out is a better "before" image than the half-formed new frame.
-        if ghost.alpha > 0.5, ghost.hasActions() { return }
-        ghost.texture = texture
-        ghost.size = sprite.size
-        ghost.color = sprite.color
-        ghost.colorBlendFactor = sprite.colorBlendFactor
-        ghostXScale = sprite.xScale
-        ghost.xScale = 1
-        ghost.removeAllActions()
-        inbetween = 0
-        ghost.alpha = 1
-        let fade = SKAction.fadeOut(withDuration: duration)
-        fade.timingMode = .easeIn
-        ghost.run(fade)
-    }
-
-    /// Keeps the ghost facing the way the old frame did; call after the sprite's scale is set.
-    func syncGhost() {
-        guard ghost.alpha > 0 else { return }
-        let current = sprite.xScale
-        guard abs(current) > 0.01 else { return }
-        ghost.xScale = ghostXScale / current
     }
 
     func setRate(fps: Double) {
@@ -263,31 +216,13 @@ final class FrameAnimator {
                 isFinished = true
             }
         }
-        if inbetween > 0 {
-            inbetween -= dt
-            ghost.alpha = inbetween > 0 ? CGFloat(inbetween / inbetweenLength) : 0
-        }
         apply()
-        syncGhost()
     }
 
     private func apply() {
         guard !sequence.isEmpty else { return }
         let frame = sequence[min(sequence.count - 1, Int(time * fps))]
         guard frame != shownFrame, frames.indices.contains(frame) else { return }
-        // A step inside the clip (not a clip switch, nor over a running cross-fade): leave the old
-        // frame on top and dissolve it, so 4-frame cycles read as motion instead of a slideshow.
-        if blend > 0, shownFrame >= 0, !ghost.hasActions(), let old = sprite.texture {
-            ghost.texture = old
-            ghost.size = sprite.size
-            ghost.color = sprite.color
-            ghost.colorBlendFactor = sprite.colorBlendFactor
-            ghostXScale = sprite.xScale
-            ghost.xScale = 1
-            ghost.alpha = 1
-            inbetweenLength = min(Volume.blendMax, blend / fps)
-            inbetween = inbetweenLength
-        }
         shownFrame = frame
         sprite.texture = frames[frame]
         for follower in followers {
