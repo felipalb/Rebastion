@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import QuartzCore
+import Darwin
 
 /// Debug builds only: launching with `-frameProbe YES` logs the main thread's frame times, to
 /// measure hitches without Instruments. Every 5 s of wall clock it prints one `[FRAME]` line
@@ -30,6 +31,69 @@ final class DebugFrameProbe: NSObject {
     /// State printed with each line (wave, enemies on screen…), set by the engine.
     var context: (() -> String)?
 
+    /// A short window opened by a game moment (`mark("modal", for: 1)`): from the next frame
+    /// on, it counts that window's frames and prints one `[FRAME] marca …` line when it ends
+    /// (first frame, worst, frames over 25 ms and frames lost at 60 Hz), to measure what one
+    /// moment costs (the upgrade sheet opening, a level-up) apart from the rest of the run.
+    private struct Mark {
+        let label: String
+        let duration: Double
+        var start: CFTimeInterval = 0
+        var frames = 0
+        var first = 0.0
+        var worst = 0.0
+        var slow = 0
+        var lost = 0
+        var cpu = 0.0
+    }
+    private var marks: [Mark] = []
+
+    func mark(_ label: String, for duration: Double = 1) {
+        guard Self.enabled else { return }
+        marks.append(Mark(label: label, duration: duration))
+    }
+
+    private func tickMarks(_ now: CFTimeInterval, _ ms: Double) {
+        guard !marks.isEmpty else { return }
+        for i in marks.indices {
+            if marks[i].start == 0 {
+                // The frame that holds the moment itself: its gap is the cost of reacting to it.
+                marks[i].start = now - ms / 1000
+                marks[i].first = ms
+                marks[i].cpu = lastCPU
+            }
+            marks[i].frames += 1
+            marks[i].worst = max(marks[i].worst, ms)
+            if ms > 25 { marks[i].slow += 1 }
+            marks[i].lost += max(0, Int((ms / (1000.0 / 60)).rounded()) - 1)
+        }
+        marks.removeAll { m in
+            guard now - m.start >= m.duration else { return false }
+            print(String(format: "[FRAME] marca %@ %.1f s: %d quadros, 1º %.0f ms, pior %.0f ms, >25 ms %d, perdidos %d, CPU do main %.0f ms · %@",
+                         m.label, m.duration, m.frames, m.first, m.worst, m.slow, m.lost, (Self.mainCPU() - m.cpu) * 1000, context?() ?? ""))
+            return true
+        }
+    }
+
+    /// CPU time the main thread has used so far, in seconds (user + system). Busy time is what
+    /// matters on the simulator: a fast Mac keeps the frames at 16 ms while the same work is
+    /// several frames long on a phone.
+    static func mainCPU() -> Double {
+        var info = thread_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
+        let thread = pthread_mach_thread_np(pthread_self())
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Double(info.user_time.seconds + info.system_time.seconds)
+            + Double(info.user_time.microseconds + info.system_time.microseconds) / 1e6
+    }
+    private var lastCPU = 0.0
+    private var windowCPU = 0.0
+
     private var link: CADisplayLink?
     private let launch = CACurrentMediaTime()
     private var last: CFTimeInterval = 0
@@ -52,13 +116,18 @@ final class DebugFrameProbe: NSObject {
         defer { last = now }
         guard last > 0 else {
             windowStart = now
+            windowCPU = Self.mainCPU()
+            lastCPU = windowCPU
             return
         }
         let ms = (now - last) * 1000
+        let cpu = Self.mainCPU()
+        defer { lastCPU = cpu }
         frames += 1
         total += ms
         worst = max(worst, ms)
         if ms > 25 { slow += 1 }
+        tickMarks(now, ms)
         if ms > Self.peakMs {
             // `unix` is the wall clock, to line the peak up with an Instruments trace.
             print(String(format: "[FRAME] pico %.0f ms em t=%.2f s unix=%.3f · %@", ms, now - launch,
@@ -66,8 +135,10 @@ final class DebugFrameProbe: NSObject {
         }
         guard now - windowStart >= 5 else { return }
         let counts = Self.counters.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-        print(String(format: "[FRAME] janela t=%.0f s: %d quadros, média %.2f ms, >25 ms %d, pior %.0f ms · %@ · %@",
-                     now - launch, frames, total / Double(max(1, frames)), slow, worst, context?() ?? "", counts))
+        print(String(format: "[FRAME] janela t=%.0f s: %d quadros, média %.2f ms, >25 ms %d, pior %.0f ms, CPU do main %.0f%% · %@ · %@",
+                     now - launch, frames, total / Double(max(1, frames)), slow, worst,
+                     (cpu - windowCPU) / max(0.001, now - windowStart) * 100, context?() ?? "", counts))
+        windowCPU = cpu
         Self.counters.removeAll(keepingCapacity: true)
         windowStart = now
         frames = 0

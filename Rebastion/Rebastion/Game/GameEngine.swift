@@ -406,9 +406,11 @@ final class GameEngine {
     /// so it is only being stored (another trigger can still set it off).
     @ObservationIgnored private(set) var ultimateFewTargets = false
     /// 0 → 1 as a waiting full charge nears its forced release (for a fuse/countdown look);
-    /// 0 while it is only stored (empty screen or `ultimateFewTargets`).
+    /// 0 while it is only stored (empty screen or `ultimateFewTargets`). The upgrade sheet and
+    /// the pause freeze it where it is (the hold doesn't run there) instead of snapping the fuse
+    /// back to unburnt and burning it again on the way out.
     var ultimateHoldRatio: Double {
-        canPulse && !ultimateFewTargets ? min(1, ultimateHold / Self.ultimateMaxHold) : 0
+        ultimateFull && !ultimateFewTargets ? min(1, ultimateHold / Self.ultimateMaxHold) : 0
     }
     /// What set off the last ultimate; read it on `.ultimate(kind, origin)`.
     @ObservationIgnored private(set) var lastUltimateTrigger: UltimateTrigger?
@@ -1083,6 +1085,9 @@ final class GameEngine {
     /// about to get through; Espelho also for a volley of shots, Muralha for a broken floor;
     /// else the end of `ultimateMaxHold` with `ultimateMinTargets` in view. Nil keeps it waiting.
     private func ultimateTrigger(_ visible: [Enemy]) -> UltimateTrigger? {
+        #if DEBUG
+        if Self.debugUltHold { return nil }
+        #endif
         if visible.contains(where: { $0.kind == .boss }) { return .boss }
         if visible.count >= Self.ultimateCrowd { return .crowd }
         let low = visible.count { $0.position.y > heroY * 0.5 }
@@ -1271,6 +1276,9 @@ final class GameEngine {
         }
         if !presentNextPending() {
             phase = .playing
+            #if DEBUG
+            DebugFrameProbe.shared.mark("fecha", for: 0.6)
+            #endif
         }
     }
 
@@ -1310,6 +1318,10 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugFlow = DebugFlow()
     @ObservationIgnored fileprivate var debugUlt = DebugUlt()
     @ObservationIgnored fileprivate var debugBoss = DebugBoss()
+    /// `-pickDelay`: real seconds the current upgrade sheet has been up.
+    @ObservationIgnored fileprivate var debugPickWait = 0.0
+    /// `-levelUpStress`: playing time since the last forced level-up.
+    @ObservationIgnored fileprivate var debugStressClock = 0.0
     #endif
 
     // MARK: Update loop
@@ -1340,7 +1352,9 @@ final class GameEngine {
         #if DEBUG
         // `-autoPick YES`: validation runs take the first non-pact choice on their own, so a
         // simulator run can reach the game-over screen without taps.
+        if phase == .choosingUpgrade { debugPickWait += effectiveRaw } else { debugPickWait = 0 }
         if Self.autoPick || Self.autoPlay, phase == .choosingUpgrade, upgradeLockRemaining <= 0,
+           debugPickWait >= Self.debugPickDelay,
            let option = (Self.autoPlay ? autopilotPick() : nil)
                ?? upgradeChoices.first(where: { !$0.isPact }) ?? upgradeChoices.first {
             choose(option)
@@ -1371,6 +1385,7 @@ final class GameEngine {
         }
         time += dt
         #if DEBUG
+        debugLevelUpStress(dt)
         let debugEventMark = events.count
         defer { debugTrackBoss(since: debugEventMark) }
         debugRunClock += dt
@@ -3441,6 +3456,9 @@ final class GameEngine {
             stats.level = level
             pendingLevelUps += 1
             events.append(.levelUp(level))
+            #if DEBUG
+            DebugFrameProbe.shared.mark("nivel", for: Self.levelUpBeatDuration)
+            #endif
         }
     }
 
@@ -3558,6 +3576,9 @@ final class GameEngine {
         upgradeLockRemaining = 0.35
         phase = .choosingUpgrade
         dragAnchor = nil
+        #if DEBUG
+        DebugFrameProbe.shared.mark("modal", for: 1)
+        #endif
     }
 
     private func makeChoices(_ context: UpgradeContext) -> [UpgradeOption] {
@@ -4311,6 +4332,25 @@ extension GameEngine {
         let lives = UserDefaults.standard.integer(forKey: "testLives")
         return lives > 0 ? lives : nil
     }()
+    /// `-pickDelay D`: `-autoPick`/`-autoPlay` leave each upgrade sheet up D real seconds before
+    /// picking, so the sheet's opening and idle frames can be measured.
+    static let debugPickDelay = max(0, UserDefaults.standard.double(forKey: "pickDelay"))
+    /// `-ultHold YES`: a full ultimate never goes off by itself (it stays full and waiting).
+    static let debugUltHold = UserDefaults.standard.bool(forKey: "ultHold")
+    /// `-stressNoUlt YES`: `-levelUpStress` leaves the ultimate alone (level-ups only).
+    static let debugStressNoUlt = UserDefaults.standard.bool(forKey: "stressNoUlt")
+    /// `-stressUltLead S`: seconds the ultimate is full before each forced level-up (default 1.5).
+    static let debugStressUltLead: Double = {
+        let lead = UserDefaults.standard.double(forKey: "stressUltLead")
+        return lead > 0 ? lead : 1.5
+    }()
+    /// `-levelUpStress S`: every S seconds of play the ultimate is topped up and the hero gets
+    /// exactly one level-up, so "full ultimate + level-up + upgrade sheet" repeats on its own
+    /// (player feedback 2026-12-21 #2 (a)). The ultimate fills `-stressUltLead` s before the level-up.
+    static let debugLevelUpStress: Double? = {
+        let seconds = UserDefaults.standard.double(forKey: "levelUpStress")
+        return seconds > 0 ? seconds : nil
+    }()
     /// `-simSpeed N` (1…8): engine steps per frame, to play a long run in a few minutes.
     static let simSpeed = min(8, max(1, UserDefaults.standard.integer(forKey: "simSpeed")))
     /// `-seed N`: a fixed run seed, to replay the same scenario before and after a change.
@@ -4334,6 +4374,21 @@ extension GameEngine {
     /// instead of banking off the top wall onto their open side.
     static let autoBank = UserDefaults.standard.object(forKey: "autoBank") == nil
         || UserDefaults.standard.bool(forKey: "autoBank")
+
+    fileprivate func debugLevelUpStress(_ dt: Double) {
+        guard let period = Self.debugLevelUpStress, bossEntranceElapsed == nil else { return }
+        let before = debugStressClock
+        debugStressClock += dt
+        let fillAt = period - Self.debugStressUltLead
+        if !Self.debugStressNoUlt, before < fillAt, debugStressClock >= fillAt, ultimateCharge < 1 {
+            ultimateCharge = 1
+        }
+        guard debugStressClock >= period else { return }
+        debugStressClock = 0
+        if !Self.debugStressNoUlt, ultimateCharge < 1 { ultimateCharge = 1 }
+        experience = max(experience, experienceNeeded - 1)
+        gainExperience(2)
+    }
 
     fileprivate func debugLog(_ line: String) {
         FileHandle.standardOutput.write(Data("[AUTOPLAY] \(line)\n".utf8))
