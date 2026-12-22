@@ -274,6 +274,10 @@ struct Enemy: Identifiable {
     static let splitDazeSpeed = 0.1
     /// Evolved Mecha arm cannons' health (left, right). A destroyed cannon stops firing.
     var cannonHealth: [Double] = []
+    /// Mecha: volleys still due in its current burst (phase 1 fires them in quick succession)
+    /// and the line the whole burst is locked on.
+    var burstLeft = 0
+    var burstAngle: CGFloat = 0
 
     var isAlive: Bool { health > 0 }
     /// A regenerating elite that is healing right now (hurt and not paused by a recent hit).
@@ -336,6 +340,20 @@ struct Bullet: Identifiable {
     var cruise: CGFloat = 0
     /// Campo Criogênico: frozen in the air (a shield block) until this engine time.
     var frozenUntil: Double?
+    /// Fired by a boss (its volleys, rings, spiral, the Mecha's cannons, the Seraph's swords).
+    var fromBoss = false
+
+    /// Whether a player ball swats this shot out of the air. Most shots fly through the balls:
+    /// a hero standing still used to hide behind its own stream of balls and cancel nearly
+    /// every shot (player feedback 2026-12-22 #3). Boss shots never break (their fury least of
+    /// all). Only the big orange heavy shot (two hits) and the shatter shot (it bursts into
+    /// shards when broken) are meant to be shot down; a Magnético ball also breaks the rest of
+    /// the horde's shots, plain and armored.
+    func swattable(magnetic: Bool) -> Bool {
+        guard !fromBoss, kind != .lethal, kind != .sword, kind != .cannonball else { return false }
+        if kind == .heavy || trick == .shatter { return true }
+        return magnetic
+    }
 }
 
 /// Stat multipliers derived from passives, character and lab upgrades.
@@ -402,15 +420,12 @@ final class GameEngine {
     /// Seconds a full charge has been waiting with enemies in view; it fires by itself at
     /// `ultimateMaxHold` at the latest. 0 while charging or with the screen empty.
     @ObservationIgnored private(set) var ultimateHold = 0.0
-    /// A full charge with fewer than `ultimateMinTargets` in view: the forced shot can't go off,
-    /// so it is only being stored (another trigger can still set it off).
-    @ObservationIgnored private(set) var ultimateFewTargets = false
     /// 0 → 1 as a waiting full charge nears its forced release (for a fuse/countdown look);
-    /// 0 while it is only stored (empty screen or `ultimateFewTargets`). The upgrade sheet and
-    /// the pause freeze it where it is (the hold doesn't run there) instead of snapping the fuse
-    /// back to unburnt and burning it again on the way out.
+    /// 0 while it is only stored (empty screen). The upgrade sheet and the pause freeze it where
+    /// it is (the hold doesn't run there) instead of snapping the fuse back to unburnt and
+    /// burning it again on the way out.
     var ultimateHoldRatio: Double {
-        ultimateFull && !ultimateFewTargets ? min(1, ultimateHold / Self.ultimateMaxHold) : 0
+        ultimateFull ? min(1, ultimateHold / Self.ultimateMaxHold) : 0
     }
     /// What set off the last ultimate; read it on `.ultimate(kind, origin)`.
     @ObservationIgnored private(set) var lastUltimateTrigger: UltimateTrigger?
@@ -438,6 +453,8 @@ final class GameEngine {
     private(set) var bossOpeningElapsed: Double?
     /// Seconds into the boss's spell card before its full-fury form, nil when none is showing.
     private(set) var spellCutInElapsed: Double?
+    /// True while `updateBoss` runs, so every shot it fires is tagged `fromBoss`.
+    @ObservationIgnored private var firingBoss = false
     private(set) var bossHealthRatio: Double?
     private(set) var bossVariant: BossVariant = .void
     private(set) var ballLevels: [BallType: Int] = [:]
@@ -583,19 +600,17 @@ final class GameEngine {
     static let autoAimLane: CGFloat = 30
     /// After a Pulse the reactor overheats and gains no charge for this long.
     static let pulseCooldownDuration = 12.0
-    /// Charge per second while enemies are in view (kills add on top). On its own: 90 s.
-    static let ultimateChargePerSecond = 1.0 / 90
+    /// Charge per second while enemies are in view, boss fights included (kills add on top).
+    /// On its own: 70 s.
+    static let ultimateChargePerSecond = 1.0 / 70
     /// First wave whose fight time charges the ultimate (before it, only kills do).
-    static let ultimateTimeChargeFromWave = 3
-    /// Longest a full charge waits for a good moment with enemies in view before going off...
+    static let ultimateTimeChargeFromWave = 2
+    /// Longest a full charge waits for a good moment with any enemy in view before going off
+    /// by itself (player feedback 2026-12-22 #3 (d): it used to stay full and silent with only
+    /// 1–2 enemies on screen, and through whole boss fights)...
     static let ultimateMaxHold = 3.5
-    /// A charge stored with too few targets resumes with at least this much fuse left once
-    /// enough enemies are in view, so the forced shot never fires without a visible ramp.
-    static let ultimateMinFuse = 0.6
-    /// ...as long as this many enemies are in view: fewer keeps it stored (a 1–2 enemy shot is
-    /// wasted). The other triggers (boss, enemy about to get through, ...) don't need it.
-    static let ultimateMinTargets = 3
-    /// A full charge fires at once with this many enemies in view...
+    /// ...unless one of these comes first: a full charge fires at once with this many enemies
+    /// in view...
     static let ultimateCrowd = 10
     /// ...or this many in the lower half of the arena...
     static let ultimateLowCrowd = 3
@@ -618,6 +633,12 @@ final class GameEngine {
     static let runIntroDuration = 2.15
 
     var heroY: CGFloat { arenaSize.height - 64 }
+    /// How far the drawn floor's top edge sits below `heroY`: under the hero's soles (same value
+    /// as `GameScene.heroFootDrop`, which lays the floor art out).
+    static let floorDrop: CGFloat = 19
+    /// Engine y of the drawn floor's top edge. Returning balls land on it (player feedback
+    /// 2026-12-22 #3 (c): they used to vanish at `heroY`, 12 pt above the floor they fall to).
+    var floorY: CGFloat { heroY + Self.floorDrop }
 
     /// The ground platform under the hero is split into this many slabs across the arena.
     static let groundSegmentCount = 4
@@ -747,17 +768,19 @@ final class GameEngine {
     private var bulletSpeedScale: CGFloat { 1 + 0.012 * CGFloat(min(threat, 40)) }
 
     /// Chance that a ball's flight heats up on its first wall ricochet, so it can hurt the hero
-    /// on the way back. None in the opening threat, then easing toward ~24% and flattening out:
-    /// it stays a risk to read, never a wall of red. Rolled once per flight, not per bounce.
+    /// on the way back. None in the opening threat, then easing toward ~32% and flattening out
+    /// (10% at threat 4, 19% at 8, 27% at 15; it was 24% at most, 12% at 8): a real risk to
+    /// read, never a wall of red. Rolled once per flight, not per bounce (the 2026-12-16 fix:
+    /// per-bounce rolls made ~17 at once).
     private var ricochetHeatChance: Double {
-        guard threat > 2.5 else { return 0 }
-        return 0.24 * (1 - exp(-(threat - 2.5) / 8))
+        guard threat > 1.5 else { return 0 }
+        return 0.32 * (1 - exp(-(threat - 1.5) / 7))
     }
 
-    /// Most heated balls allowed in the air at once: 1, then 2 from threat 8.5, 3 from 14.5.
+    /// Most heated balls allowed in the air at once: 1, then 2 from threat 6, 3 from 10.5.
     private var maxHotBalls: Int {
-        guard threat > 2.5 else { return 0 }
-        return min(3, 1 + Int((threat - 2.5) / 6))
+        guard threat > 1.5 else { return 0 }
+        return min(3, 1 + Int((threat - 1.5) / 4.5))
     }
 
     /// Tougher threat makes bosses attack more often: multiplies their attack intervals.
@@ -819,7 +842,6 @@ final class GameEngine {
         pulseCooldown = 0
         pulseCooldownSeconds = 0
         ultimateHold = 0
-        ultimateFewTargets = false
         lastUltimateTrigger = nil
         controlsInverted = false
         ultimateJammed = false
@@ -899,6 +921,7 @@ final class GameEngine {
             debugAmmo = DebugAmmo()
             debugFlow = DebugFlow()
             debugUlt = DebugUlt()
+            debugShots = DebugShots()
             debugBoss = DebugBoss()
             if let testLives = Self.testLives { lives = testLives }
             if let first = Self.waveTest {
@@ -952,7 +975,6 @@ final class GameEngine {
         heroInvulnerability = 0
         ultimateCharge = 0
         ultimateHold = 0
-        ultimateFewTargets = false
         lastUltimateTrigger = nil
         controlsInverted = false
         ultimateJammed = false
@@ -1085,24 +1107,21 @@ final class GameEngine {
             }
             return
         }
-        ultimateFewTargets = visible.count < Self.ultimateMinTargets
-        let holdCap = Self.ultimateMaxHold - (ultimateFewTargets ? Self.ultimateMinFuse : 0)
-        ultimateHold = min(ultimateHold + dt, holdCap)
+        ultimateHold = min(ultimateHold + dt, Self.ultimateMaxHold)
         if let trigger = ultimateTrigger(visible) {
             fireUltimate(trigger)
         }
     }
 
-    /// Time adds charge only from `ultimateTimeChargeFromWave` on and never with a boss in
-    /// view: boss fights last long and the boss trigger fires as soon as it fills, so there
-    /// kills alone pace it. Kills always charge.
+    /// Time adds charge from `ultimateTimeChargeFromWave` on, boss fights included (they last
+    /// 1–3 minutes, and kills alone left the ultimate silent through them). Kills always charge.
     private func timeChargesUltimate(_ visible: [Enemy]) -> Bool {
-        wave >= Self.ultimateTimeChargeFromWave && !visible.contains { $0.kind == .boss }
+        wave >= Self.ultimateTimeChargeFromWave
     }
 
     /// Why a full charge goes off now: a boss, a crowd, a crowd low on the screen or an enemy
     /// about to get through; Espelho also for a volley of shots, Muralha for a broken floor;
-    /// else the end of `ultimateMaxHold` with `ultimateMinTargets` in view. Nil keeps it waiting.
+    /// else the end of `ultimateMaxHold` with any enemy in view. Nil keeps it waiting.
     private func ultimateTrigger(_ visible: [Enemy]) -> UltimateTrigger? {
         #if DEBUG
         if Self.debugUltHold { return nil }
@@ -1120,7 +1139,7 @@ final class GameEngine {
         case .bulwark where !brokenGround.isEmpty: return .floor
         default: break
         }
-        if ultimateHold >= Self.ultimateMaxHold, visible.count >= Self.ultimateMinTargets { return .hold }
+        if ultimateHold >= Self.ultimateMaxHold { return .hold }
         return nil
     }
 
@@ -1128,7 +1147,6 @@ final class GameEngine {
         guard canPulse else { return }
         ultimateCharge = 0
         ultimateHold = 0
-        ultimateFewTargets = false
         lastUltimateTrigger = trigger
         pulseCooldown = Self.pulseCooldownDuration
         pulseCooldownSeconds = Int(pulseCooldown.rounded(.up))
@@ -1336,6 +1354,7 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugAmmo = DebugAmmo()
     @ObservationIgnored fileprivate var debugFlow = DebugFlow()
     @ObservationIgnored fileprivate var debugUlt = DebugUlt()
+    @ObservationIgnored fileprivate var debugShots = DebugShots()
     @ObservationIgnored fileprivate var debugBoss = DebugBoss()
     /// `-pickDelay`: real seconds the current upgrade sheet has been up.
     @ObservationIgnored fileprivate var debugPickWait = 0.0
@@ -1458,6 +1477,9 @@ final class GameEngine {
             ultimateView.append(enemy)
         }
         updateUltimate(dt, visible: ultimateView)
+        #if DEBUG
+        if Self.autoPlay { debugNoteUltWait(dt, visible: ultimateView) }
+        #endif
         updateBossBar()
         checkWaveClear(dt)
         warnLethalShots()
@@ -1731,7 +1753,9 @@ final class GameEngine {
                     }
                 }
             case .boss:
+                firingBoss = true
                 updateBoss(&enemy, dt: dt, speed: speed, slowFactor: slowFactor)
+                firingBoss = false
             default:
                 fly(&enemy, speed: speed, slowFactor: frozen ? 0 : slowFactor, dt: dt)
                 if !frozen, enemy.kind != .runner, enemy.kind != .bomber { hordeAttack(&enemy, dt: dt) }
@@ -1869,8 +1893,16 @@ final class GameEngine {
                         fireAimed(from: CGPoint(x: boss.position.x + offset, y: boss.position.y + 10), speed: 190 * shotSpeed, spread: 0, count: 1, art: art)
                     }
                 case .mecha:
-                    boss.attackTimer = 2 * tempo
-                    fireAimed(from: boss.position, speed: 250 * shotSpeed, spread: 0.1, count: 5, art: art)
+                    // A burst of three volleys down one line, locked on where the hero stood at
+                    // the first: standing still eats all three, one step sideways clears them.
+                    if boss.burstLeft > 0 {
+                        boss.burstLeft -= 1
+                    } else {
+                        boss.burstLeft = Self.mechaBurstVolleys - 1
+                        boss.burstAngle = atan2(heroY - boss.position.y, heroX - boss.position.x)
+                    }
+                    boss.attackTimer = boss.burstLeft > 0 ? Self.mechaBurstGap : 2.4 * tempo
+                    fireAimed(from: boss.position, speed: 250 * shotSpeed, spread: 0.1, count: 5, art: art, angle: boss.burstAngle)
                 case .seraph:
                     boss.attackTimer = 2 * tempo
                     fireAimed(from: boss.position, speed: 175 * shotSpeed, spread: 0.55, count: 7, art: art)
@@ -1880,7 +1912,9 @@ final class GameEngine {
         case 2:
             if boss.attackTimer <= 0 {
                 boss.attackTimer = 2.3 * tempo
-                fireRing(from: boss.position, count: min(24, 8 + Int(threat * 0.8)), speed: 150 * shotSpeed, offset: boss.spiralAngle, art: art)
+                // Wider gaps than the old min(24, 8 + 0.8·threat): every shot of it now has to be
+                // dodged, none is swatted.
+                fireRing(from: boss.position, count: min(20, 7 + Int(threat * 0.65)), speed: 150 * shotSpeed, offset: boss.spiralAngle, art: art)
                 boss.spiralAngle += 0.2
                 events.append(.enemyShot(boss.position))
                 // From the second boss on, rings are chased by an aimed burst.
@@ -1908,15 +1942,22 @@ final class GameEngine {
             }
             boss.summonTimer -= dt
             if boss.summonTimer <= 0 {
-                // The spiral tightens with the threat: sparse on the first boss, a wall later on.
-                boss.summonTimer = max(0.09, 0.26 - 0.01 * threat)
+                // The spiral tightens with the threat: sparse on the first boss, dense later on.
+                // Balls no longer swat it (they used to clear about half of it), so it is drawn
+                // ~1.6× sparser than the old 0.09–0.26 s: about the same shots reach the hero's
+                // row, and now every one of them has to be dodged.
+                boss.summonTimer = max(0.14, 0.38 - 0.013 * threat)
+                // The evolved Seraph's swords are the attack to watch: its spiral thins out
+                // around them.
+                if boss.finale?.isEvolved == true { boss.summonTimer *= 2 }
                 let angle = boss.spiralAngle
                 boss.spiralAngle += 0.45
                 fireBullet(from: boss.position, angle: CGFloat(angle), speed: 160 * shotSpeed, kind: rollBulletKind(allowLethal: false), art: art)
             }
             if boss.attackTimer <= 0 {
-                boss.attackTimer = 2 * tempo
-                fireAimed(from: boss.position, speed: 220 * shotSpeed, spread: 0.18, count: min(5, 2 + Int(threat / 3)), art: art)
+                // Spaced out a little since balls stopped swatting these (2 s, up to 5 shots).
+                boss.attackTimer = 2.5 * tempo
+                fireAimed(from: boss.position, speed: 220 * shotSpeed, spread: 0.18, count: min(4, 2 + Int(threat / 4)), art: art)
                 events.append(.enemyShot(boss.position))
             }
         }
@@ -1933,6 +1974,10 @@ final class GameEngine {
     ]
     /// How long a thrown sword hangs in the air turning toward the hero before it darts.
     private static let swordHover = 0.42
+
+    /// The Mecha's phase-1 burst: volleys per burst and the gap between them.
+    static let mechaBurstVolleys = 3
+    static let mechaBurstGap = 0.3
 
     /// Matches the scene's boss sprite size.
     private func bossSpriteSide(_ boss: Enemy) -> CGFloat { boss.radius * 2.9 * 1.15 }
@@ -2095,8 +2140,12 @@ final class GameEngine {
             radius: BulletKind.sword.radius,
             health: BulletKind.sword.health,
             art: BulletKind.sword.art,
-            cruise: 480 * bulletSpeedScale
+            cruise: 480 * bulletSpeedScale,
+            fromBoss: true
         ))
+        #if DEBUG
+        debugShots.noteFired(boss: true)
+        #endif
         events.append(.swordThrown(origin))
     }
 
@@ -2570,8 +2619,12 @@ final class GameEngine {
             art: kind == .standard ? art : kind.art,
             trick: trick,
             tier: tier,
-            cruise: cruise
+            cruise: cruise,
+            fromBoss: firingBoss
         ))
+        #if DEBUG
+        debugShots.noteFired(boss: firingBoss)
+        #endif
     }
 
     private static let trickRadius: CGFloat = 9
@@ -2589,7 +2642,10 @@ final class GameEngine {
 
     /// Plain standard shots spawned from a trick shot: shards, forks and mortar rings.
     private func fragments(of bullet: Bullet, angles: [CGFloat], speed: CGFloat, radius: CGFloat, ballID: Int? = nil) -> [Bullet] {
-        angles.map { angle in
+        #if DEBUG
+        for _ in angles { debugShots.noteFired(boss: bullet.fromBoss) }
+        #endif
+        return angles.map { angle in
             Bullet(
                 id: makeID(),
                 kind: .standard,
@@ -2598,7 +2654,8 @@ final class GameEngine {
                 radius: radius,
                 health: 1,
                 art: bullet.art,
-                lastBallID: ballID
+                lastBallID: ballID,
+                fromBoss: bullet.fromBoss
             )
         }
     }
@@ -2667,10 +2724,10 @@ final class GameEngine {
 
     /// One shot type per volley so a spread reads as a single threat. A lethal volley collapses
     /// to a single slow shot: it should be dodgeable, never a wall.
-    private func fireAimed(from origin: CGPoint, speed: CGFloat, spread: CGFloat, count: Int, art: String, trick: ShotTrick = .none) {
+    private func fireAimed(from origin: CGPoint, speed: CGFloat, spread: CGFloat, count: Int, art: String, trick: ShotTrick = .none, angle: CGFloat? = nil) {
         let kind = rollBulletKind(allowLethal: true)
         let count = kind == .lethal ? 1 : count
-        let base = atan2(heroY - origin.y, heroX - origin.x)
+        let base = angle ?? atan2(heroY - origin.y, heroX - origin.x)
         let mid = CGFloat(count - 1) / 2
         for i in 0..<count {
             fireBullet(from: origin, angle: base + (CGFloat(i) - mid) * spread, speed: speed, kind: kind, art: art, trick: trick)
@@ -2723,6 +2780,9 @@ final class GameEngine {
             }
             if distance(bullet.position, hero) < Self.heroRadius + bullet.radius {
                 bullets.remove(at: index)
+                #if DEBUG
+                debugShots.noteHeroContact(bullet)
+                #endif
                 // Espelho: the shot comes back as a ball hunting the horde.
                 if mirrorTimer > 0 {
                     events.append(.mirrorReflect(bullet.position))
@@ -2901,14 +2961,14 @@ final class GameEngine {
                 if ball.mineTimer != nil { break }
                 if !stuckSwords.isEmpty { stealSword(with: &ball) }
 
-                // Balls swat breakable enemy bullets out of the air; armored and lethal ones pass
-                // through (magnetic balls break armored ones too).
+                // Balls swat only the shots meant to be shot down (`Bullet.swattable`); the rest,
+                // boss shots above all, fly straight through them.
                 if !bullets.isEmpty {
                     let magnetic = traits.magnetRadius > 0
                     for b in bullets.indices.reversed() {
                         let bullet = bullets[b]
                         guard bullet.frozenUntil == nil, bullet.lastBallID != ball.id,
-                              bullet.kind.isBreakable || (magnetic && bullet.kind == .armored) else { continue }
+                              bullet.swattable(magnetic: magnetic) else { continue }
                         let reach = ball.radius + bullet.radius - 1
                         guard abs(bullet.position.x - ball.position.x) < reach,
                               abs(bullet.position.y - ball.position.y) < reach else { continue }
@@ -2918,6 +2978,9 @@ final class GameEngine {
                             bullets[b].health -= 1
                             bullets[b].lastBallID = ball.id
                         } else {
+                            #if DEBUG
+                            debugShots.noteSwatted(bullet)
+                            #endif
                             bullets.remove(at: b)
                             if bullet.trick == .shatter { shatter(bullet, by: ball.id) }
                             // Contra-golpe Nv 3: some swatted shots come back as balls.
@@ -2941,7 +3004,7 @@ final class GameEngine {
                     break
                 }
 
-                if ball.velocity.dy > 0, ball.position.y >= heroY {
+                if ball.velocity.dy > 0, ball.position.y + ball.radius >= floorY {
                     didReturn = true
                     break
                 }
@@ -3083,7 +3146,8 @@ final class GameEngine {
 
     /// Magnético pulls nearby enemy shots into its path; Campo Criogênico freezes them in the air.
     private func pullShots(toward ball: Ball, traits: BallTraits, dt: Double) {
-        for b in bullets.indices where bullets[b].frozenUntil == nil && bullets[b].kind != .lethal && bullets[b].kind != .sword {
+        // Boss shots don't bend to the magnet: it would be a way to cancel them.
+        for b in bullets.indices where bullets[b].frozenUntil == nil && !bullets[b].fromBoss && bullets[b].kind != .lethal && bullets[b].kind != .sword {
             let d = distance(bullets[b].position, ball.position)
             guard d < traits.magnetRadius, d > 1 else { continue }
             if traits.freezesShots {
@@ -4387,6 +4451,46 @@ struct DebugUlt {
     }
 }
 
+/// Enemy shots for the `-autoPlay` report: fired, swatted out of the air by a ball, and
+/// touching the hero, this wave and over the run, with boss shots apart.
+struct DebugShots {
+    var fired = 0, swatted = 0, contact = 0
+    /// Shatter shots broken by a ball: not cancelled, they burst into shards (counted as fired).
+    var shattered = 0, runShattered = 0
+    var bossFired = 0, bossSwatted = 0, bossContact = 0
+    var runFired = 0, runSwatted = 0, runContact = 0
+    var runBossFired = 0, runBossSwatted = 0, runBossContact = 0
+    /// Ultimate: seconds it sat full (screen with enemies) without going off, longest wait and
+    /// total this wave and over the run; waits are measured from full to fired.
+    var fullSince: Double?
+    var waveFull = 0.0, waveLongest = 0.0, runLongest = 0.0, runFull = 0.0
+    var waveFullEmpty = 0.0
+
+    mutating func noteFired(boss: Bool) {
+        if boss { bossFired += 1; runBossFired += 1 } else { fired += 1; runFired += 1 }
+    }
+    mutating func noteSwatted(_ bullet: Bullet) {
+        if bullet.trick == .shatter { shattered += 1; runShattered += 1; return }
+        if bullet.fromBoss { bossSwatted += 1; runBossSwatted += 1 } else { swatted += 1; runSwatted += 1 }
+    }
+    mutating func noteHeroContact(_ bullet: Bullet) {
+        if bullet.fromBoss { bossContact += 1; runBossContact += 1 } else { contact += 1; runContact += 1 }
+    }
+    private static func pct(_ a: Int, _ b: Int) -> String { b > 0 ? String(format: "%.0f%%", 100 * Double(a) / Double(b)) : "-" }
+    var waveLine: String {
+        "inimigos \(fired), anulados por bola \(swatted) (\(Self.pct(swatted, fired))), estilhaçados \(shattered), no herói \(contact) · chefe \(bossFired), anulados \(bossSwatted) (\(Self.pct(bossSwatted, bossFired))), no herói \(bossContact)"
+            + String(format: " · ult cheia sem disparar %.1f s (com inimigos), %.1f s (tela vazia), maior espera %.1f s", waveFull, waveFullEmpty, waveLongest)
+    }
+    var runLine: String {
+        "inimigos \(runFired), anulados por bola \(runSwatted) (\(Self.pct(runSwatted, runFired))), estilhaçados \(runShattered), no herói \(runContact) · chefe \(runBossFired), anulados \(runBossSwatted) (\(Self.pct(runBossSwatted, runBossFired))), no herói \(runBossContact)"
+            + String(format: " · ult cheia sem disparar %.1f s, maior espera %.1f s", runFull, runLongest)
+    }
+    mutating func closeWave() {
+        fired = 0; swatted = 0; contact = 0; shattered = 0; bossFired = 0; bossSwatted = 0; bossContact = 0
+        waveFull = 0; waveLongest = 0; waveFullEmpty = 0
+    }
+}
+
 /// The busiest moment of the current wave, for the `-autoPlay` report.
 /// Boss entrance probe for the `-autoPlay` report (see `debugTrackBoss`).
 struct DebugBoss {
@@ -4404,6 +4508,10 @@ struct DebugBoss {
     var ults = 0
     var chargeAtSpawn = 0.0
     var ballsAtSpawn = 0
+    /// From arrival to defeat: lives the hero lost (god mode counts them anyway) and the hits.
+    var fightLives = 0
+    var fightHits = 0
+    var fightUlts = 0
 }
 
 struct DebugPeak {
@@ -4418,6 +4526,13 @@ extension GameEngine {
     /// screen fills up and picks upgrades, then logs every wave and the run's end to stdout as
     /// `[AUTOPLAY] …`. Pairs with `-autoStart YES`; runs it plays aren't recorded.
     static let autoPlay = UserDefaults.standard.bool(forKey: "autoPlay")
+    /// `-autoStill YES` (with `-autoPlay`): the autopilot never moves or dodges, like a player
+    /// who holds still where the run starts; it still taps the enemy closest to getting through
+    /// (straight shots, no banking) and picks upgrades. `-autoStillAim NO`: it doesn't tap
+    /// either, and the auto-fire only covers the hero's lane.
+    static let autoStill = UserDefaults.standard.bool(forKey: "autoStill")
+    static let autoStillAim = UserDefaults.standard.object(forKey: "autoStillAim") == nil
+        || UserDefaults.standard.bool(forKey: "autoStillAim")
     /// `-autoPact YES`: the autopilot accepts the first pact offered instead of refusing.
     static let autoPact = UserDefaults.standard.bool(forKey: "autoPact")
     /// `-furyTest S`: S playing seconds after a boss reaches its post, its health drops to 32%,
@@ -4586,7 +4701,39 @@ extension GameEngine {
         let onScreen = enemies.count { $0.kind != .boss && $0.position.y + $0.radius > 0 && $0.position.y < heroY }
             + (enemies.contains { $0.kind == .boss } ? 1 : 0)
         debugUlt.note(wave: wave, onScreen: onScreen, trigger: trigger.rawValue)
+        if let since = debugShots.fullSince, let last = debugUlt.waveTargets.indices.last {
+            debugUlt.waveTargets[last] += String(format: " %.1fs", time - since)
+        }
         if debugBoss.windowOpen { debugBoss.ults += 1 }
+    }
+
+    /// Time the ultimate sits full: with enemies in view (it should be going off) or with the
+    /// screen empty (stored on purpose), and each wait from full to fired. A full charge still
+    /// waiting after 8 s with enemies in view is logged once, with what is on screen.
+    fileprivate func debugNoteUltWait(_ dt: Double, visible: [Enemy]) {
+        guard ultimateCharge >= 1 else {
+            if let since = debugShots.fullSince {
+                debugShots.waveLongest = max(debugShots.waveLongest, time - since)
+                debugShots.runLongest = max(debugShots.runLongest, time - since)
+                debugShots.fullSince = nil
+            }
+            return
+        }
+        let since = debugShots.fullSince ?? time
+        if debugShots.fullSince == nil { debugShots.fullSince = time }
+        if visible.isEmpty {
+            debugShots.waveFullEmpty += dt
+        } else {
+            let before = debugShots.waveFull
+            debugShots.waveFull += dt
+            debugShots.runFull += dt
+            if before < 8, debugShots.waveFull >= 8 {
+                let low = visible.count { $0.position.y > heroY * 0.5 }
+                debugLog(String(format: "ult cheia parada %.1f s (%.1f s com inimigos nesta onda): na tela %d (%d na metade de baixo, chefe %@) · hold %.1f · jam %@ · onda %d", time - since, debugShots.waveFull, visible.count, low, visible.contains { $0.kind == .boss } ? "sim" : "não", ultimateHold, ultimateJammed ? "sim" : "não", wave))
+            }
+        }
+        debugShots.waveLongest = max(debugShots.waveLongest, time - since)
+        debugShots.runLongest = max(debugShots.runLongest, time - since)
     }
 
     /// Player balls owned right now: in the rack, in flight or stuck (temporary copies apart).
@@ -4659,10 +4806,14 @@ extension GameEngine {
             debugBoss.arrivalTime = time
             debugLog("chefe \(debugBoss.variant) chegou: \(debugFormat(time - spawn)) s após o spawn · onda \(wave) · t \(debugFormat(debugRunClock))s")
         }
+        for event in fresh where debugBoss.arrivalTime != nil {
+            if case let .heroHurt(damage, _) = event { debugBoss.fightLives += damage; debugBoss.fightHits += 1 }
+            if case .ultimate = event { debugBoss.fightUlts += 1 }
+        }
         for event in fresh {
             guard case .bossDefeated = event else { continue }
             let arrival = debugBoss.arrivalTime ?? time
-            debugLog("chefe \(debugBoss.variant) derrotado: luta \(debugFormat(time - arrival)) s depois da chegada · total \(debugFormat(time - spawn)) s desde o spawn · onda \(wave) · t \(debugFormat(debugRunClock))s")
+            debugLog("chefe \(debugBoss.variant) derrotado: luta \(debugFormat(time - arrival)) s depois da chegada · total \(debugFormat(time - spawn)) s desde o spawn · golpes no herói na luta \(debugBoss.fightHits) (vidas \(debugBoss.fightLives)) · ults na luta \(debugBoss.fightUlts) · onda \(wave) · t \(debugFormat(debugRunClock))s")
             debugBoss.spawnTime = nil
         }
     }
@@ -4726,8 +4877,10 @@ extension GameEngine {
             debugLog("  pico da onda anterior: bolas quentes \(debugPeak.hotBalls), inimigos \(debugPeak.enemies), tiros \(debugPeak.bullets) · escapes \(debugWaveEscapes.all) (custaram \(debugWaveEscapes.costly))")
             debugLog("  vazão da onda anterior: \(debugFlow.waveLine)")
             debugLog("  ultimates da onda anterior: \(debugUlt.waveFired) · inimigos na tela ao disparar \(debugUlt.waveTargets)")
+            debugLog("  tiros da onda anterior: \(debugShots.waveLine)")
             debugUlt.closeWave(wave - 1)
         }
+        debugShots.closeWave()
         debugFlow.resetWave()
         debugPeak = DebugPeak()
         debugWaveEscapes = (0, 0)
@@ -4753,6 +4906,8 @@ extension GameEngine {
         debugLog("  ultimates da última onda: \(debugUlt.waveFired) · inimigos na tela ao disparar \(debugUlt.waveTargets)")
         debugUlt.closeWave(wave)
         debugLog("ultimates por faixa de onda: \(debugUlt.summary)")
+        debugLog("  tiros da última onda: \(debugShots.waveLine)")
+        debugLog("tiros na run: \(debugShots.runLine)")
         debugLog("FIM · onda \(wave) · threat \(debugFormat(threat)) (edge \(debugFormat(edge))) · nível \(level) · t \(Int(debugRunClock))s · score \(score) · abates \(stats.kills) · chefes \(stats.bossesDefeated) · perdas: \(debugDamageSummary)")
     }
 
@@ -4762,12 +4917,15 @@ extension GameEngine {
         debugPeak.hotBalls = max(debugPeak.hotBalls, balls.count(where: \.isHot))
         debugPeak.enemies = max(debugPeak.enemies, enemies.count)
         debugPeak.bullets = max(debugPeak.bullets, bullets.count)
-
         let visible = enemies.filter { $0.position.y + $0.radius > 0 && $0.position.y < heroY }
         let target = visible.filter { $0.kind != .boss }
             .min { autopilotTimeToLine($0) < autopilotTimeToLine($1) } ?? visible.first
         manualAimPoint = nil
         manualTargetID = target?.id
+        if Self.autoStill {
+            if !Self.autoStillAim { manualTargetID = nil }
+            return
+        }
         var standX = target?.position.x ?? arenaSize.width / 2
         // A shield faces down: bank off the top wall so the ball comes down on its open side.
         if Self.autoBank, let target, target.kind == .shielded, let bank = autopilotBankShot(on: target) {

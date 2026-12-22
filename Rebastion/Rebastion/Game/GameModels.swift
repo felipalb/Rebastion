@@ -287,17 +287,20 @@ enum ShotTrick: Equatable {
 
 /// Enemy projectile types. Tougher kinds unlock as the run goes deeper.
 enum BulletKind: CaseIterable, Equatable {
-    /// Red star. Balls swat it out of the air.
+    /// Red star (the shooter's own art). Flies through the balls: dodge it. Only a Magnético
+    /// ball breaks it (and a shatter-trick one, which bursts into shards). See `Bullet.swattable`.
     case standard
-    /// Violet, blunt star. Balls pass straight through it: dodge it or clear it with the Pulse.
+    /// Violet, blunt star. Flies through the balls too: dodge it or clear it with the Pulse.
     case armored
-    /// Big orange star. Takes two ball hits to break and costs two lives.
+    /// Big orange star. The one regular shot meant to be shot down: two ball hits break it.
+    /// Costs two lives.
     case heavy
     /// Black star seen only past `GameEngine.lethalScoreThreshold`. Unbreakable and ends the run.
     case lethal
     /// The evolved Seraph's thrown swords. Unbreakable and cost two lives.
     case sword
-    /// The evolved Mecha's arm-cannon rounds. Iron balls: one ball hit breaks them.
+    /// The evolved Mecha's arm-cannon rounds. Iron balls: they fly through the player's balls,
+    /// like every boss shot.
     case cannonball
 
     /// Kinds that only bosses fire; never rolled into regular volleys.
@@ -312,13 +315,11 @@ enum BulletKind: CaseIterable, Equatable {
     var introSubtitle: String? {
         switch self {
         case .standard: nil
-        case .armored: "ROXOS: INQUEBRÁVEIS, DESVIE!"
-        case .heavy: "LARANJA: 2 GOLPES · −2 ♥"
+        case .armored: "ROXOS: SÓ O MAGNÉTICO QUEBRA"
+        case .heavy: "LARANJA: QUEBRE COM 2 GOLPES · −2 ♥"
         case .lethal, .sword, .cannonball: nil
         }
     }
-
-    var isBreakable: Bool { self == .standard || self == .heavy || self == .cannonball }
 
     /// Art for the tougher kinds (`Projectiles/Bullets`). Standard shots use the shooter's own
     /// art instead; the others keep a shared look so their rules read at a glance.
