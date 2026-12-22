@@ -40,7 +40,8 @@ enum Depth {
 /// Body behind the frames (hero and enemies), from motion only: the art is never doubled (no
 /// rim copy, no in-between dissolve, no afterimage; player feedback 2026-12-21 #2 (c)). A contact
 /// shadow that shrinks and fades as the body lifts, a perspective scale by depth (farther up the
-/// arena reads smaller), a turn foreshortening while banking and a crouch before each shot.
+/// arena reads smaller) and a turn foreshortening while banking. The weight (brace, recoil,
+/// knock, wingbeats) is in `EnemyMotion` / `HeroMotion`.
 /// Plain transforms: no effect nodes, filters or 3D renderers.
 enum Volume {
     /// Perspective by depth: scale at the top of the arena and at the defense line.
@@ -48,8 +49,6 @@ enum Volume {
     static let nearScale: CGFloat = 1.02
     /// Banking also turns the body away a little: width lost per radian of bank.
     static let turnSquash: CGFloat = 0.5
-    /// Wind-up crouch before a shot (squash at the end of the wind-up).
-    static let crouch: CGFloat = 0.07
     /// Contact shadow: lift (points, in radii) at which it is half its size.
     static let shadowLift: CGFloat = 2.5
 }

@@ -55,7 +55,11 @@ struct UpgradeView: View {
             VStack(spacing: 14) {
                 header
                     .overlay {
-                        SparkleBurst(colors: isPact ? [GamePalette.coral, GamePalette.magenta] : isChest ? [GamePalette.gold, .white] : [GamePalette.primary, GamePalette.accent, .white])
+                        // Level-ups come often and on top of the fight (player: "too much on
+                        // screen"), so only the rare chest and pact get the burst.
+                        if isChest || isPact {
+                            SparkleBurst(colors: isPact ? [GamePalette.coral, GamePalette.magenta] : [GamePalette.gold, .white])
+                        }
                     }
                 ForEach(Array(engine.upgradeChoices.enumerated()), id: \.element.id) { index, option in
                     UpgradeCard(option: option, detail: detail(for: option), levelText: levelText(for: option),
@@ -176,12 +180,14 @@ struct UpgradeView: View {
                 .foregroundStyle(isPact || isChest
                     ? AnyShapeStyle(accent)
                     : AnyShapeStyle(LinearGradient(colors: [GamePalette.primary, GamePalette.accent], startPoint: .leading, endPoint: .trailing)))
-                .shadow(color: accent.opacity(0.5), radius: 8)
                 .scaleEffect(appeared ? 1 : 0.5)
                 .animation(.spring(duration: 0.5, bounce: 0.55).delay(0.1), value: appeared)
-            Text(subtitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            // A level-up needs no explanation: the cards are the choice.
+            if engine.upgradeContext != .levelUp {
+                Text(subtitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

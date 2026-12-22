@@ -354,6 +354,12 @@ final class GameScene: SKScene {
     private var hitStop = 0.0
     private var slowMotion = 0.0
     private var trauma: CGFloat = 0
+    /// A heavy, directional camera hit (points, y up) on a spring, on top of the random shake:
+    /// the boss landing, its death and the ultimate push the view down and it settles back.
+    private var cameraKick = MotionSpring(frequency: 3.6, damping: 0.42)
+    /// FÚRIA TOTAL (`FuryCinematic`): seconds since the card started; keeps running past the
+    /// card while the color drains out of the arena. Nil when idle.
+    private var furyClock: Double?
     private var sceneTime = 0.0
 
     // Procedural hero animation state.
@@ -640,6 +646,7 @@ final class GameScene: SKScene {
         syncHero(raw)
         syncXPMotes(animDT)
         syncBossCinematic()
+        syncFuryFlood(raw)
         shards.update(animDT)
         syncUltimateFuse(raw)
         updateShake(raw)
@@ -1896,13 +1903,50 @@ final class GameScene: SKScene {
             endBossCinematic()
             return
         }
+        layoutFlood(cover: cover, strength: strength)
+    }
+
+    /// The flood sprite from the top of the arena down to `cover` (0…1), at `strength` of its
+    /// full opacity. Reduce Motion: the color only fades, it doesn't sweep.
+    private func layoutFlood(cover: Double, strength: Double) {
         let o: CGFloat = 40
         bossFlood.isHidden = strength <= 0.001
         bossFlood.position = CGPoint(x: size.width / 2, y: size.height + o)
         bossFlood.size = CGSize(width: size.width + 2 * o, height: (size.height + 2 * o) * 1.25)
-        // Reduce Motion: the color only fades, it doesn't sweep.
         bossFlood.yScale = Depth.reduceMotion ? 1 : max(0.001, CGFloat(cover))
-        bossFlood.alpha = C.floodAlpha * CGFloat(strength)
+        bossFlood.alpha = BossCinematic.floodAlpha * CGFloat(strength)
+    }
+
+    /// FÚRIA TOTAL opens like the boss wave (`FuryCinematic`): the arena floods with the boss's
+    /// intro color, the card opens from the boss (SwiftUI, around `FuryCinematic.focus`), burns
+    /// away from it, and the color drains up out of the arena as the fight resumes.
+    private func startFury() {
+        furyClock = 0
+        bossFlood.color = BossCinematic.tint(engine.bossVariant)
+        FuryCinematic.focus = nil
+        guard let view, let window = view.window,
+              let boss = engine.enemies.first(where: { $0.kind == .boss && $0.isAlive }) else { return }
+        let p = enemyNodes[boss.id]?.position ?? point(boss.position)
+        FuryCinematic.focus = view.convert(convertPoint(toView: p), to: window)
+    }
+
+    private func syncFuryFlood(_ raw: Double) {
+        guard var clock = furyClock, bossCinematic == nil else { return }
+        typealias F = FuryCinematic
+        if let card = engine.spellCutInElapsed {
+            clock = card
+        } else if engine.phase == .playing {
+            clock = max(clock, GameEngine.spellCutInDuration) + raw
+        }
+        guard clock < F.drainEnd, engine.phase != .menu, engine.phase != .gameOver else {
+            furyClock = nil
+            bossFlood.isHidden = true
+            return
+        }
+        furyClock = clock
+        let flood = BossCinematic.smooth(BossCinematic.ramp(clock, 0, F.floodEnd))
+        let drain = BossCinematic.smooth(BossCinematic.ramp(clock, F.drainStart, F.drainEnd))
+        layoutFlood(cover: flood * (1 - drain), strength: flood * (1 - drain * drain))
     }
 
     /// The boss's body starts over the boss in the intro art (same place, same size, so the art
@@ -1970,15 +2014,21 @@ final class GameScene: SKScene {
         floorRings.spawn(at: feet, color: color, from: radius * 0.6, to: radius * 3.4, duration: 0.8)
         floorRings.spawn(at: feet, color: Neon.coral, from: radius * 0.4, to: radius * 2.2, duration: 0.45, alpha: 0.6)
         let dust = UIColor(red: 0.55, green: 0.58, blue: 0.68, alpha: 1)
-        burst(at: feet, color: dust, count: 16, speed: 230, lifetime: 0.6, scale: 0.7, angle: 0, spread: 0.7)
-        burst(at: feet, color: dust, count: 16, speed: 230, lifetime: 0.6, scale: 0.7, angle: .pi, spread: 0.7)
+        // Dust in two layers: a fast skirt thrown along the floor, and a slow, heavy cloud
+        // that rolls out after it and hangs a moment.
+        burst(at: feet, color: dust, count: 14, speed: 240, lifetime: 0.55, scale: 0.65, angle: 0, spread: 0.6)
+        burst(at: feet, color: dust, count: 14, speed: 240, lifetime: 0.55, scale: 0.65, angle: .pi, spread: 0.6)
+        burst(at: feet, color: dust.withAlphaComponent(0.7), count: 8, speed: 90, lifetime: 1.1, scale: 1.1, angle: 0, spread: 0.9)
+        burst(at: feet, color: dust.withAlphaComponent(0.7), count: 8, speed: 90, lifetime: 1.1, scale: 1.1, angle: .pi, spread: 0.9)
         shards.spawn(at: feet, color: UIColor(red: 0.42, green: 0.46, blue: 0.58, alpha: 1), count: 10, size: 13, power: 1.6)
         shards.spawn(at: feet, color: color, count: 6, size: 10, power: 1.3)
         flare(at: p, color: .white, size: radius * 4, duration: 0.18, showcase: true)
         screenFlash(color: color, alpha: 0.16)
         cameraDolly(zoom: 0.06, duration: 0.6, roll: 0.02)
-        addTrauma(0.55)
-        hitStop = max(hitStop, 0.06)
+        // The weight lands: the whole view is shoved down and bounces back.
+        cameraThud(-14)
+        addTrauma(0.45)
+        hitStop = max(hitStop, 0.07)
         feedback.haptics.impact(.heavy)
         feedback.sound.play(.breach, volume: 0.9)
         feedback.sound.play(.eliteKill, volume: 0.7)
@@ -2446,19 +2496,23 @@ final class GameScene: SKScene {
         heroMotion.shove(CGVector(dx: 0, dy: 10))
         flare(at: CGPoint(x: hero.position.x, y: hero.position.y + 14), color: kind.tint, size: 120, duration: 0.22, showcase: true)
         hitStop = max(hitStop, 0.05)
+        // The hit is felt in the camera (a shove and a short punch-in), not painted over the
+        // field: the full-screen flashes below stay low so no shot is ever hidden.
+        cameraThud(-10)
+        cameraDolly(zoom: 0.045, duration: 0.5)
         switch kind {
         case .pulse:
             ring(at: p, color: .white, from: 20, to: reach * 1.1, duration: 0.55, width: 10)
             ring(at: p, color: kind.tint, from: 10, to: reach * 0.8, duration: 0.45, width: 6)
-            screenFlash(color: .white, alpha: 0.45)
+            screenFlash(color: .white, alpha: 0.23)
             addTrauma(0.55)
         case .stasis:
             ring(at: p, color: kind.tint, from: 20, to: reach * 1.2, duration: 0.8, width: 14)
             ring(at: p, color: .white, from: 10, to: reach * 0.6, duration: 0.5, width: 4)
-            screenFlash(color: kind.tint, alpha: 0.4)
+            screenFlash(color: kind.tint, alpha: 0.2)
             addTrauma(0.25)
         case .storm:
-            screenFlash(color: kind.tint, alpha: 0.35)
+            screenFlash(color: kind.tint, alpha: 0.17)
             addTrauma(0.7)
         case .swarm:
             ring(at: p, color: kind.tint, from: 10, to: 140, duration: 0.4, width: 6)
@@ -2469,13 +2523,13 @@ final class GameScene: SKScene {
             ring(at: p, color: kind.tint, from: reach * 0.55, to: 16, duration: 0.5, width: 8)
             ring(at: p, color: .white, from: reach * 0.35, to: 8, duration: 0.38, width: 3)
             flare(at: p, color: kind.tint, size: 160, duration: 0.25, showcase: true)
-            screenFlash(color: kind.tint, alpha: 0.3)
+            screenFlash(color: kind.tint, alpha: 0.15)
             addTrauma(0.4)
         case .mirror:
             let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
             ring(at: center, color: .white, from: 120, to: 36, duration: 0.35, width: 6)
             ring(at: center, color: kind.tint, from: 20, to: reach * 0.6, duration: 0.5, width: 4)
-            screenFlash(color: .white, alpha: 0.35)
+            screenFlash(color: .white, alpha: 0.17)
             addTrauma(0.2)
         case .bulwark:
             let line = size.height - engine.barrierY
@@ -2484,12 +2538,12 @@ final class GameScene: SKScene {
                 burst(at: CGPoint(x: x, y: line), color: kind.tint, count: 8, speed: 180, lifetime: 0.45, scale: 0.5, angle: .pi / 2, spread: 0.9)
             }
             ring(at: p, color: kind.tint, from: 20, to: reach * 0.7, duration: 0.5, width: 6)
-            screenFlash(color: kind.tint, alpha: 0.3)
+            screenFlash(color: kind.tint, alpha: 0.15)
             addTrauma(0.35)
         case .overclock:
             ring(at: p, color: kind.tint, from: reach, to: 30, duration: 0.45, width: 10)
             ring(at: p, color: .white, from: 20, to: reach * 0.8, duration: 0.6, width: 3)
-            screenFlash(color: kind.tint, alpha: 0.45)
+            screenFlash(color: kind.tint, alpha: 0.23)
             addTrauma(0.25)
         }
         feedback.sound.playUltimate(trigger)
@@ -2909,6 +2963,7 @@ final class GameScene: SKScene {
             case let .echoShot(position):
                 ring(at: point(position), color: Neon.cyan, from: 8, to: 34, duration: 0.18, width: 2)
             case .spellCutIn:
+                startFury()
                 sound.play(.bossAlarm)
                 haptics.notify(.warning)
             case .pactSealed:
@@ -2941,11 +2996,16 @@ final class GameScene: SKScene {
             case .targetReleased:
                 sound.play(.select, volume: 0.5)
                 haptics.impact(.light, intensity: 0.5)
-            case let .levelUp(level):
-                ring(at: hero.position, color: Neon.primary, from: 10, to: 120, duration: 0.5, width: 5)
-                ring(at: hero.position, color: Neon.accent, from: 10, to: 180, duration: 0.7, width: 3)
-                burst(at: hero.position, color: Neon.primary, count: 30, speed: 240, lifetime: 0.6, scale: 0.5)
-                heroCallout("NÍVEL \(level)!", color: Neon.primary, size: 30)
+            case .levelUp:
+                // Kept small (player: "too much on screen" when the level-up, the full ultimate
+                // and the card sheet land together): the sheet that opens right after already
+                // says "NÍVEL N", so no callout here. The hero straightens up with the new
+                // strength, one ring, a few sparks rising.
+                let center = CGPoint(x: hero.position.x, y: hero.position.y + 14)
+                heroMotion.squash(-0.12)
+                heroMotion.shove(CGVector(dx: 0, dy: 6))
+                ring(at: center, color: Neon.primary, from: 10, to: 110, duration: 0.45, width: 4)
+                burst(at: center, color: Neon.primary, count: 10, speed: 150, lifetime: 0.5, scale: 0.4, angle: .pi / 2, spread: 1.1)
                 sound.play(.levelUp)
                 haptics.notify(.success)
             case let .comboMilestone(value):
@@ -3077,7 +3137,7 @@ final class GameScene: SKScene {
                 haptics.notify(.success)
                 hitStop = 0.25
                 slowMotion = 0.9
-                addTrauma(0.9)
+                addTrauma(0.6)
             case .upgradeChosen:
                 // The card's pick sound and haptic play in `UpgradeView` on the tap itself.
                 break
@@ -3103,6 +3163,7 @@ final class GameScene: SKScene {
                 resetGround(animated: false)
                 shards.clear()
                 endBossCinematic()
+                furyClock = nil
                 // Menu → run: the camera dives in over the arena and settles.
                 cameraDolly(zoom: 0.09, duration: 0.9, roll: -0.03)
                 for mote in xpMotes {
@@ -3512,21 +3573,43 @@ final class GameScene: SKScene {
         }
     }
 
+    /// The boss goes down in layers (the impact pause, `hitStop` and `slowMotion`, is set by the
+    /// caller): a white core and a shock ring at once, the camera punched in and down, then a
+    /// spiral of blasts working outward through the body, debris and dust on the floor. Nothing
+    /// stays up long, so the field reads again within a second.
     private func bossDeath(at position: CGPoint) {
-        for i in 0..<6 {
-            let offset = CGPoint(x: CGFloat.random(in: -50...50), y: CGFloat.random(in: -40...40))
-            let p = CGPoint(x: position.x + offset.x, y: position.y + offset.y)
+        let color = engine.bossVariant.color
+        let feet = CGPoint(x: position.x, y: position.y - 40)
+        flare(at: position, color: .white, size: 190, duration: 0.28, showcase: true)
+        ring(at: position, color: .white, from: 20, to: max(size.width, size.height), duration: 0.8, width: 8)
+        floorRings.spawn(at: feet, color: color, from: 30, to: 280, duration: 0.9)
+        floorRings.spawn(at: feet, color: .white, from: 20, to: 190, duration: 0.6, alpha: 0.7)
+        screenFlash(color: .white, alpha: 0.32)
+        cameraDolly(zoom: 0.08, duration: 1.5, roll: Bool.random() ? 0.03 : -0.03)
+        cameraThud(-16)
+        // Blasts on a golden-angle spiral, each a step farther out and a touch softer.
+        let blasts = 7
+        for i in 0..<blasts {
+            let angle = CGFloat(i) * 2.4 + 0.6
+            let reach = 12 + CGFloat(i) * 11
+            let p = CGPoint(x: position.x + cos(angle) * reach, y: position.y + sin(angle) * reach * 0.8)
             run(.sequence([
-                .wait(forDuration: Double(i) * 0.12),
+                .wait(forDuration: 0.06 + Double(i) * 0.1),
                 .run { [weak self] in
-                    self?.explosion(at: p, radius: 70, color: i.isMultiple(of: 2) ? Neon.coral : Neon.gold)
-                    self?.feedback.sound.play(.explosion)
-                    self?.addTrauma(0.2)
+                    guard let self else { return }
+                    self.explosion(at: p, radius: 48 + CGFloat(i) * 4, color: i.isMultiple(of: 2) ? Neon.coral : color)
+                    self.feedback.sound.play(.explosion, volume: 0.75 - 0.05 * Float(i), pitch: 1 - 0.03 * Float(i))
+                    self.addTrauma(0.12)
+                    self.cameraThud(-3)
                 },
             ]))
         }
-        ring(at: position, color: .white, from: 20, to: max(size.width, size.height), duration: 0.8, width: 10)
-        screenFlash(color: .white, alpha: 0.6)
+        // The body breaks up: debris with volume and a dust skirt on the floor.
+        shards.spawn(at: position, color: color, count: 10, size: 14, power: 1.6)
+        shards.spawn(at: position, color: UIColor(red: 0.42, green: 0.46, blue: 0.58, alpha: 1), count: 8, size: 11, power: 1.3)
+        let dust = UIColor(red: 0.55, green: 0.58, blue: 0.68, alpha: 0.8)
+        burst(at: feet, color: dust, count: 10, speed: 160, lifetime: 0.8, scale: 0.9, angle: 0, spread: 0.7)
+        burst(at: feet, color: dust, count: 10, speed: 160, lifetime: 0.8, scale: 0.9, angle: .pi, spread: 0.7)
     }
 
     private func screenFlash(color: UIColor, alpha: CGFloat) {
@@ -3651,7 +3734,8 @@ final class GameScene: SKScene {
             shake = CGPoint(x: CGFloat.random(in: -1...1) * magnitude, y: CGFloat.random(in: -1...1) * magnitude)
             shakeRoll = CGFloat.random(in: -1...1) * 0.02 * trauma * trauma
         }
-        cameraNode.position = CGPoint(x: center.x + shake.x, y: center.y + shake.y)
+        cameraKick.step(toward: 0, dt: dt)
+        cameraNode.position = CGPoint(x: center.x + shake.x, y: center.y + shake.y + cameraKick.value)
         // Dolly back out to the arena with an ease-out, the roll settling with it.
         dolly.time = min(dolly.duration, dolly.time + dt)
         let k = CGFloat(1 - pow(1 - dolly.time / dolly.duration, 3))
@@ -3662,6 +3746,12 @@ final class GameScene: SKScene {
         let o = Depth.overscan
         let heroShift = Depth.reduceMotion ? 0 : -(hero.position.x - center.x) * Depth.heroParallax
         background.position = CGPoint(x: -o + shake.x * Depth.shakeParallax + heroShift, y: -o + shake.y * Depth.shakeParallax)
+    }
+
+    /// Pushes the camera by `points` (− = down, the weight of a hit) and lets it spring back.
+    private func cameraThud(_ points: CGFloat) {
+        guard !Depth.reduceMotion, feedback.screenShake else { return }
+        cameraKick.punch(points)
     }
 
     /// Starts a camera dolly: zoomed in by `zoom` (0.06 = 6%) and easing out over `duration`.

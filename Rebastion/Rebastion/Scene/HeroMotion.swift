@@ -192,3 +192,157 @@ struct HeroMotion {
         sinceHurt = 10
     }
 }
+
+/// How heavy an enemy's body is (player direction: realism comes from the MOVEMENT, so a tank
+/// must read heavy and a runner light). The same few springs drive every enemy; only these
+/// numbers change.
+struct EnemyHeft {
+    /// How far a hit or a shot moves the body (1 = grunt): heavier bodies move less.
+    let mass: CGFloat
+    /// The body's springs (knock, recoil, squash): oscillations per second and damping.
+    let frequency: CGFloat
+    let damping: CGFloat
+    /// Each wingbeat (one loop of the flying frames) heaves the body up this much (points) and
+    /// compresses it this much; between beats it sags back under its own weight.
+    let beatLift: CGFloat
+    let beatSquash: CGFloat
+    /// The hover's own sine (points) under the wingbeats.
+    let hover: CGFloat
+    /// Wind-up brace (squash) before a shot and the recoil (points, away from the shot) on it.
+    let brace: CGFloat
+    let recoil: CGFloat
+
+    static func of(_ kind: EnemyKind) -> EnemyHeft {
+        switch kind {
+        case .runner:
+            EnemyHeft(mass: 0.6, frequency: 7.5, damping: 0.42, beatLift: 1.3, beatSquash: 0.02, hover: 0.9, brace: 0.06, recoil: 4)
+        case .bomber:
+            EnemyHeft(mass: 0.8, frequency: 6.5, damping: 0.45, beatLift: 1.7, beatSquash: 0.025, hover: 1, brace: 0.06, recoil: 4.5)
+        case .grunt:
+            EnemyHeft(mass: 1, frequency: 5.5, damping: 0.45, beatLift: 2.2, beatSquash: 0.03, hover: 1.5, brace: 0.08, recoil: 5)
+        case .splitter:
+            // Jelly: soft and wobbly.
+            EnemyHeft(mass: 0.9, frequency: 4.6, damping: 0.3, beatLift: 2, beatSquash: 0.05, hover: 1.8, brace: 0.08, recoil: 5)
+        case .shooter:
+            EnemyHeft(mass: 1, frequency: 5.5, damping: 0.5, beatLift: 2, beatSquash: 0.03, hover: 1.5, brace: 0.1, recoil: 6.5)
+        case .tank, .shielded:
+            // Heavy: slow, deep beats that sag, small knock, slow to settle.
+            EnemyHeft(mass: 2.2, frequency: 3.3, damping: 0.55, beatLift: 3.4, beatSquash: 0.05, hover: 0.8, brace: 0.1, recoil: 4)
+        case .boss:
+            EnemyHeft(mass: 4, frequency: 2.6, damping: 0.55, beatLift: 3.6, beatSquash: 0.035, hover: 1.6, brace: 0.09, recoil: 6)
+        }
+    }
+}
+
+/// An enemy's body on top of its frames: the same idea as `HeroMotion` (springs on the one
+/// sprite, no copies). Knock and recoil are offsets (points, scene space, y up), `squash` is
+/// + wider and shorter, `tilt` radians.
+struct EnemyMotion {
+    let heft: EnemyHeft
+    private var knockX: MotionSpring
+    private var knockY: MotionSpring
+    private var squashSpring: MotionSpring
+    private var tiltSpring: MotionSpring
+    /// The hit that would push it, kept for the death throw.
+    private(set) var lastHit = CGVector(dx: 0, dy: 1)
+    /// Shiver amplitude (0…1), dying out on its own.
+    private var tremorLeft = 0.0
+    private var tremorAge = 0.0
+
+    init(heft: EnemyHeft) {
+        self.heft = heft
+        knockX = MotionSpring(frequency: heft.frequency, damping: heft.damping)
+        knockY = MotionSpring(frequency: heft.frequency, damping: heft.damping)
+        squashSpring = MotionSpring(frequency: heft.frequency * 1.1, damping: heft.damping * 0.8)
+        tiltSpring = MotionSpring(frequency: heft.frequency * 0.6, damping: heft.damping)
+    }
+
+    var offset: CGVector {
+        CGVector(dx: knockX.value + tremor, dy: knockY.value)
+    }
+    var squash: CGFloat { squashSpring.value }
+    var tilt: CGFloat { tiltSpring.value }
+
+    private var tremor: CGFloat {
+        guard tremorLeft > 0 else { return 0 }
+        return CGFloat(tremorLeft) * 2.4 * CGFloat(sin(tremorAge * 90)) / max(1, heft.mass * 0.6)
+    }
+
+    /// `brace` 0…1: how far into a wind-up it is; the body compresses toward it and shivers
+    /// at the end, so the shot reads before it comes.
+    mutating func update(dt: Double, brace: CGFloat = 0) {
+        guard dt > 0 else { return }
+        tremorAge += dt
+        tremorLeft = max(0, tremorLeft - dt * 4)
+        if brace > 0.6 { tremorLeft = max(tremorLeft, Double(brace - 0.6) * 1.5) }
+        knockX.step(toward: 0, dt: dt)
+        knockY.step(toward: 0, dt: dt)
+        squashSpring.step(toward: heft.brace * brace, dt: dt)
+        tiltSpring.step(toward: 0, dt: dt)
+        // Keep a stream of hits from stacking the body off its post.
+        let cap = 12 / heft.mass + 2
+        Self.clamp(&knockX, cap)
+        Self.clamp(&knockY, cap)
+        Self.clamp(&tiltSpring, 0.5)
+    }
+
+    /// Holds a spring inside ±`limit`, dropping the speed that pushes it out, so the body
+    /// leans on the stop and springs back instead of sticking to it.
+    private static func clamp(_ spring: inout MotionSpring, _ limit: CGFloat) {
+        if spring.value > limit {
+            spring.value = limit
+            spring.speed = min(0, spring.speed)
+        } else if spring.value < -limit {
+            spring.value = -limit
+            spring.speed = max(0, spring.speed)
+        }
+    }
+
+    /// `direction` points from the impact into the body (unit, scene space).
+    mutating func hit(direction: CGVector, critical: Bool) {
+        lastHit = direction
+        let push = (critical ? 9 : 5) / heft.mass
+        knockX.punch(direction.dx * push)
+        knockY.punch(direction.dy * push)
+        squashSpring.punch((critical ? 0.24 : 0.15) / max(1, heft.mass * 0.7))
+        tiltSpring.punch((direction.dx >= 0 ? -1 : 1) * (critical ? 0.3 : 0.16) / heft.mass)
+    }
+
+    /// One wingbeat: a heave up and a squeeze, scaled by how hard it is flying (0…1).
+    mutating func beat(_ effort: CGFloat) {
+        knockY.punch(heft.beatLift * effort)
+        squashSpring.punch(heft.beatSquash * effort)
+    }
+
+    /// The shot left: kicked back away from it (enemies shoot down at the hero, so up) and
+    /// stretched as the brace lets go.
+    mutating func shot() {
+        knockY.punch(heft.recoil)
+        squashSpring.punch(-heft.brace * 1.6)
+    }
+
+    /// A melee lunge: rears back, then (`strike`) throws itself at the line.
+    mutating func rear() {
+        knockY.punch(heft.recoil * 0.8)
+        squashSpring.punch(heft.brace)
+    }
+
+    mutating func strike() {
+        knockY.punch(-heft.recoil * 1.6)
+        squashSpring.punch(-heft.brace * 1.4)
+    }
+
+    mutating func squash(_ amount: CGFloat) {
+        squashSpring.punch(amount)
+    }
+
+    mutating func shove(_ offset: CGVector) {
+        knockX.punch(offset.dx)
+        knockY.punch(offset.dy)
+    }
+
+    /// A shiver of `amount` (0…1) that dies out in about 1/4 s per unit.
+    mutating func shake(_ amount: Double) {
+        tremorLeft = max(tremorLeft, amount)
+    }
+}

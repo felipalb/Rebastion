@@ -82,12 +82,15 @@ final class EnemyNode: SKNode {
 
     private var flashTime = 0.0
     private var animTime: Double
-    private var knock = CGVector.zero
-    private var tilt: CGFloat = 0
+    /// The body's weight: knock, recoil, squash and lean on springs (see `EnemyMotion`).
+    private var motion: EnemyMotion
     private var bank: CGFloat = 0
-    private var squashTime = 1.0
-    private var squashAmount: CGFloat = 0
-    private var attackTime = 1.0
+    /// Loop step of the flying clip last frame: a wrap is one wingbeat.
+    private var lastBeatStep = 0
+    /// A melee lunge rears back first; the throw comes this many seconds later.
+    private var lungeStrikeIn: Double?
+    /// Boss rampage: where the dive will go (unit, scene space), to rear back away from it.
+    private var chargeAim = CGVector.zero
     /// Seconds since the node appeared: drives the drop-in stretch (see `EntryFeel`).
     private var entryAge = 0.0
     /// The boss coming out of its intro art (set by the scene during its entrance, see
@@ -122,6 +125,7 @@ final class EnemyNode: SKNode {
         baseTint = enemy.kind.tint
         radius = enemy.radius
         animTime = Double(enemy.id % 17) * 0.37
+        motion = EnemyMotion(heft: EnemyHeft.of(enemy.kind))
         base = enemy.kind == .boss ? enemy.bossVariant.animationBase : enemy.kind.animationBase
         accent = enemy.kind == .boss ? enemy.bossVariant.color : enemy.kind.particleColor
         // Frames carry transparent padding around the character, so they are drawn larger than the hit circle.
@@ -272,21 +276,8 @@ final class EnemyNode: SKNode {
             rig.takeHit(at: local, critical: critical)
             return
         }
-        let strength: CGFloat = kind == .boss ? 2.5 : (critical ? 9 : 5)
-        knock.dx += direction.dx * strength
-        knock.dy += direction.dy * strength
-        let cap: CGFloat = kind == .boss ? 4 : 12
-        let length = hypot(knock.dx, knock.dy)
-        if length > cap {
-            knock.dx *= cap / length
-            knock.dy *= cap / length
-        }
-        // Tilt away from the side that got hit.
-        tilt += (direction.dx >= 0 ? -1 : 1) * (critical ? 0.32 : 0.18) * (kind == .boss ? 0.3 : 1)
-        tilt = max(-0.5, min(0.5, tilt))
-        squashTime = 0
-        squashAmount = critical ? 0.26 : 0.18
-        if kind == .boss { squashAmount *= 0.45 }
+        // Shoved along the hit, squeezed and tipped away from it, by its own weight.
+        motion.hit(direction: direction, critical: critical)
         flashTime = critical ? 0.12 : 0.07
         flashSprite.removeAllActions()
         flashSprite.alpha = critical ? 1 : 0.85
@@ -304,7 +295,7 @@ final class EnemyNode: SKNode {
     /// The engine fired: snap to the strike frame (after the wind-up, if it had time to play).
     func attack() {
         guard !isDying, state != .hydra, state != .charge, state != .finale else { return }
-        attackTime = 0
+        motion.shot()
         enter(.attack)
         animator.play("attack", frames: frames("Attack"), sequence: [2, 3], fps: 8, playback: .once)
         let muzzle = SKSpriteNode(texture: SceneTextures.flare, size: CGSize(width: radius * 1.6, height: radius * 1.6))
@@ -333,24 +324,39 @@ final class EnemyNode: SKNode {
         guard state != .finale else { return }
         enter(.enrage)
         animator.play("enrage", frames: frames("Dash"), fps: 9, playback: .once)
+        // It swells with rage and shudders.
+        motion.squash(-0.16)
+        motion.shake(1)
         flashSprite.removeAllActions()
         flashSprite.alpha = 1
         flashSprite.run(.fadeOut(withDuration: 0.35))
     }
 
-    /// Flash white, swell and fade, then remove itself.
+    /// Death with impact, without hiding anything: one white frame, the body is thrown a little
+    /// along the killing hit, flattened against it, and shrinks out as it fades (never swells
+    /// over the field), with a small twist alternating sides so a cleared row doesn't spin in
+    /// unison. Gone in 0.15 s, as before.
     func die() {
         guard !isDying else { return }
         isDying = true
         removeAction(forKey: "spawn")
         flashSprite.removeAllActions()
         flashSprite.alpha = 1
-        let swell = SKAction.scale(to: 1.35, duration: 0.14)
-        swell.timingMode = .easeOut
-        // A small twist as it pops, alternating sides so a cleared row doesn't spin in unison.
-        let spin = SKAction.rotate(byAngle: (enemyID % 2 == 0 ? 1 : -1) * EntryFeel.deathSpin, duration: 0.14)
+        let hit = motion.lastHit
+        let throwBy = radius * (kind == .boss ? 0.15 : 0.45) / max(1, motion.heft.mass * 0.6)
+        let fly = SKAction.moveBy(x: hit.dx * throwBy, y: hit.dy * throwBy, duration: 0.15)
+        fly.timingMode = .easeOut
+        // Flattened across the hit for the first beat, then shrinking out.
+        let flatten = SKAction.group([
+            .scaleX(to: body.xScale * 1.18, duration: 0.04),
+            .scaleY(to: body.yScale * 0.78, duration: 0.04),
+        ])
+        let shrink = SKAction.scale(to: 0.55 * depthScale, duration: 0.11)
+        shrink.timingMode = .easeIn
+        let spin = SKAction.rotate(byAngle: (enemyID % 2 == 0 ? 1 : -1) * EntryFeel.deathSpin, duration: 0.15)
         spin.timingMode = .easeOut
-        body.run(.group([swell, spin, .fadeOut(withDuration: 0.14)]))
+        body.run(.group([fly, spin, .sequence([flatten, shrink]), .sequence([.wait(forDuration: 0.04), .fadeOut(withDuration: 0.11)])]))
+        flashSprite.run(.fadeOut(withDuration: 0.08))
         groundShadow.run(.fadeOut(withDuration: 0.1))
         hydraRig?.run(.group([.scale(to: 1.25, duration: 0.14), .fadeOut(withDuration: 0.14)]))
         run(.sequence([.wait(forDuration: 0.15), .removeFromParent()]))
@@ -392,8 +398,7 @@ final class EnemyNode: SKNode {
                 if state == .hydra {
                     enter(.landing)
                     animator.play("knot", frames: frames("Dash"), sequence: [3, 0], fps: 8, playback: .once)
-                    squashTime = 0
-                    squashAmount = 0.3
+                    motion.squash(0.3)
                 }
             }
         case .splitting:
@@ -402,8 +407,7 @@ final class EnemyNode: SKNode {
                 sprite.isHidden = false
                 rig.hide()
                 animator.play("split", frames: frames("Split"), fps: 4 / HydraState.splitDuration, playback: .once)
-                squashTime = 0
-                squashAmount = 0.2
+                motion.squash(0.2)
             }
         case .split:
             if changed || state != .hydra {
@@ -458,8 +462,9 @@ final class EnemyNode: SKNode {
                 flashSprite.alpha = 1
                 flashSprite.run(.fadeOut(withDuration: 0.2))
                 animator.play("chargeDash", frames: frames("Dash"), sequence: [1, 2], fps: 14, playback: .loop)
-                squashTime = 0
-                squashAmount = 0.2
+                // Lets go of the rear-back: thrown along the dive, stretched.
+                motion.shove(CGVector(dx: chargeAim.dx * radius * 0.3, dy: chargeAim.dy * radius * 0.3))
+                motion.squash(-0.2)
             case .rebound, .home:
                 animator.play("move", frames: frames("Move"), fps: 11, playback: .loop)
             }
@@ -483,6 +488,8 @@ final class EnemyNode: SKNode {
             return node
         }()
         let end = CGPoint(x: charge.target.x - enemy.position.x, y: enemy.position.y - charge.target.y)
+        let reach = hypot(end.x, end.y)
+        chargeAim = reach > 1 ? CGVector(dx: end.x / reach, dy: end.y / reach) : .zero
         let path = CGMutablePath()
         path.move(to: .zero)
         path.addLine(to: end)
@@ -511,16 +518,14 @@ final class EnemyNode: SKNode {
             flashSprite.removeAllActions()
             flashSprite.alpha = 0
             flashSprite.run(.repeatForever(.sequence([.fadeAlpha(to: 0.6, duration: 0.12), .fadeAlpha(to: 0.05, duration: 0.16)])), withKey: "transformBlink")
-            squashTime = 0
-            squashAmount = 0.25
+            motion.squash(0.25)
         case .idle, .noSwords:
             if previous == .transform {
                 // The new form bursts out.
                 flashSprite.removeAction(forKey: "transformBlink")
                 flashSprite.alpha = 1
                 flashSprite.run(.fadeOut(withDuration: 0.45))
-                squashTime = 0
-                squashAmount = 0.35
+                motion.squash(0.35)
             }
             evolved = true
             swordless = finale.action == .noSwords
@@ -624,8 +629,7 @@ final class EnemyNode: SKNode {
                 if atPost, !isEmerging { land() }
             } else if animator.isFinished {
                 // Lands from the drop-in with a jelly squash.
-                squashTime = 0
-                squashAmount = EntryFeel.landingSquash
+                motion.squash(EntryFeel.landingSquash)
                 settle(enemy)
             }
         case .windup:
@@ -647,6 +651,9 @@ final class EnemyNode: SKNode {
                 enter(.lunge)
                 lungeCooldown = 0.55
                 animator.play("lunge", frames: frames("Attack"), fps: 12, playback: .once)
+                // Rears back for a beat, then throws itself at the line.
+                motion.rear()
+                lungeStrikeIn = 0.09
             } else {
                 locomotion(enemy)
             }
@@ -655,6 +662,13 @@ final class EnemyNode: SKNode {
 
         // Dazed wings beat slowly and pick up as the child finds its speed.
         animator.update(dt * rate * Double(1 - DizzyStars.wingSlowdown * daze))
+
+        // A wrap of the flying loop is one wingbeat: the body heaves with it.
+        let step = animator.step
+        if state == .move || state == .idle, animator.playback == .loop, step < lastBeatStep {
+            motion.beat(state == .move ? 1 : 0.55)
+        }
+        lastBeatStep = step
     }
 
     private func settle(_ enemy: Enemy) {
@@ -683,8 +697,7 @@ final class EnemyNode: SKNode {
     private func land() {
         enter(.landing)
         animator.play("landing", frames: frames("Dash"), sequence: [3, 3, 0], fps: 7, playback: .once)
-        squashTime = 0
-        squashAmount = 0.22
+        motion.squash(0.22)
         onCue?(.landed, self)
     }
 
@@ -701,55 +714,45 @@ final class EnemyNode: SKNode {
         animTime += dt * rate
         let t = animTime
 
-        // The frames carry the wingbeat; this adds a soft hover on top (everyone flies now, so
-        // no footstep bounce), and the jelly-like splitter pulses as it swims.
-        var bob: CGFloat = 0
+        // The frames carry the wingbeat; the body heaves on each beat and sags between them
+        // (`beat`, by weight), over a soft hover. The jelly-like splitter pulses as it swims.
+        let heft = motion.heft
+        let bob = CGFloat(sin(t * (kind == .boss ? 1.6 : 2.6))) * heft.hover
         var breathe: CGFloat = 0
         switch kind {
-        case .runner, .bomber:
-            bob = CGFloat(sin(t * 3)) * 1.5
-        case .grunt:
-            bob = CGFloat(sin(t * 2.4)) * 2.5
-        case .splitter:
-            bob = CGFloat(sin(t * 3.2)) * 3
-            breathe = CGFloat(sin(t * 3.2)) * 0.035
-        case .tank, .shielded:
-            bob = CGFloat(sin(t * 1.8)) * 2
-            breathe = CGFloat(sin(t * 2.2)) * 0.02
-        case .shooter:
-            bob = CGFloat(sin(t * 3)) * 2.5
-        case .boss:
-            bob = CGFloat(sin(t * 1.6)) * 3
-            breathe = CGFloat(sin(t * 2)) * 0.02
+        case .splitter: breathe = CGFloat(sin(t * 3.2)) * 0.035
+        case .tank, .shielded, .boss: breathe = CGFloat(sin(t * 2.2)) * 0.02
+        default: break
         }
 
-        // Spring-damped hit reactions.
-        let decay = CGFloat(exp(-dt * 16))
-        knock.dx *= decay
-        knock.dy *= decay
-        tilt *= CGFloat(exp(-dt * 12))
-
-        squashTime += dt
-        let squash = squashAmount * CGFloat(exp(-squashTime * 13) * cos(squashTime * 38))
-
-        // Recoil kick on the shot itself.
-        attackTime += dt
-        var attackScale: CGFloat = 0
-        var attackLift: CGFloat = 0
-        if attackTime < 0.2 {
-            let p = attackTime / 0.2
-            attackScale = CGFloat(sin(p * .pi)) * 0.08
-            attackLift = CGFloat(sin(p * .pi)) * 3
+        // Wind-up: it braces (compresses and shivers) until the shot kicks it back. The boss's
+        // rampage rears back away from where it will dive.
+        var brace: CGFloat = state == .windup ? CGFloat(min(1, stateTime / Self.windupLead)) : 0
+        var rear = CGVector.zero
+        if chargeStage == .windup {
+            let p = CGFloat(min(1, stateTime / BossCharge.windup))
+            brace = p
+            let ease = p * p * (3 - 2 * p)
+            rear = CGVector(dx: -chargeAim.dx * radius * 0.22 * ease, dy: -chargeAim.dy * radius * 0.22 * ease)
         }
-
-        // Wind-up: it gathers itself (crouches) until the shot springs it back up.
-        let crouch = state == .windup ? Volume.crouch * CGFloat(min(1, stateTime / Self.windupLead)) : 0
+        motion.update(dt: dt, brace: brace)
+        if let wait = lungeStrikeIn {
+            let left = wait - dt
+            if left <= 0 {
+                lungeStrikeIn = nil
+                motion.strike()
+            } else {
+                lungeStrikeIn = left
+            }
+        }
+        let squash = motion.squash
+        let knock = motion.offset
 
         // Dazed: the head lolls from side to side (fading out with the daze).
         let sway = daze * DizzyStars.sway * CGFloat(sin(t * DizzyStars.swayRate))
-        let lift = bob + attackLift + emergeOffset.dy
-        body.position = CGPoint(x: knock.dx + emergeOffset.dx, y: knock.dy + lift - crouch * radius * 0.6)
-        body.zRotation = tilt + bank + sway
+        let lift = bob + emergeOffset.dy
+        body.position = CGPoint(x: knock.dx + rear.dx + emergeOffset.dx, y: knock.dy + rear.dy + lift)
+        body.zRotation = motion.tilt + bank + sway
         if dizzy != nil { updateDizzy(dt: dt * rate) }
         // Drop-in: drawn tall and narrow, easing back to round (the boss marches in instead).
         entryAge += dt
@@ -760,11 +763,11 @@ final class EnemyNode: SKNode {
         depthScale += (depthGoal - depthScale) * CGFloat(min(1, dt * 4))
         let size = depthScale * emergeScale
         let turn = 1 - abs(bank) * Volume.turnSquash
-        body.xScale = size * turn * (1 + breathe + squash + attackScale - stretch * 0.6 + crouch * 0.6)
-        body.yScale = size * (1 - breathe * 0.6 - squash + attackScale * 0.4 + stretch - crouch)
+        body.xScale = size * turn * max(0.6, 1 + breathe + squash - stretch * 0.6)
+        body.yScale = size * max(0.6, 1 - breathe * 0.6 - squash + stretch)
 
         // Contact shadow: smaller and fainter the higher the body is off the floor.
-        let up = max(0, lift) / (radius * Volume.shadowLift)
+        let up = max(0, lift + knock.dy) / (radius * Volume.shadowLift)
         let contact = 1 / (1 + up)
         groundShadow.setScale(depthScale * (0.45 + 0.55 * contact))
         groundShadow.alpha = Depth.enemyShadowAlpha * (0.3 + 0.7 * contact) * emergePresence
@@ -829,8 +832,7 @@ final class EnemyNode: SKNode {
 
     /// Full speed: a quick squash as it snaps out of it, and the stars fly off.
     private func wakeUp() {
-        squashTime = 0
-        squashAmount = DizzyStars.wakeSquash
+        motion.squash(DizzyStars.wakeSquash)
         guard let halo = dizzy else { return }
         dizzy = nil
         for star in dizzyStars {
