@@ -893,8 +893,8 @@ final class SoundEngine {
         if !engine.isRunning { startEngine() }
         guard engine.isRunning else { return }
         let n = sizzleNearness
-        sizzleCalm.player.volume = sizzleLevel * (1 - 0.65 * n)
-        sizzleNear.player.volume = sizzleLevel * n
+        sizzleCalm.setVolume(sizzleLevel * (1 - 0.65 * n))
+        sizzleNear.setVolume(sizzleLevel * n)
         sizzleCalm.feed(lead: Mix.sizzleLead)
         sizzleNear.feed(lead: Mix.sizzleLead)
     }
@@ -1101,7 +1101,7 @@ final class SoundEngine {
         }
         let duck = duckGain(at: now) * CombatMix.musicGain(musicRoom, fury: furyMode)
         for (voice, level) in zip(musicVoices, musicLevels) {
-            voice.player.volume = level * duck
+            voice.setVolume(level * duck)
             voice.feed(lead: Mix.sizzleLead)
         }
     }
@@ -1145,12 +1145,13 @@ final class SoundEngine {
     /// fed in the same frame start in step.
     private func startNextIdlePlayer() {
         guard engine.isRunning else { return }
-        let idle = musicVoices.first { !$0.player.isPlaying }?.player
-            ?? [sizzleCalm, sizzleNear].first { !$0.player.isPlaying }?.player
-            ?? (stingerPlayer.isPlaying ? nil : stingerPlayer)
-        guard let idle else { return }
-        idle.volume = 0
-        idle.play()
+        if let loop = musicVoices.first(where: { !$0.player.isPlaying })
+            ?? [sizzleCalm, sizzleNear].first(where: { !$0.player.isPlaying }) {
+            loop.startMuted()
+        } else if !stingerPlayer.isPlaying {
+            stingerPlayer.volume = 0
+            stingerPlayer.play()
+        }
     }
 
     private func playStinger(_ buffer: AVAudioPCMBuffer, volume: Float) {
@@ -1172,6 +1173,10 @@ final class SoundEngine {
         do {
             try engine.start()
             players.forEach { $0.play() }
+            // A restarted engine may have reset the mixer inputs: the next level is written.
+            for loop in musicVoices { loop.forgetVolume() }
+            sizzleCalm?.forgetVolume()
+            sizzleNear?.forgetVolume()
         } catch {
             // Audio is optional; the game keeps running silently.
         }
@@ -2053,9 +2058,36 @@ private final class LoopVoice {
     /// silence, and again on the landing's rewind).
     func stop() {
         guard running else { return }
-        player.volume = 0
+        mute()
         running = false
     }
+
+    /// The level the player was last given (-1 until the first write). Every frame the music
+    /// and the sizzle hand each voice its level; writing `volume` on an `AVAudioNode` is a
+    /// mixer parameter call (~3 µs each, ~0.036 ms a frame for the twelve loops), so a level
+    /// that moved less than 0.05 dB is skipped, and anything under -80 dB is written as 0.
+    private var appliedVolume: Float = -1
+
+    func setVolume(_ level: Float) {
+        let target: Float = level < 1e-4 ? 0 : level
+        guard target != appliedVolume else { return }
+        if target > 0, appliedVolume > 0, abs(target - appliedVolume) < 0.0058 * appliedVolume { return }
+        player.volume = target
+        appliedVolume = target
+    }
+
+    private func mute() {
+        player.volume = 0
+        appliedVolume = 0
+    }
+
+    /// Plays the idle player at volume 0 (`SoundEngine.startNextIdlePlayer`).
+    func startMuted() {
+        mute()
+        player.play()
+    }
+
+    func forgetVolume() { appliedVolume = -1 }
 
     /// New audio for this voice (stopped, from its first frame).
     func load(_ newChunks: [AVAudioPCMBuffer]) {
@@ -2067,7 +2099,7 @@ private final class LoopVoice {
     /// Back to the loop's first frame (muted; the next `feed` starts it there). Rewinding
     /// every loop in the same call keeps them in step.
     func rewind() {
-        player.volume = 0
+        mute()
         running = false
         next = 0
     }

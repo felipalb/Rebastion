@@ -772,6 +772,7 @@ final class GameEngine {
     // MARK: Lifecycle
 
     func start(config: RunConfig) {
+        FontWarmUp.startOnce()
         #if DEBUG
         var config = config
         if let kind = Self.debugUltKind { config.ultimate = kind }
@@ -1347,6 +1348,8 @@ final class GameEngine {
     @ObservationIgnored fileprivate var debugPauseClock = 0.0
     /// The boss opening clock's last value and largest step this opening (`-frameProbe` check).
     @ObservationIgnored fileprivate var debugOpening = (last: 0.0, maxStep: 0.0)
+    /// `-furyTest S`: the boss this clock belongs to and its seconds at the post so far.
+    @ObservationIgnored fileprivate var debugFury = (bossID: -1, clock: 0.0)
     #endif
 
     // MARK: Update loop
@@ -1818,6 +1821,9 @@ final class GameEngine {
             boss.position.y += max(speed, 40) * CGFloat(dt)
             return
         }
+        #if DEBUG
+        debugForceFury(&boss, dt: dt)
+        #endif
         let ratio = boss.health / boss.maxHealth
         let newPhase = ratio > 0.66 ? 1 : (ratio > 0.33 ? 2 : 3)
         if newPhase != boss.bossPhase {
@@ -4414,6 +4420,18 @@ extension GameEngine {
     static let autoPlay = UserDefaults.standard.bool(forKey: "autoPlay")
     /// `-autoPact YES`: the autopilot accepts the first pact offered instead of refusing.
     static let autoPact = UserDefaults.standard.bool(forKey: "autoPact")
+    /// `-furyTest S`: S playing seconds after a boss reaches its post, its health drops to 32%,
+    /// straight into phase 3 (the spell card, then the Mecha's or Seraph's transformation), to
+    /// measure the fury and the evolution without a long fight. Once per boss.
+    static let debugFuryTest = max(0, UserDefaults.standard.double(forKey: "furyTest"))
+
+    fileprivate func debugForceFury(_ boss: inout Enemy, dt: Double) {
+        guard Self.debugFuryTest > 0 else { return }
+        if debugFury.bossID != boss.id { debugFury = (boss.id, 0) }
+        guard debugFury.clock < Self.debugFuryTest else { return }
+        debugFury.clock += dt
+        if debugFury.clock >= Self.debugFuryTest { boss.health = min(boss.health, boss.maxHealth * 0.32) }
+    }
     /// `-waveTest N`: the run starts on wave N, with N−1 level-ups and one boss chest per boss
     /// skipped already taken, as a stand-in build.
     static let waveTest: Int? = {
